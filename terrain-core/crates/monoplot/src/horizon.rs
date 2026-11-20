@@ -1,0 +1,369 @@
+//! 360° horizon renderer.
+//!
+//! For each azimuth bin we march outward from the viewpoint and record every
+//! sample that rises above everything nearer (the running maximum elevation
+//! angle). That profile gives the skyline (its last step), ridgelines (the
+//! ends of visible runs followed by a depth jump) and an occlusion test for
+//! any point at known azimuth, elevation angle and distance.
+
+use crate::camera::{az_el, Camera};
+use geo_util::{LocalSphere, LonLatAlt};
+use nalgebra::Vector3;
+use rayon::prelude::*;
+use std::f64::consts::TAU;
+use terrain::{RayCastOptions, Terrain, Track};
+
+#[derive(Debug, Clone, Copy)]
+pub struct HorizonOptions {
+    /// Azimuth bins over 360°.
+    pub bins: usize,
+    pub min_dist: f64,
+    pub max_dist: f64,
+    pub rel_step: f64,
+    pub min_step: f64,
+    pub max_terrain_height: f64,
+    /// A ridge needs the terrain behind it to reappear at least this many
+    /// times further away (or never).
+    pub ridge_depth_ratio: f64,
+    /// Only march bins within `(centre, half_width)` azimuth radians; other
+    /// bins stay empty (no skyline, never occluding). `None` renders 360°.
+    pub sector: Option<(f64, f64)>,
+}
+
+impl Default for HorizonOptions {
+    fn default() -> Self {
+        Self {
+            bins: 3600,
+            min_dist: 10.0,
+            max_dist: 150_000.0,
+            rel_step: 0.003,
+            min_step: 2.0,
+            max_terrain_height: 8_900.0,
+            ridge_depth_ratio: 1.15,
+            sector: None,
+        }
+    }
+}
+
+/// A terrain sample along an azimuth: ground distance (m) and elevation angle (rad).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizonStep {
+    pub d: f32,
+    pub el: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RidgePoint {
+    pub az: f64,
+    pub el: f64,
+    pub d: f64,
+}
+
+pub struct Panorama {
+    pub sphere: LocalSphere,
+    pub bins: usize,
+    /// Rendered azimuth sector (`None` = full circle).
+    pub sector: Option<(f64, f64)>,
+    profiles: Vec<Vec<HorizonStep>>,
+    ridges: Vec<Vec<HorizonStep>>,
+}
+
+impl Panorama {
+    pub fn render(
+        terrain: &Terrain,
+        origin: LonLatAlt,
+        refraction_k: f64,
+        opts: &HorizonOptions,
+    ) -> Self {
+        let sphere = LocalSphere::new(origin, refraction_k);
+        let (profiles, ridges) = (0..opts.bins)
+            .into_par_iter()
+            .map_init(
+                || terrain.sampler(),
+                |s, i| {
+                    let az = i as f64 * TAU / opts.bins as f64;
+                    match opts.sector {
+                        Some((c, half)) if angle_between(az, c) > half => (Vec::new(), Vec::new()),
+                        _ => march(s, &sphere, az, opts),
+                    }
+                },
+            )
+            .unzip();
+        Self {
+            sphere,
+            bins: opts.bins,
+            sector: opts.sector,
+            profiles,
+            ridges,
+        }
+    }
+
+    /// Whether this panorama's sector contains all of `sector`.
+    pub fn covers(&self, sector: Option<(f64, f64)>) -> bool {
+        match (self.sector, sector) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some((c, h)), Some((c2, h2))) => angle_between(c, c2) + h2 <= h,
+        }
+    }
+
+    pub fn origin(&self) -> LonLatAlt {
+        self.sphere.origin
+    }
+
+    pub fn bin_azimuth(&self, i: usize) -> f64 {
+        i as f64 * TAU / self.bins as f64
+    }
+
+    fn nearest_bin(&self, az: f64) -> usize {
+        ((az.rem_euclid(TAU) / TAU * self.bins as f64).round() as usize) % self.bins
+    }
+
+    /// Visible-step profile for bin `i`, ordered by distance with increasing elevation.
+    pub fn profile(&self, i: usize) -> &[HorizonStep] {
+        &self.profiles[i]
+    }
+
+    /// Skyline elevation angle at an azimuth, linearly interpolated between bins.
+    pub fn skyline_el(&self, az: f64) -> Option<f64> {
+        let f = az.rem_euclid(TAU) / TAU * self.bins as f64;
+        let i0 = (f.floor() as usize) % self.bins;
+        let i1 = (i0 + 1) % self.bins;
+        let t = f - f.floor();
+        let el = |i: usize| self.profiles[i].last().map(|s| s.el as f64);
+        match (el(i0), el(i1)) {
+            (Some(a), Some(b)) => Some(a * (1.0 - t) + b * t),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Skyline elevation angle at azimuth `az` as seen from a viewpoint offset
+    /// by `offset` (ENU metres) from the panorama origin, to first order in
+    /// offset/distance. Treats the skyline as fixed terrain points, which holds
+    /// for offsets small next to the skyline distance.
+    pub fn skyline_el_from(&self, offset: &Vector3<f64>, az: f64) -> Option<f64> {
+        if offset.norm_squared() == 0.0 {
+            return self.skyline_el(az);
+        }
+        // The panorama azimuth whose skyline point appears at `az` from the
+        // offset viewpoint (one fixed-point step is enough at these offsets).
+        let d = self.profiles[self.nearest_bin(az)].last()?.d as f64;
+        let cross = |a: f64| offset.x * a.cos() - offset.y * a.sin();
+        let az0 = az + cross(az) / d;
+        let d0 = self.profiles[self.nearest_bin(az0)].last()?.d as f64;
+        let el = self.skyline_el(az0)?;
+        let radial = offset.x * az0.sin() + offset.y * az0.cos();
+        Some(el - (offset.z - radial * el) / d0)
+    }
+
+    /// Skyline points for every bin that has terrain.
+    pub fn skyline(&self) -> Vec<RidgePoint> {
+        (0..self.bins)
+            .filter_map(|i| {
+                self.profiles[i].last().map(|s| RidgePoint {
+                    az: self.bin_azimuth(i),
+                    el: s.el as f64,
+                    d: s.d as f64,
+                })
+            })
+            .collect()
+    }
+
+    /// Ridge points (silhouette edges with a depth jump behind them, including the skyline).
+    pub fn ridges(&self) -> Vec<RidgePoint> {
+        (0..self.bins)
+            .flat_map(|i| {
+                let az = self.bin_azimuth(i);
+                self.ridges[i].iter().map(move |s| RidgePoint {
+                    az,
+                    el: s.el as f64,
+                    d: s.d as f64,
+                })
+            })
+            .collect()
+    }
+
+    /// Highest elevation angle of terrain nearer than ground distance `d` along `az`.
+    pub fn max_el_before(&self, az: f64, d: f64) -> Option<f64> {
+        let p = &self.profiles[self.nearest_bin(az)];
+        let n = p.partition_point(|s| (s.d as f64) < d);
+        (n > 0).then(|| p[n - 1].el as f64)
+    }
+
+    /// Whether terrain nearer than `d` hides a point at (`az`, `el`), allowing
+    /// `tol_m` metres of slack at the point's distance.
+    pub fn is_occluded(&self, az: f64, el: f64, d: f64, tol_m: f64) -> bool {
+        self.max_el_before(az, d)
+            .is_some_and(|m| m > el + tol_m / d.max(1.0))
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        let steps: usize = self.profiles.iter().chain(&self.ridges).map(Vec::len).sum();
+        steps * std::mem::size_of::<HorizonStep>()
+    }
+}
+
+fn march(
+    s: &mut terrain::Sampler<'_>,
+    sphere: &LocalSphere,
+    az: f64,
+    opts: &HorizonOptions,
+) -> (Vec<HorizonStep>, Vec<HorizonStep>) {
+    let track = Track::new(s.terrain(), sphere, az);
+    let mut profile = Vec::new();
+    let mut ridges = Vec::new();
+    let mut max_tan = f64::NEG_INFINITY;
+    let mut run_end: Option<HorizonStep> = None; // last sample of the current visible run
+    let mut pending: Option<HorizonStep> = None; // run end awaiting its depth jump
+    let mut d = opts.min_dist;
+    let mut n = 0u32;
+    while d <= opts.max_dist {
+        n += 1;
+        // Nothing further can rise above the current horizon line once that
+        // line is higher than any terrain (checked periodically; it costs a cos).
+        if n.is_multiple_of(16)
+            && max_tan.is_finite()
+            && sphere
+                .ray_height(az, max_tan.atan(), d)
+                .is_none_or(|h| h > opts.max_terrain_height)
+        {
+            break;
+        }
+        if let Some(h) = track.elevation(s, d) {
+            let t = track.tan_elevation(d, h);
+            if t > max_tan {
+                max_tan = t;
+                let step = HorizonStep {
+                    d: d as f32,
+                    el: t.atan() as f32,
+                };
+                if let Some(p) = pending.take() {
+                    if d >= p.d as f64 * opts.ridge_depth_ratio {
+                        ridges.push(p);
+                    }
+                }
+                profile.push(step);
+                run_end = Some(step);
+            } else if let Some(end) = run_end.take() {
+                pending = Some(end);
+            }
+        }
+        d += opts.min_step.max(d * opts.rel_step);
+    }
+    // The skyline itself is always a ridge.
+    if let Some(p) = run_end.or(pending) {
+        ridges.push(p);
+    }
+    (profile, ridges)
+}
+
+/// Image row of the skyline in column `x`, or `None` if the column has no
+/// sky/terrain transition inside the image.
+pub fn skyline_row(cam: &Camera, pano: &Panorama, x: f64) -> Option<f64> {
+    let g = |y: f64| {
+        let (az, el) = az_el(&cam.pixel_to_enu_dir([x, y]));
+        pano.skyline_el(az).map(|s| el - s)
+    };
+    let h = cam.height as f64;
+    let step = 4.0;
+    if g(0.0)? <= 0.0 {
+        return None;
+    }
+    let mut y0 = 0.0;
+    while y0 < h {
+        let y1 = (y0 + step).min(h);
+        if g(y1)? <= 0.0 {
+            let (mut lo, mut hi) = (y0, y1);
+            for _ in 0..30 {
+                let mid = 0.5 * (lo + hi);
+                if g(mid)? > 0.0 {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            return Some(0.5 * (lo + hi));
+        }
+        y0 = y1;
+    }
+    None
+}
+
+/// Ray-cast depth map (slant distance in metres, `f32::INFINITY` for sky) at
+/// `cols` × `rows` samples spread over the image. With a panorama from the
+/// camera position, rays above its skyline are classified as sky without
+/// marching (they would otherwise run out to the maximum distance).
+pub fn render_depth(
+    cam: &Camera,
+    terrain: &Terrain,
+    cols: u32,
+    rows: u32,
+    ray: &RayCastOptions,
+    pano: Option<&Panorama>,
+) -> Vec<f32> {
+    let sphere = cam.sphere();
+    let (sx, sy) = (
+        cam.width as f64 / cols as f64,
+        cam.height as f64 / rows as f64,
+    );
+    (0..rows)
+        .into_par_iter()
+        .flat_map_iter(|r| {
+            let mut s = terrain.sampler();
+            (0..cols)
+                .map(|c| {
+                    let px = [(c as f64 + 0.5) * sx, (r as f64 + 0.5) * sy];
+                    let (az, el) = az_el(&cam.pixel_to_enu_dir(px));
+                    // Small slack: the bins are interpolated, the ray is exact.
+                    let sky = pano
+                        .and_then(|p| p.skyline_el(az))
+                        .is_some_and(|s| el > s + 2e-4);
+                    if sky {
+                        return f32::INFINITY;
+                    }
+                    s.ray_cast(&sphere, az, el, ray)
+                        .map_or(f32::INFINITY, |h| h.slant_distance as f32)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Absolute angular difference between two azimuths (radians, in [0, π]).
+pub fn angle_between(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(TAU);
+    d.min(TAU - d)
+}
+
+/// Half-angle (radians) of the cone containing the whole image, measured
+/// from the optical axis to the farthest corner.
+pub fn half_diagonal_fov(cam: &Camera) -> f64 {
+    let i = &cam.intrinsics;
+    let dx = i.cx.max(cam.width as f64 - i.cx) / i.fx;
+    let dy = i.cy.max(cam.height as f64 - i.cy) / i.fy;
+    dx.hypot(dy).atan()
+}
+
+/// The azimuth sector a camera can see, widened by `margin` radians.
+/// Returns `None` (full circle) if the view is steep enough to wrap around.
+pub fn camera_sector(cam: &Camera, margin: f64) -> Option<(f64, f64)> {
+    let half = half_diagonal_fov(cam);
+    // Away from the horizon, a fixed image width spans more azimuth.
+    let steepest = cam.orientation.pitch.to_radians().abs() + half;
+    if steepest >= 1.4 {
+        return None;
+    }
+    let half_az = (half.tan() / steepest.cos()).atan();
+    let w = half_az + margin;
+    (w < std::f64::consts::PI).then(|| (cam.orientation.yaw.to_radians(), w))
+}
+
+impl HorizonOptions {
+    /// Default options restricted to what `cam` can see (plus 2°).
+    pub fn for_camera(cam: &Camera) -> Self {
+        Self {
+            sector: camera_sector(cam, 2f64.to_radians()),
+            ..Self::default()
+        }
+    }
+}

@@ -1,0 +1,158 @@
+//! Small dense Levenberg–Marquardt with a numeric (central-difference) Jacobian.
+//! Our problems have ≤ 7 parameters and ≤ a few hundred residuals.
+
+use nalgebra::{DMatrix, DVector};
+
+#[derive(Debug, Clone, Copy)]
+pub struct LmOptions {
+    pub max_iters: usize,
+    /// Stop when the relative cost decrease falls below this.
+    pub rel_tol: f64,
+    pub lambda0: f64,
+}
+
+impl Default for LmOptions {
+    fn default() -> Self {
+        Self {
+            max_iters: 50,
+            rel_tol: 1e-10,
+            lambda0: 1e-3,
+        }
+    }
+}
+
+pub struct LmOutcome {
+    pub x: DVector<f64>,
+    /// ½‖r‖² at `x`.
+    pub cost: f64,
+    pub iterations: usize,
+    pub converged: bool,
+    /// Jacobian at `x`.
+    pub jacobian: DMatrix<f64>,
+}
+
+fn cost(r: &DVector<f64>) -> f64 {
+    0.5 * r.norm_squared()
+}
+
+pub fn jacobian(
+    f: &impl Fn(&DVector<f64>) -> DVector<f64>,
+    x: &DVector<f64>,
+    m: usize,
+    steps: &[f64],
+) -> DMatrix<f64> {
+    let mut j = DMatrix::zeros(m, x.len());
+    for k in 0..x.len() {
+        let mut xp = x.clone();
+        xp[k] += steps[k];
+        let mut xm = x.clone();
+        xm[k] -= steps[k];
+        j.set_column(k, &((f(&xp) - f(&xm)) / (2.0 * steps[k])));
+    }
+    j
+}
+
+/// Minimises ½‖f(x)‖². `steps` are the finite-difference steps per parameter.
+pub fn minimize(
+    f: impl Fn(&DVector<f64>) -> DVector<f64>,
+    x0: DVector<f64>,
+    steps: &[f64],
+    opts: &LmOptions,
+) -> LmOutcome {
+    let mut x = x0;
+    let mut r = f(&x);
+    let mut c = cost(&r);
+    let mut lambda = opts.lambda0;
+    let mut converged = false;
+    let mut iterations = 0;
+    let mut j = jacobian(&f, &x, r.len(), steps);
+    while iterations < opts.max_iters {
+        iterations += 1;
+        let jtj = j.transpose() * &j;
+        let g = j.transpose() * &r;
+        let mut improved = false;
+        for _ in 0..12 {
+            let mut a = jtj.clone();
+            for i in 0..a.nrows() {
+                a[(i, i)] += lambda * jtj[(i, i)].max(1e-12);
+            }
+            let Some(delta) = a.cholesky().map(|ch| ch.solve(&-&g)) else {
+                lambda *= 10.0;
+                continue;
+            };
+            let xn = &x + &delta;
+            let rn = f(&xn);
+            let cn = cost(&rn);
+            if cn < c {
+                let rel = (c - cn) / c.max(1e-300);
+                (x, r) = (xn, rn);
+                c = cn;
+                lambda = (lambda / 3.0).max(1e-12);
+                improved = true;
+                converged = rel < opts.rel_tol;
+                break;
+            }
+            lambda *= 4.0;
+        }
+        if !improved {
+            // No step reduces the cost: we are at a (local) minimum.
+            converged = true;
+        }
+        if converged {
+            break;
+        }
+        j = jacobian(&f, &x, r.len(), steps);
+    }
+    let jacobian = jacobian(&f, &x, r.len(), steps);
+    LmOutcome {
+        x,
+        cost: c,
+        iterations,
+        converged,
+        jacobian,
+    }
+}
+
+/// Huber-robustified residual: returns r' with r'²/2 equal to the Huber loss of r.
+pub fn huber(r: f64, k: f64) -> f64 {
+    let a = r.abs();
+    if a <= k {
+        r
+    } else {
+        r.signum() * (2.0 * k * a - k * k).sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_abs_diff_eq;
+
+    #[test]
+    fn rosenbrock() {
+        let f = |x: &DVector<f64>| DVector::from_vec(vec![10.0 * (x[1] - x[0] * x[0]), 1.0 - x[0]]);
+        let out = minimize(
+            f,
+            DVector::from_vec(vec![-1.2, 1.0]),
+            &[1e-7, 1e-7],
+            &LmOptions {
+                max_iters: 200,
+                ..Default::default()
+            },
+        );
+        assert!(out.converged);
+        assert_abs_diff_eq!(out.x[0], 1.0, epsilon = 1e-6);
+        assert_abs_diff_eq!(out.x[1], 1.0, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn huber_is_quadratic_then_linear() {
+        assert_eq!(huber(0.5, 1.0), 0.5);
+        assert_abs_diff_eq!(
+            huber(3.0, 1.0).powi(2) / 2.0,
+            1.0 * (3.0 - 0.5),
+            epsilon = 1e-12
+        );
+        assert!(huber(-3.0, 1.0) < 0.0);
+    }
+}

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/geo-util",
+    "crates/pmtiles-sync",
+    "crates/skyline",
+    "crates/terrain",
+    "crates/monoplot",
+    "crates/monoplot-cli",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+geo-util = { path = "crates/geo-util" }
+pmtiles-sync = { path = "crates/pmtiles-sync" }
+skyline = { path = "crates/skyline" }
+terrain = { path = "crates/terrain" }
+monoplot = { path = "crates/monoplot" }
+nalgebra = "0.33"
+rayon = "1.10"
+flate2 = "1"
+image-webp = "0.2"
+lru = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+approx = "0.5"
+
+[profile.test]
+opt-level = 2

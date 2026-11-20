@@ -1,0 +1,59 @@
+//! `monoplot-cli`: desktop developer tool for the monoplotting engine.
+
+mod common;
+mod draw;
+mod elevation;
+mod overlay;
+mod panorama;
+mod render;
+mod solve;
+mod synth;
+mod synth_photo;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "monoplot-cli",
+    version,
+    about = "Monoplotting developer tool: debug overlays, batch evaluation"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Print the DEM elevation at a point.
+    Elevation(elevation::Args),
+    /// Render the synthetic test range to a Terrarium WebP PMTiles archive.
+    Synth(synth::Args),
+    /// Render a 360 degree panorama (skyline, ridges) to a PNG.
+    Panorama(panorama::Args),
+    /// Render what a camera sees (depth map, skyline, ridges), optionally over a photo.
+    Render(render::Args),
+    /// Project GeoJSON lines and points into a photo.
+    Overlay(overlay::Args),
+    /// Solve a camera pose from a prior, a skyline and optional correspondences.
+    Solve(solve::Args),
+    /// Make a synthetic sky mask (and correspondences) from a ground-truth camera.
+    SynthPhoto(synth_photo::Args),
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let result = match cli.cmd {
+        Cmd::Elevation(a) => elevation::run(a),
+        Cmd::Synth(a) => synth::run(a),
+        Cmd::Panorama(a) => panorama::run(a),
+        Cmd::Render(a) => render::run(a),
+        Cmd::Overlay(a) => overlay::run(a),
+        Cmd::Solve(a) => solve::run(a),
+        Cmd::SynthPhoto(a) => synth_photo::run(a),
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}

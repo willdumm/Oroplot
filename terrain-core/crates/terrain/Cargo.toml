@@ -1,0 +1,15 @@
+[package]
+name = "terrain"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+geo-util.workspace = true
+pmtiles-sync.workspace = true
+image-webp.workspace = true
+lru.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+approx.workspace = true

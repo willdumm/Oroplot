@@ -1,0 +1,318 @@
+//! Stateful solve/refine/project loop for the interactive alignment UI.
+
+use crate::camera::{Camera, Intrinsics, Orientation};
+use crate::horizon::{self, HorizonOptions, Panorama};
+use crate::project::{self, LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun};
+use crate::solve::{
+    self, ControlPoint, Correspondence, PosePrior, SolveInput, SolveOptions, SolvedCamera,
+};
+use crate::MonoplotError;
+use geo_util::{GeoidModel, LonLatAlt, DEFAULT_REFRACTION_K};
+use std::collections::HashMap;
+use std::sync::Arc;
+use terrain::Terrain;
+
+/// Re-render the occlusion panorama once the camera moves further than this (m).
+const PANORAMA_MOVE_TOLERANCE_M: f64 = 2.0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct SessionOptions {
+    /// Camera height above the DEM when the prior has no altitude (m).
+    pub eye_height_m: f64,
+    pub refraction_k: f64,
+    pub horizon: HorizonOptions,
+    pub solve: SolveOptions,
+    pub project: ProjectOptions,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            eye_height_m: 1.6,
+            refraction_k: DEFAULT_REFRACTION_K,
+            horizon: HorizonOptions::default(),
+            solve: SolveOptions::default(),
+            project: ProjectOptions::default(),
+        }
+    }
+}
+
+/// Holds the terrain, the prior, the horizon panoramas and the latest solution
+/// so that refinement steps stay cheap.
+pub struct Session {
+    terrain: Arc<Terrain>,
+    pub opts: SessionOptions,
+    prior: PosePrior,
+    prior_camera: Camera,
+    skyline: Vec<[f64; 2]>,
+    correspondences: Vec<Correspondence>,
+    prior_panorama: Option<Arc<Panorama>>,
+    camera_panorama: Option<Arc<Panorama>>,
+    solution: Option<SolvedCamera>,
+    models: HashMap<u64, Camera>,
+    next_model_id: u64,
+}
+
+impl Session {
+    pub fn new(
+        terrain: Arc<Terrain>,
+        intrinsics: Intrinsics,
+        width: u32,
+        height: u32,
+        prior: PosePrior,
+        geoid: &dyn GeoidModel,
+        opts: SessionOptions,
+    ) -> Result<Self, MonoplotError> {
+        let alt = match prior.alt {
+            Some(a) => geoid.to_orthometric(prior.lon, prior.lat, a, prior.alt_datum),
+            None => {
+                terrain
+                    .elevation(prior.lon, prior.lat)
+                    .ok_or(MonoplotError::NoTerrain(prior.lon, prior.lat))?
+                    + opts.eye_height_m
+            }
+        };
+        let prior_camera = Camera::with_refraction(
+            LonLatAlt::new(prior.lon, prior.lat, alt),
+            Orientation::new(prior.yaw_deg, prior.pitch_deg, prior.roll_deg),
+            intrinsics,
+            width,
+            height,
+            opts.refraction_k,
+        );
+        Ok(Self {
+            terrain,
+            opts,
+            prior,
+            prior_camera,
+            skyline: Vec::new(),
+            correspondences: Vec::new(),
+            prior_panorama: None,
+            camera_panorama: None,
+            solution: None,
+            models: HashMap::new(),
+            next_model_id: 1,
+        })
+    }
+
+    pub fn terrain(&self) -> &Arc<Terrain> {
+        &self.terrain
+    }
+
+    pub fn prior(&self) -> &PosePrior {
+        &self.prior
+    }
+
+    pub fn prior_camera(&self) -> &Camera {
+        &self.prior_camera
+    }
+
+    pub fn solution(&self) -> Option<&SolvedCamera> {
+        self.solution.as_ref()
+    }
+
+    /// The solved camera, or the prior camera before any solve.
+    pub fn camera(&self) -> &Camera {
+        self.solution
+            .as_ref()
+            .map_or(&self.prior_camera, |s| &s.camera)
+    }
+
+    pub fn correspondences(&self) -> &[Correspondence] {
+        &self.correspondences
+    }
+
+    /// Sets the photo skyline (pixel points, e.g. from a sky mask).
+    pub fn set_skyline(&mut self, points: Vec<[f64; 2]>) {
+        self.skyline = points;
+    }
+
+    /// Azimuth sector the solve may look at: the prior view widened by the
+    /// yaw search window (full circle for wide searches).
+    fn solve_sector(&self) -> Option<(f64, f64)> {
+        let search = self.opts.solve.yaw_search_deg + 3.0;
+        if search >= 180.0 {
+            return None;
+        }
+        horizon::camera_sector(&self.prior_camera, search.to_radians())
+    }
+
+    /// Panorama from the prior position covering the solve's search sector
+    /// (rendered on first use).
+    pub fn prior_panorama(&mut self) -> Arc<Panorama> {
+        let sector = self.solve_sector();
+        if let Some(p) = self.prior_panorama.as_ref().filter(|p| p.covers(sector)) {
+            return p.clone();
+        }
+        let opts = HorizonOptions {
+            sector,
+            ..self.opts.horizon
+        };
+        let p = Arc::new(Panorama::render(
+            &self.terrain,
+            self.prior_camera.position,
+            self.opts.refraction_k,
+            &opts,
+        ));
+        self.prior_panorama = Some(p.clone());
+        p
+    }
+
+    /// Panorama from the current camera position covering its view, for
+    /// occlusion tests.
+    pub fn camera_panorama(&mut self) -> Arc<Panorama> {
+        let pos = self.camera().position;
+        let sector = horizon::camera_sector(self.camera(), 3f64.to_radians());
+        let usable = |p: &Panorama| {
+            let o = p.origin();
+            p.covers(sector)
+                && self.camera().frame().geodetic_to_enu(o).norm() <= PANORAMA_MOVE_TOLERANCE_M
+        };
+        if let Some(p) = self.camera_panorama.as_ref().filter(|p| usable(p)) {
+            return p.clone();
+        }
+        if let Some(p) = self.prior_panorama.as_ref().filter(|p| usable(p)) {
+            return p.clone();
+        }
+        let opts = HorizonOptions {
+            sector,
+            ..self.opts.horizon
+        };
+        let p = Arc::new(Panorama::render(
+            &self.terrain,
+            pos,
+            self.opts.refraction_k,
+            &opts,
+        ));
+        self.camera_panorama = Some(p.clone());
+        p
+    }
+
+    /// Registers a rendered model camera so the UI can submit
+    /// [`Correspondence::PixelToModelPixel`] against it.
+    pub fn register_model(&mut self, cam: Camera) -> u64 {
+        let id = self.next_model_id;
+        self.next_model_id += 1;
+        self.models.insert(id, cam);
+        id
+    }
+
+    /// Registers the current camera as a model pose.
+    pub fn snapshot_model(&mut self) -> u64 {
+        self.register_model(self.camera().clone())
+    }
+
+    fn resolve(&self, c: &Correspondence) -> Result<ControlPoint, MonoplotError> {
+        match *c {
+            Correspondence::PixelToLonLat { px, lon, lat } => {
+                let alt = self
+                    .terrain
+                    .elevation(lon, lat)
+                    .ok_or(MonoplotError::NoTerrain(lon, lat))?;
+                Ok(ControlPoint {
+                    px,
+                    world: LonLatAlt::new(lon, lat, alt),
+                })
+            }
+            Correspondence::PixelToLonLatAlt { px, lon, lat, alt } => Ok(ControlPoint {
+                px,
+                world: LonLatAlt::new(lon, lat, alt),
+            }),
+            Correspondence::PixelToModelPixel {
+                photo_px,
+                model_px,
+                model_pose_id,
+            } => {
+                let cam = self
+                    .models
+                    .get(&model_pose_id)
+                    .ok_or(MonoplotError::UnknownModel(model_pose_id))?;
+                let world =
+                    project::unproject(cam, &self.terrain, model_px, &self.opts.project.ray)
+                        .ok_or(MonoplotError::NoTerrainHit(model_px))?;
+                Ok(ControlPoint {
+                    px: photo_px,
+                    world,
+                })
+            }
+        }
+    }
+
+    fn run_solve(&mut self, start: Option<Camera>) -> Result<&SolvedCamera, MonoplotError> {
+        let control = self
+            .correspondences
+            .iter()
+            .map(|c| self.resolve(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pano = (!self.skyline.is_empty()).then(|| self.prior_panorama());
+        let input = SolveInput {
+            prior: &self.prior_camera,
+            sigma: self.prior.sigma,
+            control: &control,
+            skyline: &self.skyline,
+            panorama: pano.as_deref(),
+        };
+        let solved = solve::solve(&input, start.as_ref(), &self.opts.solve);
+        Ok(self.solution.insert(solved))
+    }
+
+    /// Full solve from the prior (with global initialisation).
+    pub fn solve(&mut self) -> Result<&SolvedCamera, MonoplotError> {
+        self.run_solve(None)
+    }
+
+    /// Adds correspondences and re-solves starting from the last solution.
+    pub fn refine(&mut self, new: &[Correspondence]) -> Result<&SolvedCamera, MonoplotError> {
+        self.correspondences.extend_from_slice(new);
+        let start = self.solution.as_ref().map(|s| s.camera.clone());
+        self.run_solve(start)
+    }
+
+    /// Removes all correspondences (the solution is kept).
+    pub fn clear_correspondences(&mut self) {
+        self.correspondences.clear();
+    }
+
+    /// Projects points with panorama-based occlusion and, once solved,
+    /// per-point pixel uncertainty.
+    pub fn project_points(&mut self, pts: &[LonLatAlt]) -> Vec<Projected> {
+        let pano = self.camera_panorama();
+        let cam = self.camera();
+        let mut out =
+            project::project_points(cam, pts, Occlusion::Panorama(&pano), &self.opts.project);
+        if let Some(sol) = &self.solution {
+            for (p, q) in out.iter_mut().zip(pts) {
+                if p.visibility != project::Visibility::BehindCamera {
+                    p.sigma_px = project::pixel_sigma(cam, &sol.covariance, *q);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn project_lines(
+        &mut self,
+        lines: &[Vec<LonLatAlt>],
+        line_opts: &LineOptions,
+    ) -> Vec<Vec<ScreenRun>> {
+        let pano = self.camera_panorama();
+        let cam = self.camera();
+        lines
+            .iter()
+            .map(|l| {
+                project::project_line(
+                    cam,
+                    &self.terrain,
+                    l,
+                    Occlusion::Panorama(&pano),
+                    &self.opts.project,
+                    line_opts,
+                )
+            })
+            .collect()
+    }
+
+    pub fn unproject(&self, px: [f64; 2]) -> Option<LonLatAlt> {
+        project::unproject(self.camera(), &self.terrain, px, &self.opts.project.ray)
+    }
+}

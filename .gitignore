@@ -1,0 +1,4 @@
+terrain-core/target/
+# Generated on demand by the monoplot-cli end-to-end test (see testdata/README.md).
+terrain-core/testdata/*.pmtiles
+terrain-core/testdata/*.tmp-*

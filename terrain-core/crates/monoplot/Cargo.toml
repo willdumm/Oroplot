@@ -1,0 +1,17 @@
+[package]
+name = "monoplot"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+geo-util.workspace = true
+terrain.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+approx.workspace = true
+serde_json.workspace = true

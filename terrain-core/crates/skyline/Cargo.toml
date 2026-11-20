@@ -1,0 +1,8 @@
+[package]
+name = "skyline"
+description = "Photo skyline extraction from sky masks or images"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]

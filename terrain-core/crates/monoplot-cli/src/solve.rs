@@ -1,0 +1,170 @@
+//! Solves a camera pose from a prior, a photo skyline and optional correspondences.
+
+use crate::common::{load_photo, read_json, timed, write_json, Res, TerrainArgs};
+use clap::Args as ClapArgs;
+use geo_util::ZeroGeoid;
+use monoplot::{Correspondence, Intrinsics, PosePrior, Session, SessionOptions};
+use skyline::{
+    detect_skyline, skyline_from_mask, DetectOptions, ImageRef, MaskOptions, MaskRef, PixelFormat,
+    Skyline,
+};
+use std::path::PathBuf;
+
+#[derive(ClapArgs)]
+pub struct Args {
+    #[command(flatten)]
+    terrain: TerrainArgs,
+    /// `PosePrior` JSON.
+    #[arg(long)]
+    prior: PathBuf,
+    /// `Intrinsics` JSON.
+    #[arg(long, conflicts_with = "f35")]
+    intrinsics: Option<PathBuf>,
+    /// EXIF 35 mm-equivalent focal length (mm); the focal is then refined.
+    #[arg(long)]
+    f35: Option<f64>,
+    /// Camera image width in px (default: the photo's or the mask's).
+    #[arg(long)]
+    width: Option<u32>,
+    /// Camera image height in px (default: the photo's or the mask's).
+    #[arg(long)]
+    height: Option<u32>,
+    #[arg(long)]
+    photo: Option<PathBuf>,
+    /// Grayscale sky mask PNG (sky = bright); preferred over detecting the skyline in the photo.
+    #[arg(long)]
+    mask: Option<PathBuf>,
+    /// JSON array of `Correspondence`.
+    #[arg(long)]
+    points: Option<PathBuf>,
+    /// Output `CameraParams` JSON.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub fn run(a: Args) -> Res<()> {
+    let terrain = a.terrain.load()?;
+    let prior: PosePrior = read_json(&a.prior)?;
+    let photo = a.photo.as_deref().map(load_photo).transpose()?;
+    let mask = a
+        .mask
+        .as_deref()
+        .map(|p| {
+            image::open(p)
+                .map(|i| i.to_luma8())
+                .map_err(|e| format!("{}: {e}", p.display()))
+        })
+        .transpose()?;
+
+    let (width, height) = match (a.width, a.height) {
+        (Some(w), Some(h)) => (w, h),
+        _ => photo
+            .as_ref()
+            .map(|p| p.dimensions())
+            .or_else(|| mask.as_ref().map(|m| m.dimensions()))
+            .ok_or("--width and --height are required without --photo or --mask")?,
+    };
+    let intrinsics = match (&a.intrinsics, a.f35) {
+        (Some(p), _) => read_json::<Intrinsics>(p)?,
+        (None, Some(f)) => Intrinsics::from_35mm_equivalent(f, width, height),
+        (None, None) => return Err("give --intrinsics FILE or --f35 MM".into()),
+    };
+
+    // Skyline at the source resolution, then scaled to the camera resolution.
+    let (sky, src_h): (Skyline, u32) = if let Some(m) = &mask {
+        let r = MaskRef {
+            width: m.width(),
+            height: m.height(),
+            data: m.as_raw(),
+        };
+        (skyline_from_mask(&r, &MaskOptions::default()), m.height())
+    } else if let Some(p) = &photo {
+        let r = ImageRef {
+            width: p.width(),
+            height: p.height(),
+            format: PixelFormat::Rgb8,
+            data: p.as_raw(),
+        };
+        (detect_skyline(&r, &DetectOptions::default()), p.height())
+    } else {
+        (Skyline::default(), height)
+    };
+    let mut sky = sky.scaled(width, height as f64 / src_h as f64);
+    sky.reject_jumps((width as usize / 64).max(5), 0.03 * height as f64);
+    let skyline_px: Vec<[f64; 2]> = sky
+        .points((width as usize / 256).max(1))
+        .into_iter()
+        .map(|(x, y)| [x, y])
+        .collect();
+
+    let correspondences: Vec<Correspondence> = match &a.points {
+        Some(p) => read_json(p)?,
+        None => Vec::new(),
+    };
+    if skyline_px.is_empty() && correspondences.is_empty() {
+        eprintln!("warning: no skyline and no correspondences; the result will be the prior");
+    }
+    println!(
+        "inputs: {width}x{height} px, {} skyline points, {} correspondences",
+        skyline_px.len(),
+        correspondences.len()
+    );
+
+    let mut session = Session::new(
+        terrain,
+        intrinsics,
+        width,
+        height,
+        prior,
+        &ZeroGeoid,
+        SessionOptions::default(),
+    )?;
+    session.set_skyline(skyline_px);
+    let (result, secs) = timed(|| {
+        if correspondences.is_empty() {
+            session.solve().cloned()
+        } else {
+            session.refine(&correspondences).cloned()
+        }
+    });
+    let solved = result?;
+
+    let o = solved.camera.orientation;
+    let q = &solved.quality;
+    println!("solved in {secs:.3} s");
+    println!(
+        "yaw {:.3}  pitch {:.3}  roll {:.3} deg (prior {:.3}, {:.3}, {:.3})",
+        o.yaw, o.pitch, o.roll, prior.yaw_deg, prior.pitch_deg, prior.roll_deg
+    );
+    let p = solved.camera.position;
+    println!(
+        "position lon {:.6} lat {:.6} alt {:.1} m",
+        p.lon, p.lat, p.alt
+    );
+    println!(
+        "quality: converged {} after {} iterations, cost {:.3}, position solved {}, focal solved {} (fx {:.1})",
+        q.converged, q.iterations, q.cost, q.position_solved, q.focal_solved, solved.camera.intrinsics.fx
+    );
+    let opt = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{v:.2} px"));
+    println!(
+        "         reprojection rms {}, skyline rms {} over {} points, {}/{} control points inliers",
+        opt(q.reprojection_rms_px),
+        opt(q.skyline_rms_px),
+        q.skyline_points,
+        q.inliers.iter().filter(|&&i| i).count(),
+        q.inliers.len()
+    );
+    let sd = |i: usize| solved.covariance[i][i].max(0.0).sqrt();
+    println!(
+        "sigma: yaw {:.3} pitch {:.3} roll {:.3} deg, east {:.2} north {:.2} up {:.2} m",
+        sd(0),
+        sd(1),
+        sd(2),
+        sd(3),
+        sd(4),
+        sd(5)
+    );
+    write_json(&a.out, &monoplot::CameraParams::from(&solved.camera))?;
+    println!("wrote {}", a.out.display());
+    Ok(())
+}

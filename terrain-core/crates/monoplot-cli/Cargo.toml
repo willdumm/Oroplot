@@ -1,0 +1,22 @@
+[package]
+name = "monoplot-cli"
+description = "Desktop developer tool for the monoplotting engine: debug overlays and batch evaluation"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "monoplot-cli"
+path = "src/main.rs"
+
+[dependencies]
+geo-util.workspace = true
+pmtiles-sync.workspace = true
+terrain.workspace = true
+monoplot.workspace = true
+skyline.workspace = true
+clap.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
