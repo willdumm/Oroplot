@@ -1,6 +1,8 @@
 //! Elevation tile sources: PMTiles archives and analytic synthetic terrain.
 
-use crate::tile::{decode_terrarium_webp, mercator_to_lat, mercator_to_lon, ElevationTile, TileId};
+use crate::tile::{
+    decode_dem_image, mercator_to_lat, mercator_to_lon, ElevationTile, Encoding, TileId,
+};
 use crate::TerrainError;
 use pmtiles_sync::{ReadAt, Reader, TileType};
 use std::path::Path;
@@ -18,6 +20,7 @@ pub trait TileSource: Send + Sync {
 pub struct PmtilesSource<R: ReadAt> {
     reader: Reader<R>,
     tile_size: u32,
+    encoding: Encoding,
 }
 
 impl PmtilesSource<std::fs::File> {
@@ -30,11 +33,21 @@ impl PmtilesSource<std::fs::File> {
 impl<R: ReadAt> PmtilesSource<R> {
     pub fn new(reader: Reader<R>, tile_size: u32) -> Result<Self, TerrainError> {
         match reader.header().tile_type {
-            TileType::Webp => Ok(Self { reader, tile_size }),
+            TileType::Webp | TileType::Png => Ok(Self {
+                reader,
+                tile_size,
+                encoding: Encoding::default(),
+            }),
             t => Err(TerrainError::Decode(format!(
                 "unsupported DEM tile type {t:?}"
             ))),
         }
+    }
+
+    /// Sets the RGB height encoding (default Terrarium).
+    pub fn with_encoding(mut self, encoding: Encoding) -> Self {
+        self.encoding = encoding;
+        self
     }
 
     pub fn reader(&self) -> &Reader<R> {
@@ -59,7 +72,7 @@ impl<R: ReadAt> TileSource for PmtilesSource<R> {
         let Some(bytes) = self.reader.get_tile(id.z, id.x, id.y)? else {
             return Ok(None);
         };
-        let tile = decode_terrarium_webp(&bytes)?;
+        let tile = decode_dem_image(&bytes, self.encoding)?;
         if tile.size != self.tile_size {
             return Err(TerrainError::Decode(format!(
                 "tile {id:?} is {}px, expected {}px",
@@ -144,5 +157,81 @@ impl<F: Fn(f64, f64) -> f32 + Send + Sync> TileSource for FnSource<F> {
 
     fn fetch(&self, id: TileId) -> Result<Option<ElevationTile>, TerrainError> {
         Ok(self.covers(id).then(|| self.render(id)))
+    }
+}
+
+/// Presents a 256 px source as 512 px tiles one zoom level up: the tile
+/// `(z, x, y)` is stitched from the four children `(z+1, 2x+i, 2y+j)`. The
+/// pixel grid is unchanged. A tile with any missing child is absent.
+pub struct Stitched256<S> {
+    pub(crate) inner: S,
+}
+
+impl<S: TileSource> Stitched256<S> {
+    pub fn new(inner: S) -> Result<Self, TerrainError> {
+        if inner.tile_size() != 256 {
+            return Err(TerrainError::Config(format!(
+                "Stitched256 needs a 256 px source, got {} px",
+                inner.tile_size()
+            )));
+        }
+        if inner.max_zoom() == 0 {
+            return Err(TerrainError::Config(
+                "a 256 px source needs zoom 1 or finer to be stitched".into(),
+            ));
+        }
+        Ok(Self { inner })
+    }
+}
+
+impl<S: TileSource> TileSource for Stitched256<S> {
+    fn min_zoom(&self) -> u8 {
+        self.inner.min_zoom().max(1) - 1
+    }
+
+    fn max_zoom(&self) -> u8 {
+        self.inner.max_zoom() - 1
+    }
+
+    fn tile_size(&self) -> u32 {
+        512
+    }
+
+    fn fetch(&self, id: TileId) -> Result<Option<ElevationTile>, TerrainError> {
+        // Ask for all four children even after a miss, so that a source which
+        // records requests sees every tile it is lacking.
+        let mut children = Vec::with_capacity(4);
+        let mut first_err = None;
+        for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            match self
+                .inner
+                .fetch(TileId::new(id.z + 1, 2 * id.x + dx, 2 * id.y + dy))
+            {
+                Ok(t) => children.push(t),
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    children.push(None);
+                }
+            }
+        }
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        let mut data = vec![0f32; 512 * 512];
+        for (k, child) in children.into_iter().enumerate() {
+            let Some(t) = child else { return Ok(None) };
+            if t.size != 256 {
+                return Err(TerrainError::Decode(format!(
+                    "child tile is {}px, expected 256px",
+                    t.size
+                )));
+            }
+            let (x0, y0) = ((k % 2) * 256, (k / 2) * 256);
+            for row in 0..256 {
+                let dst = (y0 + row) * 512 + x0;
+                data[dst..dst + 256].copy_from_slice(&t.data[row * 256..(row + 1) * 256]);
+            }
+        }
+        Ok(Some(ElevationTile { size: 512, data }))
     }
 }

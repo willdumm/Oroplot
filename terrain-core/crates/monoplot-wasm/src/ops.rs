@@ -1,0 +1,660 @@
+//! The engine operations, as pure functions over JSON values.
+
+use crate::store::{StoreSource, TileStore};
+use geo_util::{LonLatAlt, ZeroGeoid};
+use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
+use monoplot::horizon::skyline_row;
+use monoplot::project::{project_line, project_point, Occlusion, ProjectOptions};
+use monoplot::{
+    Correspondence, HorizonOptions, LineOptions, Panorama, PosePrior, PoseSigma, Session,
+    SessionOptions, Visibility,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use skyline::{detect_skyline, DetectOptions, ImageRef, PixelFormat};
+use std::f64::consts::TAU;
+use std::sync::Arc;
+use terrain::{Encoding, Stitched256, Terrain, TileId, TileSource};
+
+/// Height of the camera above the ground when the caller gives none.
+const EYE_HEIGHT_M: f64 = 1.6;
+/// Half-width of the default pitch search of `solve`.
+const DEFAULT_PITCH_SEARCH_DEG: f64 = 35.0;
+/// Decoded-tile cache of the terrain (512 px f32 tiles are 1 MiB each).
+const DECODED_CACHE_BYTES: usize = 384 << 20;
+
+pub type Res<T> = Result<T, String>;
+
+/// Camera JSON of the worker protocol (degrees; yaw is a compass bearing).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraJson {
+    pub lon: f64,
+    pub lat: f64,
+    #[serde(default)]
+    pub alt: Option<f64>,
+    #[serde(default)]
+    pub yaw: Option<f64>,
+    #[serde(default)]
+    pub pitch: Option<f64>,
+    #[serde(default)]
+    pub roll: Option<f64>,
+    pub hfov_deg: f64,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl CameraJson {
+    fn intrinsics(&self) -> Intrinsics {
+        let fx = (self.width as f64 / 2.0) / (self.hfov_deg.to_radians() / 2.0).tan();
+        Intrinsics::pinhole(fx, fx, self.width as f64 / 2.0, self.height as f64 / 2.0)
+    }
+
+    /// The camera, with a missing altitude set to the ground plus the eye height.
+    pub fn camera(&self, terrain: &Terrain) -> Res<Camera> {
+        let alt = match self.alt {
+            Some(a) => a,
+            None => {
+                terrain
+                    .elevation(self.lon, self.lat)
+                    .ok_or_else(|| format!("no terrain data at {}, {}", self.lon, self.lat))?
+                    + EYE_HEIGHT_M
+            }
+        };
+        Ok(Camera::new(
+            LonLatAlt::new(self.lon, self.lat, alt),
+            Orientation::new(
+                self.yaw.unwrap_or(0.0),
+                self.pitch.unwrap_or(0.0),
+                self.roll.unwrap_or(0.0),
+            ),
+            self.intrinsics(),
+            self.width,
+            self.height,
+        ))
+    }
+
+    pub fn from_camera(c: &Camera) -> Self {
+        let hfov = 2.0 * (c.width as f64 / 2.0 / c.intrinsics.fx).atan();
+        Self {
+            lon: c.position.lon,
+            lat: c.position.lat,
+            alt: Some(c.position.alt),
+            yaw: Some(c.orientation.yaw),
+            pitch: Some(c.orientation.pitch),
+            roll: Some(c.orientation.roll),
+            hfov_deg: hfov.to_degrees(),
+            width: c.width,
+            height: c.height,
+        }
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Res<T> {
+    serde_json::from_value(v.clone()).map_err(|e| format!("bad arguments: {e}"))
+}
+
+/// One DEM source as configured by the host.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SourceConfig {
+    /// Identity: a source keeps its cached tiles across `set_sources` while its key and settings stay equal.
+    pub key: String,
+    pub min_zoom: u8,
+    pub max_zoom: u8,
+    /// "terrarium" (default) or "mapbox".
+    #[serde(default)]
+    pub encoding: String,
+    /// 256 or 512.
+    pub tile_size: u32,
+}
+
+struct Slot {
+    cfg: SourceConfig,
+    store: Arc<TileStore>,
+}
+
+/// Total number of encoded tiles kept, shared by the sources.
+const STORE_CAPACITY: usize = 1500;
+
+/// Terrain over per-source tile stores (in priority order), plus the operations on it.
+#[derive(Default)]
+pub struct Core {
+    slots: Vec<Slot>,
+    terrain: Option<Arc<Terrain>>,
+}
+
+impl Core {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replaces the source list. Tiles (and wanted sets) of sources that are
+    /// no longer listed, or whose settings changed, are dropped.
+    pub fn set_sources(&mut self, cfgs: Vec<SourceConfig>) -> Res<()> {
+        let capacity = (STORE_CAPACITY / cfgs.len().max(1)).max(200);
+        let mut old: Vec<Slot> = std::mem::take(&mut self.slots);
+        let mut slots = Vec::new();
+        for cfg in cfgs {
+            if cfg.tile_size != 256 && cfg.tile_size != 512 {
+                return Err(format!(
+                    "source '{}': tile size must be 256 or 512",
+                    cfg.key
+                ));
+            }
+            if Encoding::parse(&cfg.encoding_or_default()).is_none() {
+                return Err(format!(
+                    "source '{}': unknown encoding '{}'",
+                    cfg.key, cfg.encoding
+                ));
+            }
+            let reused = old
+                .iter()
+                .position(|s| s.cfg == cfg)
+                .map(|i| old.swap_remove(i));
+            let store = reused.map_or_else(|| Arc::new(TileStore::new(capacity)), |s| s.store);
+            slots.push(Slot { cfg, store });
+        }
+        self.terrain = None;
+        self.slots = slots;
+        let mut sources: Vec<Box<dyn TileSource>> = Vec::new();
+        for s in &self.slots {
+            let source = StoreSource {
+                store: s.store.clone(),
+                min_zoom: s.cfg.min_zoom,
+                max_zoom: s.cfg.max_zoom,
+                encoding: Encoding::parse(&s.cfg.encoding_or_default()).unwrap_or_default(),
+                tile_size: s.cfg.tile_size,
+            };
+            sources.push(if s.cfg.tile_size == 256 {
+                Box::new(
+                    Stitched256::new(source).map_err(|e| format!("source '{}': {e}", s.cfg.key))?,
+                )
+            } else {
+                Box::new(source)
+            });
+        }
+        if !sources.is_empty() {
+            let t = Terrain::new(sources, DECODED_CACHE_BYTES).map_err(|e| e.to_string())?;
+            self.terrain = Some(Arc::new(t));
+        }
+        Ok(())
+    }
+
+    fn terrain(&self) -> Res<Arc<Terrain>> {
+        self.terrain
+            .clone()
+            .ok_or_else(|| "no DEM sources are available".to_string())
+    }
+
+    /// Number of encoded tiles held (all sources).
+    pub fn tile_count(&self) -> usize {
+        self.slots.iter().map(|s| s.store.len()).sum()
+    }
+
+    /// Adds a tile of source `source`; empty `bytes` records that it does not exist.
+    pub fn add_tile(&self, source: usize, id: TileId, bytes: &[u8]) {
+        if let Some(s) = self.slots.get(source) {
+            s.store.add(id, bytes);
+        }
+    }
+
+    /// Tiles lacked by the last run, as (source index, tile); clears the sets.
+    pub fn take_wanted(&self) -> Vec<(usize, TileId)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| s.store.take_wanted().into_iter().map(move |t| (i, t)))
+            .collect()
+    }
+
+    /// Runs one attempt of an operation. If tiles were missing the result may
+    /// be an error or wrong: check `take_wanted()` and rerun.
+    pub fn run(&self, op: &str, args: &Value) -> Res<Value> {
+        let terrain = self.terrain()?;
+        // Absences cached while tiles were missing must not outlive them.
+        terrain.forget_absent();
+        for s in &self.slots {
+            s.store.clear_wanted();
+        }
+        match op {
+            "elevation" => Self::elevation(&terrain, args),
+            "solve" => Self::solve(&terrain, args),
+            "render" => Self::render(&terrain, args),
+            "project" => Self::project(&terrain, args),
+            _ => Err(format!("unknown op '{op}'")),
+        }
+    }
+
+    /// Runs an operation, supplying wanted tiles with `load` between attempts,
+    /// until none are missing or `max_rounds` attempts have been made.
+    pub fn run_loading(
+        &self,
+        op: &str,
+        args: &Value,
+        max_rounds: usize,
+        mut load: impl FnMut(&Core, Vec<(usize, TileId)>),
+    ) -> Res<Value> {
+        let mut result = Err(String::new());
+        for _ in 0..max_rounds {
+            result = self.run(op, args);
+            let wanted = self.take_wanted();
+            if wanted.is_empty() {
+                break;
+            }
+            load(self, wanted);
+        }
+        result
+    }
+
+    fn elevation(terrain: &Terrain, args: &Value) -> Res<Value> {
+        let lon = args["lon"].as_f64().ok_or("elevation: lon required")?;
+        let lat = args["lat"].as_f64().ok_or("elevation: lat required")?;
+        Ok(json!({ "elev": terrain.elevation(lon, lat) }))
+    }
+
+    fn panorama(terrain: &Terrain, cam: &Camera) -> Panorama {
+        Panorama::render(
+            terrain,
+            cam.position,
+            cam.refraction_k,
+            &HorizonOptions::for_camera(cam),
+        )
+    }
+
+    fn render(terrain: &Terrain, args: &Value) -> Res<Value> {
+        let cam = parse::<CameraJson>(&args["camera"])?.camera(terrain)?;
+        let pano = Self::panorama(terrain, &cam);
+        let skyline: Vec<Option<f64>> = (0..cam.width)
+            .map(|x| skyline_row(&cam, &pano, x as f64 + 0.5).map(round1))
+            .collect();
+        let ridges: Vec<Value> = ridge_lines(&pano, &cam)
+            .into_iter()
+            .map(|r| json!({ "pts": r.pts, "dist_m": r.dist_m.round() }))
+            .collect();
+        Ok(json!({ "skyline": skyline, "ridges": ridges }))
+    }
+
+    fn solve(terrain: &Arc<Terrain>, args: &Value) -> Res<Value> {
+        #[derive(Deserialize)]
+        struct Control {
+            px: [f64; 2],
+            lon: f64,
+            lat: f64,
+            #[serde(default)]
+            alt: Option<f64>,
+        }
+        let prior_json: CameraJson = parse(&args["prior"])?;
+        let skyline: Vec<[f64; 2]> = parse(&args["skyline"])?;
+        let control: Vec<Control> = match args.get("control") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(c) => parse(c)?,
+        };
+        let yaw_known = prior_json.yaw.is_some();
+        let search = match args.get("yaw_search_deg").and_then(Value::as_f64) {
+            Some(s) if yaw_known => s.clamp(1.0, 180.0),
+            _ if yaw_known => 25.0,
+            _ => 180.0,
+        };
+
+        let mut opts = SessionOptions::default();
+        opts.solve.yaw_search_deg = search;
+        // The photo rarely says how far up it looks, so search a wide pitch band around the prior.
+        let pitch_search = args
+            .get("pitch_search_deg")
+            .and_then(Value::as_f64)
+            .map_or(DEFAULT_PITCH_SEARCH_DEG, |p| p.clamp(1.0, 60.0));
+        opts.solve.pitch_search_deg = pitch_search;
+        opts.eye_height_m = EYE_HEIGHT_M;
+        let mut sigma = PoseSigma::default();
+        sigma.pitch_deg = sigma.pitch_deg.max(pitch_search);
+        // A weak heading prior: the skyline and control points decide.
+        sigma.yaw_deg = if yaw_known {
+            sigma.yaw_deg.max(search)
+        } else {
+            180.0
+        };
+        let prior = PosePrior {
+            lat: prior_json.lat,
+            lon: prior_json.lon,
+            alt: prior_json.alt,
+            alt_datum: Default::default(),
+            yaw_deg: prior_json.yaw.unwrap_or(0.0),
+            pitch_deg: prior_json.pitch.unwrap_or(0.0),
+            roll_deg: prior_json.roll.unwrap_or(0.0),
+            sigma,
+        };
+        let mut session = Session::new(
+            terrain.clone(),
+            prior_json.intrinsics(),
+            prior_json.width,
+            prior_json.height,
+            prior,
+            &ZeroGeoid,
+            opts,
+        )
+        .map_err(|e| e.to_string())?;
+        session.set_skyline(skyline);
+        let corr: Vec<Correspondence> = control
+            .iter()
+            .map(|c| match c.alt {
+                Some(alt) => Correspondence::PixelToLonLatAlt {
+                    px: c.px,
+                    lon: c.lon,
+                    lat: c.lat,
+                    alt,
+                },
+                None => Correspondence::PixelToLonLat {
+                    px: c.px,
+                    lon: c.lon,
+                    lat: c.lat,
+                },
+            })
+            .collect();
+        let solved = if corr.is_empty() {
+            session.solve()
+        } else {
+            session.refine(&corr)
+        }
+        .map_err(|e| e.to_string())?;
+        let q = &solved.quality;
+        let (misfit, inliers) = if corr.is_empty() {
+            (q.skyline_rms_px, q.skyline_points)
+        } else {
+            (
+                q.reprojection_rms_px.or(q.skyline_rms_px),
+                q.inliers.iter().filter(|&&i| i).count(),
+            )
+        };
+        Ok(json!({
+            "camera": CameraJson::from_camera(&solved.camera),
+            "misfit_px": misfit,
+            "inliers": inliers,
+            "converged": q.converged,
+        }))
+    }
+
+    fn project(terrain: &Terrain, args: &Value) -> Res<Value> {
+        let cam = parse::<CameraJson>(&args["camera"])?.camera(terrain)?;
+        let drape = args.get("drape").and_then(Value::as_bool).unwrap_or(true);
+        let pano = Self::panorama(terrain, &cam);
+        let occ = Occlusion::Panorama(&pano);
+        let opts = ProjectOptions::default();
+        let line_opts = LineOptions {
+            drape,
+            ..LineOptions::default()
+        };
+        let mut sampler = terrain.sampler();
+        let mut features = Vec::new();
+        for (id, geom) in geojson_features(&args["geojson"]) {
+            let Some((kind, parts)) = geometry_parts(geom) else {
+                continue;
+            };
+            let mut runs: Vec<Value> = Vec::new();
+            for part in &parts {
+                if kind == Kind::Point {
+                    let (lon, lat, z) = part[0];
+                    let ground = sampler.elevation(lon, lat);
+                    let alt = match (drape, z) {
+                        (true, z) => ground.unwrap_or(0.0) + z.unwrap_or(0.0),
+                        (false, Some(z)) => z,
+                        (false, None) => ground.unwrap_or(0.0),
+                    };
+                    let p = project_point(&cam, LonLatAlt::new(lon, lat, alt), occ, &opts);
+                    if p.visibility != Visibility::BehindCamera {
+                        runs.push(run_json(&[p.px], p.visibility == Visibility::Visible));
+                    }
+                    continue;
+                }
+                let pts: Vec<LonLatAlt> = part
+                    .iter()
+                    .map(|&(lon, lat, z)| {
+                        let alt = match (drape, z) {
+                            // project_line adds the ground height itself.
+                            (true, z) => z.unwrap_or(0.0),
+                            (false, Some(z)) => z,
+                            (false, None) => sampler.elevation(lon, lat).unwrap_or(0.0),
+                        };
+                        LonLatAlt::new(lon, lat, alt)
+                    })
+                    .collect();
+                for r in project_line(&cam, terrain, &pts, occ, &opts, &line_opts) {
+                    runs.push(run_json(&r.points, r.visibility == Visibility::Visible));
+                }
+            }
+            features.push(json!({ "id": id, "kind": kind.name(), "runs": runs }));
+        }
+        Ok(json!({ "features": features }))
+    }
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn run_json(pts: &[[f64; 2]], visible: bool) -> Value {
+    let pts: Vec<[f64; 2]> = pts.iter().map(|p| [round1(p[0]), round1(p[1])]).collect();
+    json!({ "pts": pts, "visible": visible })
+}
+
+/// Sky/terrain boundary row per column of an RGBA image.
+pub fn detect(width: u32, height: u32, rgba: &[u8]) -> Res<Value> {
+    if rgba.len() != width as usize * height as usize * 4 {
+        return Err(format!(
+            "detect: {} bytes is not a {width}x{height} RGBA image",
+            rgba.len()
+        ));
+    }
+    let img = ImageRef {
+        width,
+        height,
+        format: PixelFormat::Rgba8,
+        data: rgba,
+    };
+    let mut sky = detect_skyline(&img, &DetectOptions::default()).scaled(width, 1.0);
+    sky.reject_jumps((width as usize / 64).max(5), 0.03 * height as f64);
+    let rows: Vec<Option<f64>> = sky.rows.iter().map(|r| r.map(round1)).collect();
+    Ok(json!({ "rows": rows }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Point,
+    Line,
+    Polygon,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Point => "point",
+            Kind::Line => "line",
+            Kind::Polygon => "polygon",
+        }
+    }
+}
+
+type Coord = (f64, f64, Option<f64>);
+
+fn coord(v: &Value) -> Option<Coord> {
+    let a = v.as_array()?;
+    Some((
+        a.first()?.as_f64()?,
+        a.get(1)?.as_f64()?,
+        a.get(2).and_then(Value::as_f64),
+    ))
+}
+
+fn coords(v: &Value) -> Vec<Coord> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(coord).collect())
+        .unwrap_or_default()
+}
+
+/// Features of a FeatureCollection, a Feature or a bare geometry, with their ids
+/// (the feature's `id`, else its index).
+fn geojson_features(v: &Value) -> Vec<(Value, &Value)> {
+    match v["type"].as_str() {
+        Some("FeatureCollection") => v["features"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, f)| (feature_id(f, i), &f["geometry"]))
+            .collect(),
+        Some("Feature") => vec![(feature_id(v, 0), &v["geometry"])],
+        Some(_) => vec![(json!(0), v)],
+        None => Vec::new(),
+    }
+}
+
+fn feature_id(f: &Value, index: usize) -> Value {
+    match &f["id"] {
+        id @ (Value::String(_) | Value::Number(_)) => id.clone(),
+        _ => json!(index),
+    }
+}
+
+/// The parts of a geometry: single-vertex parts for points, lines for line
+/// strings, closed rings for polygons.
+fn geometry_parts(g: &Value) -> Option<(Kind, Vec<Vec<Coord>>)> {
+    let c = &g["coordinates"];
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let close = |mut r: Vec<Coord>| {
+        if r.len() >= 3 && r.first() != r.last() {
+            r.push(r[0]);
+        }
+        r
+    };
+    let (kind, parts): (Kind, Vec<Vec<Coord>>) = match g["type"].as_str()? {
+        "Point" => (Kind::Point, coord(c).map(|p| vec![p]).into_iter().collect()),
+        "MultiPoint" => (
+            Kind::Point,
+            coords(c).into_iter().map(|p| vec![p]).collect(),
+        ),
+        "LineString" => (Kind::Line, vec![coords(c)]),
+        "MultiLineString" => (Kind::Line, list(c).iter().map(coords).collect()),
+        "Polygon" => (
+            Kind::Polygon,
+            list(c).iter().map(|r| close(coords(r))).collect(),
+        ),
+        "MultiPolygon" => (
+            Kind::Polygon,
+            list(c)
+                .iter()
+                .flat_map(|p| list(p).iter().map(|r| close(coords(r))).collect::<Vec<_>>())
+                .collect(),
+        ),
+        _ => return None,
+    };
+    let min = if kind == Kind::Point { 1 } else { 2 };
+    Some((kind, parts.into_iter().filter(|p| p.len() >= min).collect()))
+}
+
+/// A ridge crest as pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RidgeLine {
+    pub pts: Vec<[f64; 2]>,
+    pub dist_m: f64,
+}
+
+/// Largest elevation-angle change (rad) between adjacent azimuth bins of one ridge.
+const RIDGE_MAX_DEL: f64 = 0.01;
+/// Largest distance ratio between adjacent azimuth bins of one ridge.
+const RIDGE_MAX_DIST_RATIO: f64 = 1.1;
+const RIDGE_MIN_POINTS: usize = 3;
+
+struct Chain {
+    pts: Vec<(f64, f64, f64)>, // (az, el, d)
+    last_bin: usize,
+}
+
+/// Chains the panorama's ridge points into polylines: points in adjacent
+/// azimuth bins join when their elevation angle and distance are close.
+/// Each chain is projected into the camera and split where it leaves the frame.
+pub fn ridge_lines(pano: &Panorama, cam: &Camera) -> Vec<RidgeLine> {
+    let step = TAU / pano.bins as f64;
+    let bin_of = |az: f64| ((az / step).round() as usize) % pano.bins;
+    let mut done: Vec<Chain> = Vec::new();
+    let mut active: Vec<Chain> = Vec::new();
+    let ridges = pano.ridges();
+    let mut i = 0;
+    while i < ridges.len() {
+        let bin = bin_of(ridges[i].az);
+        let mut j = i;
+        while j < ridges.len() && bin_of(ridges[j].az) == bin {
+            j += 1;
+        }
+        let (finished, mut keep): (Vec<Chain>, Vec<Chain>) = std::mem::take(&mut active)
+            .into_iter()
+            .partition(|c| c.last_bin + 1 < bin);
+        done.extend(finished);
+        let mut extended = vec![false; keep.len()];
+        let mut fresh = Vec::new();
+        for p in &ridges[i..j] {
+            let cost = |c: &Chain| {
+                let &(_, el, d) = c.pts.last().unwrap();
+                let ratio = (p.d / d).max(d / p.d);
+                ((p.el - el).abs() <= RIDGE_MAX_DEL && ratio <= RIDGE_MAX_DIST_RATIO)
+                    .then(|| (p.el - el).abs() / RIDGE_MAX_DEL + (ratio - 1.0) / 0.1)
+            };
+            let best = keep
+                .iter()
+                .enumerate()
+                .filter(|(k, c)| !extended[*k] && c.last_bin + 1 == bin)
+                .filter_map(|(k, c)| cost(c).map(|v| (k, v)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            match best {
+                Some((k, _)) => {
+                    keep[k].pts.push((p.az, p.el, p.d));
+                    keep[k].last_bin = bin;
+                    extended[k] = true;
+                }
+                None => fresh.push(Chain {
+                    pts: vec![(p.az, p.el, p.d)],
+                    last_bin: bin,
+                }),
+            }
+        }
+        keep.extend(fresh);
+        active = keep;
+        i = j;
+    }
+    done.extend(active);
+
+    let mut out = Vec::new();
+    for chain in done {
+        let mut run: Vec<[f64; 2]> = Vec::new();
+        let mut dists: Vec<f64> = Vec::new();
+        let mut flush = |run: &mut Vec<[f64; 2]>, dists: &mut Vec<f64>| {
+            if run.len() >= RIDGE_MIN_POINTS {
+                dists.sort_by(f64::total_cmp);
+                out.push(RidgeLine {
+                    pts: std::mem::take(run),
+                    dist_m: dists[dists.len() / 2],
+                });
+            }
+            run.clear();
+            dists.clear();
+        };
+        for &(az, el, d) in &chain.pts {
+            match cam.enu_dir_to_pixel(&az_el_to_enu(az, el)) {
+                Some(px) if cam.in_frame(px) => {
+                    run.push([round1(px[0]), round1(px[1])]);
+                    dists.push(d);
+                }
+                _ => flush(&mut run, &mut dists),
+            }
+        }
+        flush(&mut run, &mut dists);
+    }
+    out
+}
+
+impl SourceConfig {
+    fn encoding_or_default(&self) -> String {
+        if self.encoding.is_empty() {
+            "terrarium".into()
+        } else {
+            self.encoding.clone()
+        }
+    }
+}

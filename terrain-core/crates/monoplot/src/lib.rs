@@ -4,6 +4,7 @@
 pub mod camera;
 pub mod horizon;
 pub mod lm;
+mod par;
 pub mod project;
 pub mod session;
 pub mod solve;

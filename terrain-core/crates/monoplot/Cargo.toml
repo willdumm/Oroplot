@@ -8,10 +8,15 @@ version.workspace = true
 geo-util.workspace = true
 terrain.workspace = true
 nalgebra.workspace = true
-rayon.workspace = true
+rayon = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
 serde_json.workspace = true
+
+[features]
+default = ["parallel"]
+# Multi-threaded horizon rendering and projection; disable on targets without threads (wasm32).
+parallel = ["dep:rayon"]

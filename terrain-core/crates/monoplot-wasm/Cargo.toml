@@ -1,0 +1,22 @@
+[package]
+name = "monoplot-wasm"
+description = "WebAssembly build of the monoplotting engine for the browser demo"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+geo-util.workspace = true
+terrain.workspace = true
+skyline.workspace = true
+# Without rayon: wasm32-unknown-unknown has no threads.
+monoplot = { path = "../monoplot", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "=0.2.130"
+
+[dev-dependencies]
+approx.workspace = true

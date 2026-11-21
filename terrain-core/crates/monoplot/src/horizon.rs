@@ -7,9 +7,9 @@
 //! any point at known azimuth, elevation angle and distance.
 
 use crate::camera::{az_el, Camera};
+use crate::par::*;
 use geo_util::{LocalSphere, LonLatAlt};
 use nalgebra::Vector3;
-use rayon::prelude::*;
 use std::f64::consts::TAU;
 use terrain::{RayCastOptions, Terrain, Track};
 

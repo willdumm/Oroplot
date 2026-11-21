@@ -2,9 +2,9 @@
 
 use crate::camera::{az_el, Camera, Orientation};
 use crate::horizon::Panorama;
+use crate::par::*;
 use geo_util::LonLatAlt;
 use nalgebra::{Matrix2, SMatrix, Vector3};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use terrain::{RayCastOptions, Terrain};
 

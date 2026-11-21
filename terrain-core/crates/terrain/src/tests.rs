@@ -167,10 +167,10 @@ fn pmtiles_webp_archive_matches_source_function() {
 }
 
 #[test]
-fn pmtiles_rejects_non_webp() {
+fn pmtiles_rejects_non_dem_image_types() {
     let mut buf = Vec::new();
     let opts = WriterOptions {
-        tile_type: TileType::Png,
+        tile_type: TileType::Jpeg,
         ..WriterOptions::default()
     };
     write_archive(&mut buf, vec![((0, 0, 0), vec![1, 2, 3])], &opts).unwrap();
@@ -280,4 +280,169 @@ fn concurrent_samplers_agree() {
             });
         }
     });
+}
+
+#[test]
+fn forget_absent_retries_tiles_that_appeared() {
+    use std::sync::atomic::AtomicBool;
+    struct Late(Arc<AtomicBool>);
+    impl TileSource for Late {
+        fn min_zoom(&self) -> u8 {
+            0
+        }
+        fn max_zoom(&self) -> u8 {
+            3
+        }
+        fn tile_size(&self) -> u32 {
+            4
+        }
+        fn fetch(&self, _: TileId) -> Result<Option<ElevationTile>, TerrainError> {
+            Ok(self.0.load(Ordering::Relaxed).then(|| ElevationTile {
+                size: 4,
+                data: vec![7.0; 16],
+            }))
+        }
+    }
+    let ready = Arc::new(AtomicBool::new(false));
+    let t = Terrain::new(vec![Box::new(Late(ready.clone()))], 1 << 20).unwrap();
+    assert_eq!(t.elevation(8.0, 46.0), None);
+    ready.store(true, Ordering::Relaxed);
+    // The absence is cached until forgotten.
+    assert_eq!(t.elevation(8.0, 46.0), None);
+    t.forget_absent();
+    assert_eq!(t.elevation(8.0, 46.0), Some(7.0));
+    // Present tiles survive a forget.
+    let loads = t.tile_loads();
+    t.forget_absent();
+    assert_eq!(t.elevation(8.0, 46.0), Some(7.0));
+    assert_eq!(t.tile_loads(), loads);
+}
+
+#[test]
+fn stitched_256_matches_a_native_512_source() {
+    let f = peaks_fn(500.0, crate::synthetic::test_range(LON, LAT));
+    let native = FnSource::new(f.clone(), 0, 8, 512);
+    let small = Stitched256::new(FnSource::new(f, 0, 9, 256)).unwrap();
+    assert_eq!(
+        (small.min_zoom(), small.max_zoom(), small.tile_size()),
+        (0, 8, 512)
+    );
+    for id in [
+        TileId::new(8, 133, 90),
+        TileId::new(5, 16, 11),
+        TileId::new(0, 0, 0),
+    ] {
+        let a = native.fetch(id).unwrap().unwrap();
+        let b = small.fetch(id).unwrap().unwrap();
+        assert_eq!(b.size, 512);
+        for (x, y) in a.data.iter().zip(&b.data) {
+            assert_abs_diff_eq!(*x, *y, epsilon = 1e-2);
+        }
+    }
+}
+
+#[test]
+fn stitched_256_with_a_missing_child_is_absent_and_requests_all_children() {
+    use std::sync::Mutex;
+    struct Recording(Mutex<Vec<TileId>>);
+    impl TileSource for Recording {
+        fn min_zoom(&self) -> u8 {
+            1
+        }
+        fn max_zoom(&self) -> u8 {
+            4
+        }
+        fn tile_size(&self) -> u32 {
+            256
+        }
+        fn fetch(&self, id: TileId) -> Result<Option<ElevationTile>, TerrainError> {
+            self.0.lock().unwrap().push(id);
+            // Only the first child exists.
+            Ok(
+                (id.x.is_multiple_of(2) && id.y.is_multiple_of(2)).then(|| ElevationTile {
+                    size: 256,
+                    data: vec![1.0; 256 * 256],
+                }),
+            )
+        }
+    }
+    let s = Stitched256::new(Recording(Mutex::new(Vec::new()))).unwrap();
+    assert_eq!((s.min_zoom(), s.max_zoom()), (0, 3));
+    assert!(s.fetch(TileId::new(2, 1, 1)).unwrap().is_none());
+    assert_eq!(s.inner.0.lock().unwrap().len(), 4);
+    assert!(Stitched256::new(FnSource::new(|_, _| 0.0, 0, 3, 512)).is_err());
+    assert!(Stitched256::new(FnSource::new(|_, _| 0.0, 0, 0, 256)).is_err());
+}
+
+#[test]
+fn mixed_tile_sizes_combine_in_one_terrain() {
+    let f = peaks_fn(500.0, crate::synthetic::test_range(LON, LAT));
+    let fine: Box<dyn TileSource> =
+        Box::new(FnSource::new(|_, _| 123.0, 9, 10, 512).with_bounds([
+            LON - 0.2,
+            LAT - 0.2,
+            LON + 0.2,
+            LAT + 0.2,
+        ]));
+    let coarse: Box<dyn TileSource> =
+        Box::new(Stitched256::new(FnSource::new(f.clone(), 1, 9, 256)).unwrap());
+    let t = Terrain::new(vec![fine, coarse], 64 << 20).unwrap();
+    assert_eq!(t.tile_size(), 512);
+    assert_eq!(t.max_zoom(), 10);
+    // Inside the fine source's bounds it wins; outside, the stitched one answers.
+    assert_abs_diff_eq!(t.elevation(LON, LAT).unwrap(), 123.0, epsilon = 1e-3);
+    let far = t.elevation(LON + 1.0, LAT + 1.0).unwrap();
+    assert_abs_diff_eq!(far, f(LON + 1.0, LAT + 1.0) as f64, epsilon = 60.0);
+}
+
+#[test]
+fn absent_fine_tiles_fall_back_to_coarser_zooms() {
+    // z12 exists only inside a small box; z8 exists everywhere.
+    let f = peaks_fn(500.0, crate::synthetic::test_range(LON, LAT));
+    let fine: Box<dyn TileSource> =
+        Box::new(FnSource::new(|_, _| 999.0, 12, 12, 512).with_bounds([
+            LON - 0.01,
+            LAT - 0.01,
+            LON + 0.01,
+            LAT + 0.01,
+        ]));
+    let coarse: Box<dyn TileSource> = Box::new(FnSource::new(f.clone(), 0, 8, 512));
+    let t = Terrain::new(vec![fine, coarse], 64 << 20).unwrap();
+    let mut s = t.sampler();
+    // Asking for z12 far outside the box is answered from z8, not "no terrain".
+    let e = s.elevation_at_zoom(LON + 0.5, LAT, 12).unwrap();
+    assert_abs_diff_eq!(e, f(LON + 0.5, LAT) as f64, epsilon = 60.0);
+    assert_abs_diff_eq!(
+        s.elevation_at_zoom(LON, LAT, 12).unwrap(),
+        999.0,
+        epsilon = 1e-3
+    );
+    // The LOD policy only asks for fine zooms near the camera.
+    assert_eq!(t.zoom_for_distance(LAT, 100.0), 12);
+    assert!(t.zoom_for_distance(LAT, 20_000.0) < 12);
+    assert!(t.zoom_for_distance(LAT, 100_000.0) <= 9);
+}
+
+#[test]
+fn pmtiles_png_mapbox_archive_decodes() {
+    use crate::tile::{encode_dem_png, Encoding};
+    let size = 512;
+    let tile = ElevationTile {
+        size,
+        data: (0..size * size)
+            .map(|i| 1000.0 + (i % 512) as f32 * 0.5)
+            .collect(),
+    };
+    let mut buf = Vec::new();
+    let opts = WriterOptions {
+        tile_type: TileType::Png,
+        ..WriterOptions::default()
+    };
+    let png = encode_dem_png(&tile, Encoding::Mapbox).unwrap();
+    write_archive(&mut buf, vec![((0, 0, 0), png)], &opts).unwrap();
+    let src = PmtilesSource::new(Reader::new(MemSource(buf)).unwrap(), 512)
+        .unwrap()
+        .with_encoding(Encoding::Mapbox);
+    let got = src.fetch(TileId::new(0, 0, 0)).unwrap().unwrap();
+    assert_abs_diff_eq!(got.get(100, 5), 1050.0, epsilon = 0.06);
 }

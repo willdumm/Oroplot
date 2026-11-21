@@ -1,0 +1,323 @@
+use crate::ops::{Core, SourceConfig};
+use serde_json::{json, Value};
+use terrain::synthetic::{peaks_fn, test_range};
+use terrain::tile::{encode_dem_png, encode_terrarium_webp, Encoding};
+use terrain::{FnSource, TileId};
+
+const LON: f64 = 8.0;
+const LAT: f64 = 46.0;
+const MAX_ZOOM: u8 = 10;
+
+fn cfg(key: &str, max_zoom: u8, encoding: &str, tile_size: u32) -> SourceConfig {
+    SourceConfig {
+        key: key.into(),
+        min_zoom: 0,
+        max_zoom,
+        encoding: encoding.into(),
+        tile_size,
+    }
+}
+
+fn core() -> Core {
+    let mut c = Core::new();
+    c.set_sources(vec![cfg("synthetic", MAX_ZOOM, "terrarium", 512)])
+        .unwrap();
+    c
+}
+
+fn synthetic_fn() -> impl Fn(f64, f64) -> f32 + Send + Sync + Clone {
+    peaks_fn(500.0, test_range(LON, LAT))
+}
+
+/// Runs an op, feeding synthetic tiles on demand.
+fn run(core: &Core, op: &str, args: Value) -> Result<Value, String> {
+    let src = FnSource::new(synthetic_fn(), 0, MAX_ZOOM, 512);
+    core.run_loading(op, &args, 8, |c, wanted| {
+        for (slot, id) in wanted {
+            let bytes = encode_terrarium_webp(&src.render(id)).unwrap();
+            c.add_tile(slot, id, &bytes);
+        }
+    })
+}
+
+fn camera(yaw: Option<f64>, pitch: f64) -> Value {
+    json!({"lon": LON, "lat": LAT, "alt": null, "yaw": yaw, "pitch": pitch, "roll": 0.0,
+           "hfov_deg": 60.0, "width": 512, "height": 340})
+}
+
+#[test]
+fn elevation_after_retry() {
+    let c = core();
+    let r = run(&c, "elevation", json!({"lon": LON, "lat": LAT})).unwrap();
+    assert!(r["elev"].as_f64().unwrap() > 400.0, "{r}");
+    // The tiles are now cached: no further requests.
+    c.run("elevation", &json!({"lon": LON, "lat": LAT}))
+        .unwrap();
+    assert!(c.take_wanted().is_empty());
+}
+
+#[test]
+fn render_then_solve_recovers_yaw() {
+    let c = core();
+    // Look toward the range, wherever its peaks are.
+    let mut best = None;
+    for yaw in (0..360).step_by(30) {
+        let r = run(
+            &c,
+            "render",
+            json!({"camera": camera(Some(yaw as f64), 3.0)}),
+        )
+        .unwrap();
+        let n = r["skyline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| !v.is_null())
+            .count();
+        if best.is_none_or(|(_, m)| n > m) {
+            best = Some((yaw as f64, n));
+        }
+    }
+    let (yaw, n) = best.unwrap();
+    assert!(n > 100, "skyline columns {n}");
+    let truth = run(&c, "render", json!({"camera": camera(Some(yaw), 3.0)})).unwrap();
+    let skyline: Vec<[f64; 2]> = truth["skyline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .step_by(4)
+        .filter_map(|(x, v)| v.as_f64().map(|y| [x as f64 + 0.5, y]))
+        .collect();
+    assert!(!truth["ridges"].as_array().unwrap().is_empty());
+
+    let mut prior = camera(Some(yaw + 12.0), 3.0 + 2.0);
+    prior["alt"] = Value::Null;
+    let args = json!({"prior": prior, "skyline": skyline, "control": [], "yaw_search_deg": 25.0});
+    let r = run(&c, "solve", args).unwrap();
+    let cam = &r["camera"];
+    let dyaw = (cam["yaw"].as_f64().unwrap() - yaw + 180.0).rem_euclid(360.0) - 180.0;
+    let dpitch = cam["pitch"].as_f64().unwrap() - 3.0;
+    assert!(
+        dyaw.abs() < 0.5 && dpitch.abs() < 0.5,
+        "yaw {dyaw} pitch {dpitch}: {r}"
+    );
+
+    // Unknown heading: full 360 degree search finds it too.
+    let mut prior = camera(None, 3.0);
+    prior["alt"] = Value::Null;
+    let args = json!({"prior": prior, "skyline": skyline, "control": [], "yaw_search_deg": 25.0});
+    let r = run(&c, "solve", args).unwrap();
+    let dyaw = (r["camera"]["yaw"].as_f64().unwrap() - yaw + 180.0).rem_euclid(360.0) - 180.0;
+    assert!(dyaw.abs() < 1.0, "yaw error {dyaw}: {r}");
+}
+
+#[test]
+fn project_splits_geojson_features() {
+    let c = core();
+    let gj = json!({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "id": "p", "geometry": {"type": "Point", "coordinates": [LON, LAT + 0.01]}},
+        {"type": "Feature", "geometry": {"type": "LineString",
+            "coordinates": [[LON - 0.01, LAT + 0.02], [LON + 0.01, LAT + 0.02]]}},
+        {"type": "Feature", "geometry": {"type": "Polygon",
+            "coordinates": [[[LON - 0.01, LAT + 0.03], [LON + 0.01, LAT + 0.03], [LON, LAT + 0.04]]]}},
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [LON, LAT - 0.1]}}
+    ]});
+    let r = run(
+        &c,
+        "project",
+        json!({"camera": camera(Some(0.0), 0.0), "geojson": gj, "drape": true}),
+    )
+    .unwrap();
+    let f = r["features"].as_array().unwrap();
+    assert_eq!(f.len(), 4);
+    assert_eq!(f[0]["id"], "p");
+    assert_eq!(f[0]["kind"], "point");
+    assert_eq!(f[0]["runs"][0]["pts"].as_array().unwrap().len(), 1);
+    assert_eq!(f[1]["kind"], "line");
+    assert!(!f[1]["runs"].as_array().unwrap().is_empty());
+    assert_eq!(f[2]["kind"], "polygon");
+    assert!(!f[2]["runs"].as_array().unwrap().is_empty());
+    // Behind the camera: no run.
+    assert!(f[3]["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn unknown_op_and_bad_args_are_errors() {
+    let c = core();
+    assert!(c
+        .run("nope", &json!({}))
+        .unwrap_err()
+        .contains("unknown op"));
+    assert!(c
+        .run("render", &json!({}))
+        .unwrap_err()
+        .contains("bad arguments"));
+}
+
+#[test]
+fn ridges_chain_into_polylines() {
+    let c = core();
+    let cam_json = camera(Some(0.0), 3.0);
+    let r = run(&c, "render", json!({"camera": cam_json.clone()})).unwrap();
+    let ridges = r["ridges"].as_array().unwrap();
+    assert!(!ridges.is_empty());
+    for l in ridges {
+        assert!(l["pts"].as_array().unwrap().len() >= 3);
+        assert!(l["dist_m"].as_f64().unwrap() > 0.0);
+    }
+}
+
+#[test]
+fn detect_finds_a_synthetic_skyline() {
+    let (w, h) = (200u32, 120u32);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let edge = 40 + (x / 10) % 5;
+            let p = if y < edge {
+                [140, 180, 235, 255]
+            } else {
+                [70, 60, 55, 255]
+            };
+            rgba.extend_from_slice(&p);
+        }
+    }
+    let r = crate::detect(w, h, &rgba).unwrap();
+    let rows = r["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), w as usize);
+    let found: Vec<f64> = rows.iter().filter_map(Value::as_f64).collect();
+    assert!(found.len() > 150);
+    assert!(
+        found.iter().all(|&y| (38.0..48.0).contains(&y)),
+        "{found:?}"
+    );
+    assert!(crate::detect(w, h, &rgba[1..]).is_err());
+}
+
+#[test]
+fn set_sources_keeps_unchanged_sources_and_drops_the_rest() {
+    let mut c = Core::new();
+    assert!(c
+        .run("elevation", &json!({"lon": LON, "lat": LAT}))
+        .unwrap_err()
+        .contains("no DEM sources"));
+    c.set_sources(vec![
+        cfg("a", 5, "terrarium", 512),
+        cfg("b", 5, "terrarium", 512),
+    ])
+    .unwrap();
+    c.add_tile(0, TileId::new(1, 0, 0), &[]);
+    c.add_tile(1, TileId::new(1, 0, 0), &[]);
+    assert_eq!(c.tile_count(), 2);
+    // Dropping "a" and changing "b"'s encoding drops both; keeping "b" as is retains it.
+    c.set_sources(vec![cfg("b", 5, "terrarium", 512)]).unwrap();
+    assert_eq!(c.tile_count(), 1);
+    c.run("elevation", &json!({"lon": LON, "lat": LAT})).ok();
+    assert!(!c.take_wanted().is_empty());
+    c.set_sources(vec![cfg("b", 5, "mapbox", 512)]).unwrap();
+    assert_eq!(c.tile_count(), 0);
+    assert!(c.take_wanted().is_empty());
+    assert!(c.set_sources(vec![cfg("x", 5, "bogus", 512)]).is_err());
+    assert!(c.set_sources(vec![cfg("x", 5, "terrarium", 300)]).is_err());
+    c.set_sources(vec![]).unwrap();
+    assert_eq!(c.tile_count(), 0);
+}
+
+#[test]
+fn mapbox_png_256px_source_gives_the_same_elevation() {
+    let f = synthetic_fn();
+    let src256 = FnSource::new(f.clone(), 1, MAX_ZOOM, 256);
+    let mut c = Core::new();
+    c.set_sources(vec![cfg("png256", MAX_ZOOM, "mapbox", 256)])
+        .unwrap();
+    let r = c
+        .run_loading(
+            "elevation",
+            &json!({"lon": LON, "lat": LAT}),
+            8,
+            |c, wanted| {
+                for (slot, id) in wanted {
+                    let png = encode_dem_png(&src256.render(id), Encoding::Mapbox).unwrap();
+                    c.add_tile(slot, id, &png);
+                }
+            },
+        )
+        .unwrap();
+    let e = r["elev"].as_f64().unwrap();
+    assert!(
+        (e - f(LON, LAT) as f64).abs() < 1.0,
+        "{e} vs {}",
+        f(LON, LAT)
+    );
+}
+
+#[test]
+fn priority_order_and_absent_fine_tiles() {
+    // A fine source covering nothing (all absent) must not hide the coarse one.
+    let mut c = Core::new();
+    c.set_sources(vec![
+        cfg("fine", MAX_ZOOM, "terrarium", 512),
+        cfg("coarse", 6, "terrarium", 512),
+    ])
+    .unwrap();
+    let f = synthetic_fn();
+    let src = FnSource::new(f.clone(), 0, MAX_ZOOM, 512);
+    let r = c
+        .run_loading(
+            "elevation",
+            &json!({"lon": LON, "lat": LAT}),
+            8,
+            |c, wanted| {
+                for (slot, id) in wanted {
+                    if slot == 0 {
+                        c.add_tile(slot, id, &[]);
+                    } else {
+                        c.add_tile(slot, id, &encode_terrarium_webp(&src.render(id)).unwrap());
+                    }
+                }
+            },
+        )
+        .unwrap();
+    assert!(r["elev"].as_f64().unwrap() > 400.0, "{r}");
+}
+
+#[test]
+fn solve_finds_pitch_far_from_the_prior() {
+    let c = core();
+    let mut best = (0.0, 0);
+    for yaw in (0..360).step_by(30) {
+        let r = run(
+            &c,
+            "render",
+            json!({"camera": camera(Some(yaw as f64), 14.0)}),
+        )
+        .unwrap();
+        let n = r["skyline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| !v.is_null())
+            .count();
+        if n > best.1 {
+            best = (yaw as f64, n);
+        }
+    }
+    let yaw = best.0;
+    let truth = run(&c, "render", json!({"camera": camera(Some(yaw), 14.0)})).unwrap();
+    let skyline: Vec<[f64; 2]> = truth["skyline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .step_by(4)
+        .filter_map(|(x, v)| v.as_f64().map(|y| [x as f64 + 0.5, y]))
+        .collect();
+    // The page never knows the pitch and sends 0.
+    let mut prior = camera(Some(yaw + 12.0), 0.0);
+    prior["alt"] = Value::Null;
+    let args = json!({"prior": prior, "skyline": skyline, "control": [], "yaw_search_deg": 25.0});
+    let r = run(&c, "solve", args).unwrap();
+    let dpitch = r["camera"]["pitch"].as_f64().unwrap() - 14.0;
+    assert!(dpitch.abs() < 0.5, "pitch error {dpitch}: {r}");
+}

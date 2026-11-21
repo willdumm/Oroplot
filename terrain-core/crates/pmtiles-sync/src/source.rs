@@ -45,6 +45,12 @@ impl ReadAt for std::fs::File {
         }
         Ok(())
     }
+
+    /// Targets without positional file reads (e.g. wasm32-unknown-unknown).
+    #[cfg(not(any(unix, windows)))]
+    fn read_exact_at(&self, _offset: u64, _buf: &mut [u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl ReadAt for Vec<u8> {

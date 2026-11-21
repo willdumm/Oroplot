@@ -3,6 +3,7 @@
 mod common;
 mod draw;
 mod elevation;
+mod geopose3k;
 mod overlay;
 mod panorama;
 mod render;
@@ -39,6 +40,8 @@ enum Cmd {
     Solve(solve::Args),
     /// Make a synthetic sky mask (and correspondences) from a ground-truth camera.
     SynthPhoto(synth_photo::Args),
+    /// Evaluate against the GeoPose3K dataset (local data only).
+    EvalGeopose3k(geopose3k::Args),
 }
 
 fn main() {
@@ -51,6 +54,7 @@ fn main() {
         Cmd::Overlay(a) => overlay::run(a),
         Cmd::Solve(a) => solve::run(a),
         Cmd::SynthPhoto(a) => synth_photo::run(a),
+        Cmd::EvalGeopose3k(a) => geopose3k::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

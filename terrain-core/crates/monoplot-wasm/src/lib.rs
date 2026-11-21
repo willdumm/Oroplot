@@ -1,0 +1,106 @@
+//! WebAssembly build of the monoplotting engine for the browser demo.
+//!
+//! The engine is synchronous but tiles arrive asynchronously. [`Engine::run`]
+//! therefore works as a miss-and-retry loop with the host: a run records the
+//! tiles it lacked ([`Engine::take_wanted`]); the host fetches them, passes
+//! them to [`Engine::add_tile`] and reruns, until nothing is wanted.
+
+mod ops;
+mod store;
+
+pub use ops::{detect, ridge_lines, CameraJson, Core, RidgeLine, SourceConfig};
+pub use store::{StoreSource, TileStore};
+
+use terrain::TileId;
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console)]
+    fn error(msg: &str);
+}
+
+#[wasm_bindgen(start)]
+fn start() {
+    std::panic::set_hook(Box::new(|info| {
+        error(&format!("monoplot-wasm panic: {info}"))
+    }));
+}
+
+/// The engine: terrain over per-source tile stores, and the operations on it.
+#[wasm_bindgen]
+pub struct Engine {
+    core: Core,
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// An engine without sources: call `set_sources` before running ops.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Engine {
+        Engine { core: Core::new() }
+    }
+
+    /// Replaces the DEM sources (priority order) from JSON
+    /// `[{key, min_zoom, max_zoom, encoding, tile_size}]`. Sources whose key and
+    /// settings are unchanged keep their tiles; the others are dropped.
+    pub fn set_sources(&mut self, json: &str) -> Result<(), JsError> {
+        let cfgs: Vec<SourceConfig> =
+            serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
+        self.core.set_sources(cfgs).map_err(|e| JsError::new(&e))
+    }
+
+    /// Adds a PNG or WebP tile of source index `source`; empty `bytes` records that it does not exist.
+    /// For a 256 px source `z`, `x`, `y` are the 256 px tile's own address.
+    pub fn add_tile(&self, source: u32, z: u8, x: u32, y: u32, bytes: &[u8]) {
+        self.core
+            .add_tile(source as usize, TileId::new(z, x, y), bytes);
+    }
+
+    /// Tiles the last run lacked, as flat `[source, z, x, y, ...]`; clears the sets.
+    pub fn take_wanted(&self) -> Vec<u32> {
+        self.core
+            .take_wanted()
+            .iter()
+            .flat_map(|(s, t)| [*s as u32, t.z as u32, t.x, t.y])
+            .collect()
+    }
+
+    pub fn tile_count(&self) -> usize {
+        self.core.tile_count()
+    }
+
+    /// One attempt of `elevation`, `solve`, `render` or `project` with JSON
+    /// arguments, returning JSON. Rerun while `take_wanted` is not empty.
+    pub fn run(&self, op: &str, args_json: &str) -> Result<String, JsError> {
+        let args = serde_json::from_str(args_json).map_err(|e| JsError::new(&e.to_string()))?;
+        let result = self.core.run(op, &args).map_err(|e| JsError::new(&e))?;
+        Ok(result.to_string())
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Edge length of a square PNG or WebP tile, or 0 if the bytes are not one.
+#[wasm_bindgen]
+pub fn tile_image_size(bytes: &[u8]) -> u32 {
+    match terrain::tile::image_dimensions(bytes) {
+        Ok((w, h)) if w == h => w,
+        _ => 0,
+    }
+}
+
+/// Skyline detection on an RGBA image; returns `{"rows": [...]}` as JSON.
+#[wasm_bindgen]
+pub fn detect_skyline_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<String, JsError> {
+    detect(width, height, rgba)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e))
+}
+
+#[cfg(test)]
+mod tests;

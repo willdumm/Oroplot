@@ -29,6 +29,15 @@ struct Scene {
     snow: bool,
     spike: bool,
     cloud: bool,
+    /// Two thin dark sagging cables across the whole sky.
+    cables: bool,
+    /// A full-width bright cloud bank in the upper sky, with blue sky below it.
+    cloud_band: bool,
+    /// A full-width distant ridge only a few levels darker than the sky behind it, faintly
+    /// textured, for 40 rows below the skyline.
+    far_haze: bool,
+    /// A dark cliff filling the left 60 columns from top to bottom (no sky there).
+    cliff: bool,
 }
 
 fn sky_colour(y: f64) -> [f64; 3] {
@@ -40,6 +49,15 @@ fn cell_hash(cx: usize, cy: usize) -> f64 {
     let mut r = Rng(((cx as u64) << 32 | cy as u64).wrapping_mul(0x2545F4914F6CDD1D) ^ 77);
     r.uniform();
     r.uniform()
+}
+
+/// Row of cable `k` (0 or 1) at column `x`.
+fn cable(k: usize, x: usize) -> f64 {
+    let x = x as f64;
+    [
+        60.0 + 0.0003 * (x - 320.0).powi(2),
+        80.0 + 0.0002 * (x - 250.0).powi(2),
+    ][k]
 }
 
 fn synth(w: usize, h: usize, scene: Scene) -> Vec<u8> {
@@ -54,6 +72,18 @@ fn synth(w: usize, h: usize, scene: Scene) -> Vec<u8> {
                     (((x as f64 - 300.0) / 50.0).powi(2) + ((yf - 120.0) / 18.0).powi(2)).sqrt();
                 let a = 1.0 - ((d - 0.8) / 0.2).clamp(0.0, 1.0);
                 sky = sky.map(|c| c + (250.0 - c) * a);
+            }
+            if scene.cloud_band {
+                // Soft-edged band around rows 40..90, its lower edge wavy like a cloud base.
+                let base = 90.0 + 8.0 * (x as f64 / 23.0).sin();
+                let a = ((yf - 35.0) / 8.0).clamp(0.0, 1.0) * ((base - yf) / 8.0).clamp(0.0, 1.0);
+                sky = sky.map(|c| c + (245.0 - c) * a * 0.9);
+            }
+            if scene.cables {
+                for k in 0..2 {
+                    let a = (1.0 - (yf + 0.5 - cable(k, x)).abs()).clamp(0.0, 1.0);
+                    sky = sky.map(|c| c + (35.0 - c) * a);
+                }
             }
             if scene.spike && (100..104).contains(&x) && yf >= yt - 40.0 {
                 sky = [30.0, 45.0, 30.0];
@@ -70,10 +100,19 @@ fn synth(w: usize, h: usize, scene: Scene) -> Vec<u8> {
                 let s = sky_colour(yf);
                 ter = [s[0] - 14.0, s[1] - 12.0, s[2] - 8.0];
             }
+            if scene.far_haze && depth < 40.0 {
+                // Airlight: the sky colour at the skyline, slightly darker, with faint texture.
+                let s = sky_colour(yt);
+                let v = 4.0 * (cell_hash(x / 3, y / 3) - 0.5);
+                ter = [s[0] - 16.0 + v, s[1] - 14.0 + v, s[2] - 10.0 + v];
+            }
             if scene.snow && (405..435).contains(&x) && depth < 25.0 {
                 ter = [245.0, 246.0, 248.0];
             }
-            let cov = (yf + 1.0 - yt).clamp(0.0, 1.0);
+            let mut cov = (yf + 1.0 - yt).clamp(0.0, 1.0);
+            if scene.cliff && x < 60 {
+                (cov, ter) = (1.0, [50.0 + 30.0 * u, 45.0 + 30.0 * u, 40.0 + 30.0 * u]);
+            }
             for c in 0..3 {
                 let v = sky[c] * (1.0 - cov) + ter[c] * cov + 3.0 * rng.gauss();
                 data.push(v.round().clamp(0.0, 255.0) as u8);
@@ -285,6 +324,106 @@ fn image_tree_spike_rejected() {
         "spike columns after reject_jumps: {:?}",
         &sky.rows[100..104]
     );
+}
+
+/// Share of all columns whose detected row is within `tol` px of the truth.
+fn frac_within(sky: &Skyline, tol: f64) -> f64 {
+    let ok = (0..sky.rows.len())
+        .filter(|&x| sky.rows[x].is_some_and(|r| (r - truth(x)).abs() <= tol))
+        .count();
+    ok as f64 / sky.rows.len() as f64
+}
+
+fn scene_frac(scene: Scene, tol: f64) -> f64 {
+    frac_within(&detect(640, 480, scene), tol)
+}
+
+#[test]
+fn image_cables_ignored() {
+    let scene = Scene {
+        cables: true,
+        ..Default::default()
+    };
+    let sky = detect(640, 480, scene);
+    let on_cable = (0..640)
+        .filter(|&x| sky.rows[x].is_some_and(|r| (0..2).any(|k| (r - cable(k, x)).abs() < 4.0)))
+        .count();
+    let f = frac_within(&sky, 3.0);
+    println!("cables: within 3 px {f:.3}, on a cable {on_cable}");
+    assert!(f > 0.9 && on_cable == 0);
+}
+
+#[test]
+fn image_cloud_band_is_sky() {
+    let f = scene_frac(
+        Scene {
+            cloud_band: true,
+            ..Default::default()
+        },
+        3.0,
+    );
+    println!("cloud band: within 3 px {f:.3}");
+    assert!(f > 0.9);
+}
+
+#[test]
+fn image_faint_far_ridge_found() {
+    let f = scene_frac(
+        Scene {
+            far_haze: true,
+            ..Default::default()
+        },
+        3.0,
+    );
+    println!("far haze: within 3 px {f:.3}");
+    assert!(f > 0.85);
+}
+
+#[test]
+fn image_combined_clutter() {
+    let f = scene_frac(
+        Scene {
+            cables: true,
+            cloud_band: true,
+            far_haze: true,
+            snow: true,
+            ..Default::default()
+        },
+        4.0,
+    );
+    println!("cables + cloud band + far haze + snow: within 4 px {f:.3}");
+    assert!(f > 0.8);
+}
+
+#[test]
+fn image_columns_without_sky_are_none() {
+    let sky = detect(
+        640,
+        480,
+        Scene {
+            cliff: true,
+            ..Default::default()
+        },
+    );
+    let cliff_known = sky.rows[..55].iter().flatten().count();
+    let rest = (70..640)
+        .filter(|&x| sky.rows[x].is_some_and(|r| (r - truth(x)).abs() <= 3.0))
+        .count();
+    println!("cliff: {cliff_known} known cliff columns, {rest}/570 right elsewhere");
+    assert!(cliff_known == 0 && rest > 520);
+}
+
+#[test]
+fn detection_confidence() {
+    let clear = detect(640, 480, Scene::default());
+    let mean_conf = clear.confidence.iter().sum::<f32>() / 640.0;
+    println!("clear scene mean confidence {mean_conf:.3}");
+    assert!(mean_conf > 0.8);
+    assert!(clear
+        .rows
+        .iter()
+        .zip(&clear.confidence)
+        .all(|(r, &c)| r.is_some() == (c > 0.0)));
 }
 
 #[test]

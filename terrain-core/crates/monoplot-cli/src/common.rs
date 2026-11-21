@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use terrain::synthetic::{peaks_fn, test_range};
-use terrain::{FnSource, PmtilesSource, Terrain, TileSource};
+use terrain::{Encoding, FnSource, PmtilesSource, Terrain, TileSource};
 
 pub type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -23,6 +23,9 @@ pub struct TerrainArgs {
     /// PMTiles DEM archive (512 px Terrarium WebP); repeat for several, in priority order.
     #[arg(long = "dem", value_name = "PATH")]
     pub dem: Vec<PathBuf>,
+    /// RGB height encoding of the --dem archives (PNG or WebP is detected from the tiles): terrarium or mapbox.
+    #[arg(long, default_value = "terrarium")]
+    pub dem_encoding: String,
     /// Use the synthetic test range centred near LON,LAT instead of a DEM.
     #[arg(long, value_name = "LON,LAT", allow_hyphen_values = true)]
     pub synthetic: Option<String>,
@@ -44,11 +47,18 @@ impl TerrainArgs {
                 Ok(Arc::new(synthetic_terrain(lon, lat, cache)?))
             }
             (None, false) => {
+                let encoding = Encoding::parse(&self.dem_encoding).ok_or_else(|| {
+                    format!(
+                        "--dem-encoding must be terrarium or mapbox, got '{}'",
+                        self.dem_encoding
+                    )
+                })?;
                 let sources = self
                     .dem
                     .iter()
                     .map(|p| {
                         PmtilesSource::open(p)
+                            .map(|s| s.with_encoding(encoding))
                             .map(|s| Box::new(s) as Box<dyn TileSource>)
                             .map_err(|e| format!("{}: {e}", p.display()))
                     })

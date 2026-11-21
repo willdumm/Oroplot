@@ -10,8 +10,8 @@ pub mod synthetic;
 pub mod tile;
 pub mod track;
 
-pub use source::{FnSource, PmtilesSource, TileSource};
-pub use tile::{ElevationTile, TileId};
+pub use source::{FnSource, PmtilesSource, Stitched256, TileSource};
+pub use tile::{ElevationTile, Encoding, TileId};
 pub use track::Track;
 
 use geo_util::LocalSphere;
@@ -118,6 +118,20 @@ impl Terrain {
         let loaded = self.load(id).map(Arc::new);
         self.cache.lock().unwrap().put(id, loaded.clone());
         loaded
+    }
+
+    /// Drops cached "no tile" results so that tiles a source has since gained
+    /// are asked for again (for sources that fill in asynchronously).
+    pub fn forget_absent(&self) {
+        let mut cache = self.cache.lock().unwrap();
+        let absent: Vec<TileId> = cache
+            .iter()
+            .filter(|(_, t)| t.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in absent {
+            cache.pop(&id);
+        }
     }
 
     /// Number of tile loads (cache misses) so far.
