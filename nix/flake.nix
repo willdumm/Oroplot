@@ -17,6 +17,11 @@
             rustfmt
             rust-analyzer
             pkg-config
+            # Web demo: wasm32 linking, bindings (crate pinned to match), deploy.
+            lld
+            wasm-bindgen-cli
+            binaryen
+            wrangler
           ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };

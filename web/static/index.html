@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monoplot</title>
+<meta name="description" content="Align a mountain photo with a terrain model in your browser and draw map features into it.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/maplibre-gl/maplibre-gl.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Monoplot</h1>
+    <p class="tagline">Draw map features into a photo of mountains.</p>
+  </div>
+  <p class="privacy">
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>
+    Your photo stays on this device. It is processed in your browser and never uploaded.
+  </p>
+  <span id="engineStatus" class="chip" title="Terrain engine">engine: starting</span>
+  <button type="button" id="srcBtn" class="btn small" aria-haspopup="dialog">
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+    Terrain sources
+  </button>
+</header>
+
+<nav id="steps" class="steps" aria-label="Steps">
+  <button type="button" data-step="1" class="active"><b>1</b> Photo</button>
+  <button type="button" data-step="2" disabled><b>2</b> Location</button>
+  <button type="button" data-step="3" disabled><b>3</b> Align</button>
+  <button type="button" data-step="4" disabled><b>4</b> Draw</button>
+</nav>
+
+<div id="notice" class="notice" role="status" hidden></div>
+
+<main class="layout">
+  <section class="controls card">
+    <!-- Step 1 -->
+    <div class="step" data-step="1">
+      <h2>1. Photo</h2>
+      <label class="btn primary file-btn">
+        Choose a photo
+        <input id="fileInput" type="file" accept="image/*,.heic,.heif,image/heic,image/heif" hidden>
+      </label>
+      <p class="hint">or drop one anywhere on this page. Landscape or portrait, a view with a visible skyline works best.</p>
+      <dl id="photoInfo" class="kv" hidden></dl>
+    </div>
+
+    <!-- Step 2 -->
+    <div class="step" data-step="2" hidden>
+      <h2>2. Location</h2>
+      <p id="locPrompt" class="hint"></p>
+      <div class="row">
+        <button type="button" id="placeBtn" class="btn">Click map to place camera</button>
+      </div>
+      <dl class="kv" id="locInfo">
+        <dt>Position</dt><dd id="locPos">not set</dd>
+        <dt>Ground</dt><dd id="locElev">-</dd>
+      </dl>
+      <div class="field">
+        <label>Heading</label>
+        <div class="row">
+          <label class="check"><input id="yawUnknown" type="checkbox"> unknown (search all headings)</label>
+        </div>
+        <div class="row">
+          <input id="yawNum" type="number" min="0" max="360" step="1" aria-label="Heading in degrees"> <span>° compass, drag the map handle to turn</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="fovRange">Field of view (horizontal)</label>
+        <div class="row">
+          <input id="fovRange" type="range" min="10" max="120" step="0.5">
+          <input id="fovNum" type="number" min="10" max="120" step="0.5" aria-label="Field of view in degrees"> °
+        </div>
+        <p id="fovSrc" class="hint"></p>
+      </div>
+      <div class="field">
+        <label for="altNum">Camera altitude <span class="hint">(optional, metres; blank = ground + 1.6 m)</span></label>
+        <input id="altNum" type="number" step="1" placeholder="auto">
+      </div>
+      <button type="button" id="toAlign" class="btn primary" disabled>Continue to align</button>
+    </div>
+
+    <!-- Step 3 -->
+    <div class="step" data-step="3" hidden>
+      <h2>3. Align</h2>
+      <div class="row">
+        <button type="button" id="detectBtn" class="btn">Detect skyline</button>
+        <button type="button" id="eraseBtn" class="btn" disabled aria-pressed="false">Eraser</button>
+        <button type="button" id="restoreBtn" class="btn" disabled>Restore</button>
+      </div>
+      <div class="row">
+        <label for="brushSize">Brush</label>
+        <input id="brushSize" type="range" min="2" max="80" value="20">
+        <span class="hint">Erase trees, clouds and anything that is not the skyline: the brush clears whole columns.</span>
+      </div>
+      <details id="ctrlBox" class="field">
+        <summary>Control points <span id="ctrlCount" class="chip">0</span> (optional)</summary>
+        <p class="hint">Click a recognisable spot in the photo, then the same spot on the map.</p>
+        <div class="row"><button type="button" id="ctrlAdd" class="btn" disabled>Add control point</button></div>
+        <ol id="ctrlList" class="list"></ol>
+      </details>
+      <div class="field">
+        <label for="searchRange">Heading search +/- <b id="searchOut">30</b>°</label>
+        <input id="searchRange" type="range" min="5" max="180" step="5" value="30">
+      </div>
+      <button type="button" id="solveBtn" class="btn primary" disabled>Solve camera</button>
+      <p id="progress" class="progress" hidden></p>
+
+      <div id="resultBox" hidden>
+        <h3>Result</h3>
+        <dl class="kv" id="resultKv"></dl>
+        <h3>Fine-tune</h3>
+        <div id="tune" class="tune"></div>
+        <div class="row"><button type="button" id="tuneReset" class="btn">Reset to solved</button></div>
+      </div>
+    </div>
+
+    <!-- Step 4 -->
+    <div class="step" data-step="4" hidden>
+      <h2>4. Draw</h2>
+      <div class="row tools" id="drawTools">
+        <button type="button" class="btn" data-tool="point">Point</button>
+        <button type="button" class="btn" data-tool="line">Line</button>
+        <button type="button" class="btn" data-tool="polygon">Polygon</button>
+        <button type="button" class="btn" data-tool="delete">Delete</button>
+        <button type="button" class="btn" id="clearBtn">Clear all</button>
+      </div>
+      <div class="row" id="draftRow" hidden>
+        <button type="button" id="finishBtn" class="btn primary">Finish</button>
+        <button type="button" id="cancelBtn" class="btn">Cancel</button>
+        <span class="hint">Click the map to add vertices, double-click to finish.</span>
+      </div>
+      <p id="featCount" class="hint">No drawings yet. Hover a feature to highlight it in both views.</p>
+      <h3>Export</h3>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="exportFull"> full resolution (otherwise working size)</label>
+        <button type="button" id="exportBtn" class="btn primary">Download PNG</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel card photo-panel" aria-label="Photo">
+    <div class="panel-head">
+      <h2>Photo</h2>
+      <div class="toggles">
+        <label class="check"><input type="checkbox" id="showPhoto" checked> photo</label>
+        <label class="check"><input type="checkbox" id="showSky" checked> <i class="sw sw-detected"></i>detected</label>
+        <label class="check"><input type="checkbox" id="showModel" checked> <i class="sw sw-model"></i>model</label>
+        <label class="check"><input type="checkbox" id="showDraw" checked> drawings</label>
+      </div>
+    </div>
+    <div class="panel-head sub" id="compareBar">
+      <label class="slim">Opacity <input type="range" id="modelOpacity" min="0" max="1" step="0.05" value="0.9"></label>
+      <label class="slim">Swipe <input type="range" id="swipe" min="0" max="1" step="0.01" value="1"></label>
+      <button type="button" id="blinkBtn" class="btn small" aria-pressed="false">Blink</button>
+      <div class="legend" id="legend" title="Model ridge lines are coloured by distance"></div>
+    </div>
+    <div id="stage" class="stage empty">
+      <div class="stage-inner" id="stageInner">
+        <canvas id="photoCanvas"></canvas>
+        <canvas id="overlayCanvas"></canvas>
+      </div>
+      <div class="drop-hint" id="dropHint">
+        <strong>Drop a photo here</strong>
+        <span>or use "Choose a photo". It never leaves your device.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel card map-panel" aria-label="Map">
+    <div class="panel-head"><h2>Map</h2><span id="mapHint" class="hint"></span></div>
+    <div id="map" class="map"></div>
+  </section>
+</main>
+
+<dialog id="srcDialog" class="drawer" aria-labelledby="srcTitle">
+  <form method="dialog" class="drawer-head"><h2 id="srcTitle">Terrain sources</h2><button class="btn small" value="close">Close</button></form>
+  <p class="hint">Elevation data is taken from the first enabled source that has a tile; coarser zooms fill gaps.
+    Sources you add are fetched directly by your browser, so they must send CORS headers allowing this site
+    (and, for PMTiles, allow <code>Range</code> requests). Local files never leave your device.</p>
+  <ol id="srcList" class="srclist"></ol>
+  <div class="row">
+    <button type="button" id="srcApply" class="btn primary">Apply</button>
+    <button type="button" id="srcReset" class="btn">Reset to defaults</button>
+    <span id="srcMsg" class="hint"></span>
+  </div>
+  <details class="field" id="srcAddBox">
+    <summary>Add source</summary>
+    <div class="addgrid">
+      <label for="addKind">Type</label>
+      <select id="addKind">
+        <option value="pmtiles-url">PMTiles URL</option>
+        <option value="pmtiles-file">Local .pmtiles file (stays on this device)</option>
+        <option value="xyz">XYZ tile URL template</option>
+      </select>
+      <label for="addName">Name</label><input id="addName" type="text" placeholder="My DEM">
+      <label for="addUrl" data-for="pmtiles-url xyz">URL</label>
+      <input id="addUrl" type="url" data-for="pmtiles-url xyz" placeholder="https://example.com/dem.pmtiles">
+      <label for="addFile" data-for="pmtiles-file">File</label>
+      <input id="addFile" type="file" accept=".pmtiles" data-for="pmtiles-file">
+      <label for="addEnc">Encoding</label>
+      <select id="addEnc"><option value="terrarium">Terrarium</option><option value="mapbox">Mapbox Terrain-RGB</option></select>
+      <label for="addMin" data-for="xyz">Zoom range</label>
+      <span data-for="xyz"><input id="addMin" type="number" min="0" max="22" value="0"> to <input id="addMax" type="number" min="0" max="22" value="12"></span>
+      <label for="addTile" data-for="xyz">Tile size</label>
+      <select id="addTile" data-for="xyz"><option value="256">256</option><option value="512">512</option></select>
+    </div>
+    <button type="button" id="addGo" class="btn">Add to list</button>
+  </details>
+</dialog>
+
+<footer class="foot">
+  Terrain data: <a href="https://mapterhorn.com" target="_blank" rel="noopener">Mapterhorn</a>.
+  Base map: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>,
+  &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.
+  Built with <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre GL JS</a> (BSD-3-Clause),
+  <a href="https://github.com/MikeKovarik/exifr" target="_blank" rel="noopener">exifr</a> (MIT)
+  and, for HEIC photos, <a href="https://github.com/strukturag/libheif" target="_blank" rel="noopener">libheif</a> (LGPL-3.0,
+  via <a href="https://github.com/catdad-experiments/libheif-js" target="_blank" rel="noopener">libheif-js</a>;
+  <a href="vendor/libheif/README.md">source</a>, <a href="vendor/libheif/LICENSE-libheif.txt">licence</a>).
+</footer>
+</body>
+</html>

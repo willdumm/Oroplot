@@ -1,0 +1,136 @@
+# Web demo: engine worker protocol
+
+The page (`static/app.js`) talks to a module Web Worker (`static/worker.js`)
+that owns the WASM engine (`terrain-core/crates/monoplot-wasm`) and fetches
+DEM tiles from Mapterhorn
+(`https://download.mapterhorn.com/planet.pmtiles`, Terrarium WebP, z ≤ 12).
+The photo never leaves the browser.
+
+## Messages
+
+Request: `{id, op, args}`. Responses:
+- progress (zero or more): `{id, progress: "fetching 120 terrain tiles"}`
+- final: `{id, ok: true, result}` or `{id, ok: false, error: "message"}`
+
+The worker handles one request at a time, in order.
+
+## Camera JSON
+
+```
+{lon, lat, alt, yaw, pitch, roll, hfov_deg, width, height}
+```
+Degrees throughout. `yaw` is the compass bearing of the optical axis (0 = N,
+90 = E). `pitch` > 0 looks up, and `roll` > 0 is clockwise as seen by the photographer.
+`alt` is metres in the DEM datum. `width`/`height` are the **working image
+size** in pixels (the photo downscaled so its longer side is ≤ 1024); the
+principal point is the image centre and there is no distortion. All pixel
+coordinates in this protocol are working-image pixels, origin at the top left, y down.
+
+## Ops
+
+- `init {sources?}` → `{max_zoom, sources: [{name, ok, error?, min_zoom,
+  max_zoom}]}`: loads the WASM module and opens the DEM sources (the default list
+  below if `sources` is omitted).
+- `set_sources {sources}` → same result as `init`: replaces the DEM source list,
+  dropping cached tiles from sources that are no longer listed.
+
+### DEM sources
+
+`sources` is an ordered list in priority order; the first source with a tile
+wins, and coarser zooms fill gaps. Each entry is:
+```
+{name, kind: "pmtiles-url" | "pmtiles-file" | "xyz" | "mapterhorn-regional",
+ url?,          // pmtiles-url: archive URL; xyz: template with {z}/{x}/{y}
+ file?,         // pmtiles-file: a File object (structured-cloned to the worker)
+ encoding: "terrarium" | "mapbox",   // RGB height encoding
+ min_zoom?, max_zoom?,               // xyz: required; pmtiles: from the header
+ tile_size?,    // xyz only: 256 or 512 (pmtiles: from the first tile)
+ enabled: bool}
+```
+- Images may be WebP or PNG. Both 256 px and 512 px tiles are accepted; the
+  engine adapts 256 px sources to its 512 px grid (a 512 px tile at z is
+  stitched from four 256 px tiles at z+1).
+- Mapbox Terrain-RGB: h = −10000 + (R·65536 + G·256 + B)·0.1. Terrarium:
+  h = R·256 + G + B/256 − 32768.
+- `mapterhorn-regional` is the built-in source of Mapterhorn's per-z6
+  archives (`https://download.mapterhorn.com/6-{x}-{y}.pmtiles`, z13+), capped
+  at the engine's fine-zoom limit.
+- Default list: `[mapterhorn-regional, pmtiles-url planet.pmtiles]`, both
+  Terrarium.
+- Errors opening a source are reported per source; the remaining sources are
+  still used.
+- `elevation {lon, lat}` → `{elev}` (`null` outside the DEM).
+- `detect {width, height, rgba: ArrayBuffer}` (transferred) →
+  `{rows: Array<number|null>}`: one sky/terrain boundary row per column (null
+  = no skyline in that column).
+- `solve {prior, skyline, control, yaw_search_deg}` → `{camera, misfit_px,
+  inliers, ms}`
+  - `prior`: a Camera JSON whose `alt` may be `null` (= ground + 1.6 m) and
+    whose `yaw` may be `null` (= unknown heading: search the full 360°).
+  - `skyline`: `[[x, y], …]` points (e.g. every 4th detected column).
+  - `control`: `[{px: [x, y], lon, lat, alt: number|null}]` (may be empty; a
+    null `alt` means on the ground).
+  - `yaw_search_deg`: half-width of the heading search around the prior yaw.
+  - `pitch_search_deg` (optional, default 35, max 60): half-width of the pitch search around
+    the prior pitch. The page cannot know how far up a photo looks, so it sends pitch 0.
+- `render {camera}` → `{skyline: Array<number|null>, ridges: [{pts: [[x, y],
+  …], dist_m}], }`: what the terrain model looks like from `camera`. The skyline
+  has one row per column, and the ridge lines are visible ridge crests as pixel
+  polylines with a representative distance.
+- `project {camera, geojson, drape}` → `{features: [{id, kind:
+  "point"|"line"|"polygon", runs: [{pts: [[x, y], …], visible: bool}]}]}`:
+  map drawings projected into the photo. Lines and polygon rings are split
+  into visible and hidden (behind terrain) runs. A point is a one-point run.
+  With `drape` (default true), each vertex sits on the ground (DEM height + `z` if a
+  third coordinate is given).
+
+## Engine notes (worker side)
+
+Additions to the protocol (all optional for the page to use):
+- Results of `elevation`, `solve`, `render` and `project` carry extra timing fields:
+  `ms` (time inside WASM, summed over retry rounds), `fetch_ms` (time fetching
+  tiles), `tiles` (tile requests made for this request, across sources) and `rounds`.
+- DEM sources. `init`/`set_sources` results list each source as `{name, ok, error?,
+  enabled, min_zoom, max_zoom, tile_size}` (a disabled source is `ok: true,
+  enabled: false`); `max_zoom` is the finest zoom over the working sources (0 =
+  none; ops then fail with "no DEM sources are available"). A source whose
+  `ok` is false is left out. `set_sources` keeps the cached tiles of sources
+  whose kind, URL/file and settings are unchanged and drops all others
+  (and their pending requests).
+- Fine zooms: the built-in `mapterhorn-regional` source serves z13 to `MAX_ZOOM`
+  (16, one constant in `engine.js`; a source entry may lower it with `max_zoom`)
+  from the per-z6 archive of each tile. A missing archive (404) or tile is
+  remembered as absent and the engine falls back to coarser zooms (planet,
+  z12). The engine only asks for fine zooms near the camera (about
+  0.002 rad of pixel angle: z16 within roughly 0.5 km, z13 within a few km), so
+  a Gornergrat render touches about 8 tiles each of z13 to z16.
+  Lidar-derived tiles are surface models: buildings and cables near the camera
+  show up as terrain and can hide part of the skyline.
+- Source kinds: `pmtiles-file` takes a File (read through pmtiles' `FileSource`);
+  `xyz` is checked at open time with one request (a network error or 5xx is an
+  open error, a 404 is not); pmtiles sources need PNG or WebP tiles, their
+  tile size is read from a tile near the archive centre unless `tile_size` is
+  given. 256 px sources are stitched to 512 px tiles one zoom up (needs
+  zoom 1 or finer; an incomplete set of four children counts as absent). A
+  source is tried for every tile its zoom range covers, so a lower-priority
+  source covering the same zooms is fetched too.
+- The encoded-tile store holds about 1500 tiles in total (shared between sources),
+  oldest first out; decoded tiles are cached separately (384 MiB).
+- `solve` also returns `converged: bool`. `misfit_px` is the skyline RMS
+  without control points, else the control-point reprojection RMS (`null` if
+  unavailable); `inliers` is the number of skyline points used (at most 96; the engine subsamples), or of inlier
+  control points when there are control points.
+- `solve` with `prior.yaw == null` searches 360 degrees and takes a few tens of
+  seconds' worth of tile fetching at worst on the first call; progress messages
+  are sent while tiles are fetched.
+- `render` ridge polylines are chains of the panorama's ridge crests (adjacent
+  azimuth bins with similar elevation angle and distance), clipped to the
+  frame; `dist_m` is their median distance.
+- `project` ids are the GeoJSON feature `id` if it is a string or number,
+  else the feature's index. Points behind the camera give `runs: []`. Polygon
+  rings are closed. Multi* geometries are merged into one feature of the
+  matching kind. A hidden/visible split uses the terrain horizon.
+- `elevation` returns the highest-resolution DEM value, falling back to coarser
+  zooms where fine tiles do not exist.
+- Errors are reported as `{ok: false, error}` (for example `no terrain data
+  at ...`).

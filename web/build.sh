@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Builds the web demo into web/dist/: the WASM engine, the static page and its vendored deps.
+# Run inside the dev shell:  nix develop path:./nix -c web/build.sh
+set -euo pipefail
+
+web="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(dirname "$web")"
+dist="$web/dist"
+
+cd "$root/terrain-core"
+cargo build --release --target wasm32-unknown-unknown -p monoplot-wasm
+
+rm -rf "$dist"
+mkdir -p "$dist/pkg"
+wasm-bindgen --target web --out-dir "$dist/pkg" \
+  target/wasm32-unknown-unknown/release/monoplot_wasm.wasm
+
+wasm="$dist/pkg/monoplot_wasm_bg.wasm"
+before=$(stat -c %s "$wasm")
+wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+  --enable-mutable-globals --enable-simd -o "$wasm.opt" "$wasm"
+mv "$wasm.opt" "$wasm"
+echo "wasm: $before -> $(stat -c %s "$wasm") bytes"
+
+cp -r "$web/static/." "$dist/"
+
+# The HEIC decoder (libheif-js, LGPL-3.0) is too large to keep in the repo, so
+# fetch the pinned npm release once into web/.cache and check its hash.
+libheif_ver=1.23.5
+libheif_sha256=095194187be00d3e36335b8ad7f5552d70655e5e2159486d7d36cd4daa47bba9
+cache="$web/.cache/libheif-js-$libheif_ver"
+bundle="$cache/package/libheif-wasm/libheif-bundle.mjs"
+if [[ ! -f "$bundle" ]]; then
+  mkdir -p "$cache"
+  curl -fsSL "https://registry.npmjs.org/libheif-js/-/libheif-js-$libheif_ver.tgz" \
+    | tar xz -C "$cache" package/libheif-wasm/libheif-bundle.mjs
+fi
+echo "$libheif_sha256  $bundle" | sha256sum -c --quiet
+cp "$bundle" "$dist/vendor/libheif/libheif-bundle.mjs"
+
+echo "built $dist"

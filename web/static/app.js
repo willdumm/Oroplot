@@ -1,0 +1,754 @@
+// Monoplot front-end: wires the photo panel, map panel and engine worker together.
+import { Engine, IS_MOCK } from './client.js';
+import { loadPhoto } from './photo.js';
+import { MapView } from './mapview.js';
+import { paintOverlay, hitTest } from './overlay.js';
+import { SourcesPanel } from './sources.js';
+import { clamp, distColor, fmtDist, wrap180, wrap360 } from './geo.js';
+import { initTerrainUI } from './terrainui.js';
+import { offsetEN, enOffset } from './posecontrol.js';
+
+const $ = (id) => document.getElementById(id);
+const STORE_KEY = 'monoplot.features.v1';
+const DEFAULT_FOV = 65;
+const TUNE = [
+  { k: 'yaw', label: 'Yaw', min: -15, max: 15, step: 0.1, unit: '°' },
+  { k: 'pitch', label: 'Pitch', min: -8, max: 8, step: 0.1, unit: '°' },
+  { k: 'roll', label: 'Roll', min: -8, max: 8, step: 0.1, unit: '°' },
+  { k: 'fov', label: 'FOV', min: -20, max: 20, step: 0.1, unit: '°' },
+  { k: 'alt', label: 'Alt', min: -150, max: 150, step: 1, unit: ' m' },
+  { k: 'e', label: 'East', min: -100, max: 100, step: 1, unit: ' m' },
+  { k: 'n', label: 'North', min: -100, max: 100, step: 1, unit: ' m' },
+];
+let T3 = null; // 3D terrain view (terrainui.js), created at the end of this file
+
+const S = {
+  photo: null,
+  prior: null, yaw: 0, yawUnknown: true, hfov: DEFAULT_FOV, alt: null,
+  raw: null, rows: null, camera: null, tune: { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 },
+  model: null, proj: null, features: { type: 'FeatureCollection', features: [] },
+  control: [], pending: null, hover: null,
+  photoMode: null, // null | 'erase' | 'ctrl-photo'
+  mapMode: 'view', blinkOff: false, step: 1, unlocked: 1, done: new Set(),
+};
+
+// ---------- small UI helpers ----------
+let noticeTimer;
+function notify(msg, kind = 'warn', ms = 0) {
+  const n = $('notice');
+  clearTimeout(noticeTimer);
+  if (!msg) { n.hidden = true; return; }
+  n.textContent = msg; n.className = `notice ${kind}`; n.hidden = false;
+  if (ms) noticeTimer = setTimeout(() => { n.hidden = true; }, ms);
+}
+const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '-' : v.toFixed(d));
+function fillKv(dl, pairs) {
+  dl.replaceChildren();
+  for (const [k, v] of pairs) {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = k; dd.textContent = v;
+    dl.append(dt, dd);
+  }
+}
+const busy = (btn, on) => { btn.disabled = on; btn.dataset.busy = on ? '1' : ''; };
+
+// ---------- engine ----------
+let engine = null, sourcesPanel = null, readyText = '';
+try {
+  engine = new Engine();
+  sourcesPanel = new SourcesPanel({
+    call: (op, args) => call(op, args),
+    notify,
+    onApplied: () => {
+      // The DEM changed: previous solve/render may no longer match.
+      S.model = null; paint();
+      checkGround();
+      if (S.camera) { scheduleRefresh({ render: true, project: true }, 0); notify('Terrain sources changed. The model was re-rendered; solve again if the alignment looks off.', 'info', 8000); }
+    },
+  });
+  const initSrc = sourcesPanel.payload();
+  engine.request('init', { sources: initSrc.sources }, { onProgress: (m) => { $('engineStatus').textContent = `engine: ${m}`; } })
+    .then((r) => { sourcesPanel.applyResult(r, initSrc.idx); readyText = `engine: ready${IS_MOCK ? ' (mock)' : ''}${r?.max_zoom ? ` · z${r.max_zoom}` : ''}`; $('engineStatus').textContent = readyText; })
+    .catch((e) => engineDown(e));
+} catch (e) { engineDown(e); }
+function engineDown(e) {
+  const s = $('engineStatus');
+  s.textContent = 'engine: failed'; s.classList.add('bad');
+  notify(`The terrain engine could not start (${e.message}). Detecting and aligning will not work.`, 'error');
+}
+// Tile-fetch progress of overlay refreshes (can take many seconds on cold caches) shows in the engine chip.
+function engineProgress(m) {
+  if (readyText) $('engineStatus').textContent = m ? `engine: ${m}` : readyText;
+}
+const call = (op, args, opts) => {
+  if (!engine) return Promise.reject(new Error('engine not available'));
+  return engine.request(op, args, opts);
+};
+
+// ---------- steps ----------
+function setStep(n) {
+  S.step = n;
+  document.querySelectorAll('.step').forEach((el) => { el.hidden = Number(el.dataset.step) !== n; });
+  document.querySelectorAll('#steps button').forEach((b) => {
+    const k = Number(b.dataset.step);
+    b.classList.toggle('active', k === n);
+    b.classList.toggle('done', S.done.has(k));
+    b.disabled = k > S.unlocked;
+  });
+  T3?.stepChanged();
+}
+function finishStep(n, goNext = false) {
+  S.done.add(n);
+  S.unlocked = Math.max(S.unlocked, n + 1);
+  setStep(goNext ? n + 1 : S.step);
+}
+$('steps').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b && !b.disabled) setStep(Number(b.dataset.step));
+});
+
+// ---------- photo panel ----------
+const photoCanvas = $('photoCanvas'), overlay = $('overlayCanvas'), stage = $('stage');
+let paintQueued = false;
+const showOpts = () => ({
+  showSkyline: $('showSky').checked,
+  showModel: $('showModel').checked && !S.blinkOff && !S.posing, // stale while a pose gesture is in progress
+  showDrawings: $('showDraw').checked && !S.posing,
+  modelOpacity: Number($('modelOpacity').value),
+  swipe: Number($('swipe').value),
+});
+
+function paint() {
+  if (paintQueued) return;
+  paintQueued = true;
+  requestAnimationFrame(() => {
+    paintQueued = false;
+    T3?.syncVis();
+    if (!S.photo) return;
+    const { W, H } = S.photo, dpr = window.devicePixelRatio || 1;
+    const rect = photoCanvas.getBoundingClientRect();
+    const cw = Math.max(1, Math.round(rect.width * dpr)), ch = Math.max(1, Math.round((rect.width * H / W) * dpr));
+    if (overlay.width !== cw || overlay.height !== ch) { overlay.width = cw; overlay.height = ch; }
+    const ctx = overlay.getContext('2d');
+    ctx.clearRect(0, 0, cw, ch);
+    paintOverlay(ctx, cw / W, {
+      W, H, detected: S.rows, model: S.model, proj: S.proj, control: S.control,
+      pendingControl: S.pending, hoverId: S.hover,
+    }, { ...showOpts(), unit: dpr, eraser: S.photoMode === 'erase' && eraserPos ? { x: eraserPos, r: Number($('brushSize').value) } : null });
+  });
+}
+new ResizeObserver(paint).observe(stage);
+for (const id of ['showSky', 'showModel', 'showDraw', 'modelOpacity', 'swipe']) $(id).addEventListener('input', paint);
+$('showPhoto').addEventListener('input', () => { photoCanvas.style.visibility = $('showPhoto').checked ? '' : 'hidden'; });
+
+let blinkTimer = null;
+$('blinkBtn').addEventListener('click', () => {
+  const on = $('blinkBtn').getAttribute('aria-pressed') !== 'true';
+  $('blinkBtn').setAttribute('aria-pressed', String(on));
+  clearInterval(blinkTimer); S.blinkOff = false;
+  if (on) blinkTimer = setInterval(() => { S.blinkOff = !S.blinkOff; paint(); }, 600);
+  paint();
+});
+
+function buildLegend() {
+  const lg = $('legend');
+  const stops = [500, 1000, 2000, 5000, 10000, 20000, 50000];
+  const pos = (d) => (Math.log(d / 500) / Math.log(100)) * 100;
+  lg.style.background = `linear-gradient(90deg, ${stops.map((d) => `${distColor(d)} ${pos(d).toFixed(1)}%`).join(', ')})`;
+  for (const d of [500, 2000, 10000, 50000]) {
+    const s = document.createElement('span');
+    s.textContent = fmtDist(d); s.style.left = `${pos(d)}%`;
+    lg.append(s);
+  }
+}
+buildLegend();
+$('compareBar').hidden = true;
+
+// Pointer position -> working-image px
+function toWork(e) {
+  const r = photoCanvas.getBoundingClientRect(), { W, H } = S.photo;
+  return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H, r.width / W];
+}
+
+// Eraser
+let eraserPos = null, erasing = false;
+function eraseAt(x) {
+  if (!S.rows) return;
+  const r = Number($('brushSize').value);
+  for (let i = Math.max(0, Math.round(x - r)); i <= Math.min(S.rows.length - 1, Math.round(x + r)); i++) S.rows[i] = null;
+}
+overlay.addEventListener('pointerdown', (e) => {
+  if (S.photoMode !== 'erase') return;
+  erasing = true; overlay.setPointerCapture(e.pointerId);
+  eraserPos = toWork(e)[0]; eraseAt(eraserPos); paint();
+});
+overlay.addEventListener('pointermove', (e) => {
+  if (!S.photo) return;
+  const [x, y, k] = toWork(e);
+  if (S.photoMode === 'erase') {
+    eraserPos = x; if (erasing) eraseAt(x); paint(); return;
+  }
+  if (e.pointerType === 'touch') return;
+  const id = hitTest(S.proj, x, y, 10 / k);
+  if (id !== S.hover) setHover(id);
+});
+overlay.addEventListener('pointerup', () => { erasing = false; });
+overlay.addEventListener('pointerleave', () => { eraserPos = null; erasing = false; if (S.hover) setHover(null); paint(); });
+overlay.addEventListener('click', (e) => {
+  if (!S.photo) return;
+  const [x, y, k] = toWork(e);
+  if (S.photoMode === 'ctrl-photo') {
+    S.pending = [x, y]; S.photoMode = null; stage.classList.remove('picking');
+    setMapMode('pick');
+    notify('Now click the same spot on the map.', 'info');
+    paint();
+  } else if (S.mapMode === 'delete') {
+    const id = hitTest(S.proj, x, y, 12 / k);
+    if (id) deleteFeature(id);
+  }
+});
+
+function setPhotoMode(m) {
+  S.photoMode = m;
+  stage.classList.toggle('erasing', m === 'erase');
+  stage.classList.toggle('picking', m === 'ctrl-photo');
+  $('eraseBtn').setAttribute('aria-pressed', String(m === 'erase'));
+  $('ctrlAdd').classList.toggle('on', m === 'ctrl-photo');
+  eraserPos = null; paint();
+}
+$('eraseBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'erase' ? null : 'erase'));
+$('restoreBtn').addEventListener('click', () => { if (S.raw) { S.rows = S.raw.slice(); paint(); } });
+
+// ---------- map ----------
+let map = null;
+function setMapMode(m) {
+  S.mapMode = m;
+  map?.setMode(m);
+  $('placeBtn').classList.toggle('on', m === 'place');
+  document.querySelectorAll('#drawTools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === m));
+  $('draftRow').hidden = !(m === 'line' || m === 'polygon');
+  $('mapHint').textContent = {
+    place: 'Click where the photo was taken', pick: 'Click the matching spot', point: 'Click to add a point',
+    line: 'Click to add vertices, double-click to finish', polygon: 'Click to add corners, double-click to finish',
+    delete: 'Click a feature to delete it', view: '',
+  }[m];
+}
+
+function setHover(id) {
+  S.hover = id; map?.setHover(id); paint();
+}
+
+try {
+  map = new MapView($('map'), {
+    onCameraMove: (lon, lat, final) => {
+      S.prior.lon = lon; S.prior.lat = lat; syncLocation(false);
+      if (S.camera) setPose({ ...currentCamera(), lon, lat }, final);
+      if (final) checkGround();
+    },
+    onHeading: (yaw, final) => {
+      S.yaw = yaw; S.yawUnknown = false; syncLocation(false);
+      if (S.camera) setPose({ ...currentCamera(), yaw }, final);
+    },
+    onPlace: (lon, lat) => { placeCamera(lon, lat); setMapMode('view'); },
+    onPick: (lon, lat) => {
+      if (!S.pending) return;
+      S.control.push({ px: S.pending, lon, lat }); S.pending = null;
+      setMapMode('view'); notify('');
+      syncControls();
+    },
+    onHover: setHover,
+    onDelete: deleteFeature,
+    onDraw: addFeature,
+    onDraftChange: () => {},
+    onError: (m) => notify(m, 'error', 7000),
+  });
+} catch (e) {
+  notify(`The map could not start (${e.message}).`, 'error');
+}
+
+// ---------- location ----------
+function priorForMap() {
+  return { lon: S.prior.lon, lat: S.prior.lat, yaw: S.yawUnknown ? null : S.yaw, hfov: S.hfov };
+}
+function placeCamera(lon, lat) {
+  const first = !S.prior;
+  S.prior = { lon, lat };
+  map?.setPrior(priorForMap());
+  if (first) map?.flyTo(lon, lat, 11);
+  syncLocation(false);
+  checkGround();
+}
+function syncLocation(pushToMap = true) {
+  const p = S.prior;
+  $('locPos').textContent = p ? `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}` : 'not set';
+  $('yawUnknown').checked = S.yawUnknown;
+  $('yawNum').disabled = S.yawUnknown;
+  $('yawNum').value = S.yawUnknown ? '' : S.yaw.toFixed(0);
+  $('fovRange').value = S.hfov; $('fovNum').value = S.hfov.toFixed(1);
+  $('altNum').value = S.alt == null ? '' : Math.round(S.alt);
+  $('toAlign').disabled = !p;
+  $('placeBtn').textContent = p ? 'Move camera (click map)' : 'Click map to place camera';
+  if (p && pushToMap) map?.updatePrior({ yaw: S.yawUnknown ? null : S.yaw, hfov: S.hfov });
+  if (p) { S.done.add(2); S.unlocked = Math.max(S.unlocked, 3); setStep(S.step); }
+  $('solveBtn').disabled = !(p && S.rows);
+  $('ctrlAdd').disabled = !p;
+}
+let groundTok = 0, groundTimer;
+function checkGround() {
+  clearTimeout(groundTimer);
+  groundTimer = setTimeout(async () => {
+    if (!S.prior) return;
+    const tok = ++groundTok;
+    $('locElev').textContent = 'checking…';
+    try {
+      const r = await call('elevation', { lon: S.prior.lon, lat: S.prior.lat });
+      if (tok !== groundTok) return;
+      if (r.elev == null) {
+        $('locElev').textContent = 'no terrain data here';
+        notify('This location is outside the terrain coverage. Move the camera marker onto land covered by the terrain data.', 'warn');
+      } else {
+        $('locElev').textContent = `${Math.round(r.elev)} m`;
+        if ($('notice').textContent.includes('outside the terrain coverage')) notify('');
+      }
+    } catch (e) { if (tok === groundTok) $('locElev').textContent = '-'; }
+  }, 250);
+}
+$('placeBtn').addEventListener('click', () => setMapMode(S.mapMode === 'place' ? 'view' : 'place'));
+$('yawUnknown').addEventListener('change', (e) => {
+  S.yawUnknown = e.target.checked;
+  if (!S.yawUnknown && S.yaw == null) S.yaw = 0;
+  syncLocation();
+});
+$('yawNum').addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  if (Number.isFinite(v)) { S.yaw = ((v % 360) + 360) % 360; S.yawUnknown = false; map?.updatePrior({ yaw: S.yaw }); }
+});
+function setFov(v) {
+  if (!Number.isFinite(v)) return;
+  S.hfov = clamp(v, 10, 120);
+  $('fovRange').value = S.hfov; if (document.activeElement !== $('fovNum')) $('fovNum').value = S.hfov.toFixed(1);
+  $('fovSrc').textContent = 'Set manually.';
+  map?.updatePrior({ hfov: S.hfov });
+}
+$('fovRange').addEventListener('input', (e) => setFov(parseFloat(e.target.value)));
+$('fovNum').addEventListener('input', (e) => setFov(parseFloat(e.target.value)));
+$('altNum').addEventListener('input', (e) => { const v = parseFloat(e.target.value); S.alt = Number.isFinite(v) ? v : null; });
+$('toAlign').addEventListener('click', () => { setMapMode('view'); setStep(3); });
+
+// ---------- photo loading ----------
+async function onFile(file) {
+  if (!file) return;
+  // HEIC from some platforms has an empty MIME type, so only reject files that are clearly not images.
+  if (file.type && !file.type.startsWith('image/') && !/\.(jpe?g|png|webp|heic|heif|avif)$/i.test(file.name)) {
+    notify('That does not look like an image file.', 'error'); return;
+  }
+  notify('Reading photo…', 'info');
+  let photo;
+  try { photo = await loadPhoto(file); } catch (e) { notify(e.message, 'error'); return; }
+  notify('');
+  S.photo = photo;
+  Object.assign(S, { raw: null, rows: null, camera: null, model: null, proj: null, control: [], pending: null, hover: null });
+  S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
+  S.done = new Set([1]); S.unlocked = 2;
+  T3?.reset();
+  setPhotoMode(null);
+  photoCanvas.width = photo.W; photoCanvas.height = photo.H;
+  photoCanvas.getContext('2d').drawImage(photo.work, 0, 0);
+  stage.classList.remove('empty');
+  $('resultBox').hidden = true; $('compareBar').hidden = true;
+  map?.setSolved(null); syncControls();
+
+  const x = photo.exif;
+  fillKv($('photoInfo'), [
+    ['Size', `${photo.fullW}×${photo.fullH} px (working ${photo.W}×${photo.H})`],
+    ['Camera', [x.make, x.model].filter(Boolean).join(' ') || 'unknown'],
+    ['Taken', x.date && !Number.isNaN(+x.date) ? x.date.toLocaleString() : 'unknown'],
+    ['GPS', x.gps ? `${x.gps.lat.toFixed(5)}, ${x.gps.lon.toFixed(5)}` : 'none in photo'],
+    ['Heading', x.heading != null ? `${x.heading.toFixed(0)}°` : 'none in photo'],
+    ['Focal (35mm)', x.f35 ? `${x.f35} mm` : 'none in photo'],
+  ]);
+  $('photoInfo').hidden = false;
+
+  S.hfov = x.hfov ? clamp(x.hfov, 10, 120) : DEFAULT_FOV;
+  $('fovSrc').textContent = x.hfov ? `From the photo's focal length (${x.f35} mm equivalent).` : `No focal length in the photo, using the default ${DEFAULT_FOV}°.`;
+  S.alt = x.alt;
+  S.yawUnknown = x.heading == null; S.yaw = x.heading ?? 0;
+  if (x.gps) {
+    S.prior = { lon: x.gps.lon, lat: x.gps.lat };
+    map?.setPrior(priorForMap()); map?.flyTo(x.gps.lon, x.gps.lat, 11);
+    $('locPrompt').textContent = 'Using the GPS position stored in the photo. Drag the marker to correct it.';
+    setMapMode('view'); checkGround();
+    notify(x.heading == null ? 'The photo has no compass heading, so the engine will search all directions. Set a heading on the map if you know it.' : '', 'info');
+  } else {
+    S.prior = null; map?.setPrior(null);
+    $('locPrompt').textContent = 'No GPS in this photo. Click the map where the photo was taken.';
+    setMapMode('place');
+    notify('This photo has no GPS location. Click the map where it was taken.', 'info');
+  }
+  $('locElev').textContent = '-';
+  syncLocation();
+  finishStep(1, false);
+  setStep(2);
+  $('detectBtn').disabled = false;
+  paint();
+}
+$('fileInput').addEventListener('change', (e) => onFile(e.target.files[0]));
+let dragDepth = 0;
+addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.body.classList.add('dragging'); });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => {
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
+  onFile(e.dataTransfer?.files?.[0]);
+});
+
+// ---------- detect ----------
+$('detectBtn').addEventListener('click', async () => {
+  if (!S.photo) { notify('Choose a photo first.', 'warn'); return; }
+  const btn = $('detectBtn'); busy(btn, true);
+  $('progress').hidden = false; $('progress').textContent = 'Detecting skyline…';
+  try {
+    const { W, H, work } = S.photo;
+    const img = work.getContext('2d').getImageData(0, 0, W, H);
+    const r = await call('detect', { width: W, height: H, rgba: img.data.buffer }, { transfer: [img.data.buffer], onProgress: (m) => { $('progress').textContent = m; } });
+    S.raw = r.rows; S.rows = r.rows.slice();
+    const n = S.rows.filter((v) => v != null).length;
+    if (n < W * 0.2) notify('Little skyline was found. Erase wrong parts or try a photo with a clearer horizon.', 'warn');
+    else notify('Skyline detected. Erase trees, clouds or other wrong stretches with the eraser, then solve.', 'info', 8000);
+    $('eraseBtn').disabled = false; $('restoreBtn').disabled = false;
+    $('solveBtn').disabled = !S.prior;
+    paint();
+  } catch (e) {
+    notify(`Skyline detection failed: ${e.message}`, 'error');
+  } finally { busy(btn, false); $('progress').hidden = true; }
+});
+
+// ---------- control points ----------
+function syncControls() {
+  const ol = $('ctrlList'); ol.replaceChildren();
+  S.control.forEach((c, i) => {
+    const li = document.createElement('li');
+    li.append(`${c.lat.toFixed(4)}, ${c.lon.toFixed(4)} `);
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn small'; b.textContent = 'Delete'; b.setAttribute('aria-label', `Delete control point ${i + 1}`);
+    b.addEventListener('click', () => { S.control.splice(i, 1); syncControls(); });
+    li.append(b); ol.append(li);
+  });
+  $('ctrlCount').textContent = S.control.length;
+  map?.setControls(S.control);
+  paint();
+}
+$('ctrlAdd').addEventListener('click', () => {
+  if (!S.photo) return;
+  if (S.photoMode === 'ctrl-photo') { cancelAll(); return; }
+  setMapMode('view'); setPhotoMode('ctrl-photo');
+  notify('Click a recognisable spot in the photo.', 'info');
+});
+
+// ---------- solve ----------
+function skylinePoints() {
+  const pts = [];
+  for (let x = 0; x < S.rows.length; x += 4) if (S.rows[x] != null) pts.push([x, S.rows[x]]);
+  return pts;
+}
+$('searchRange').addEventListener('input', (e) => { $('searchOut').textContent = e.target.value; });
+
+$('solveBtn').addEventListener('click', async () => {
+  if (!S.prior || !S.rows) return;
+  const skyline = skylinePoints();
+  if (skyline.length < 20 && S.control.length < 3) {
+    notify('There is too little skyline left to solve. Re-detect or restore erased columns.', 'warn'); return;
+  }
+  const { W, H } = S.photo, btn = $('solveBtn'); busy(btn, true);
+  notify('');
+  const prior = {
+    lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, yaw: S.yawUnknown ? null : S.yaw,
+    pitch: 0, roll: 0, hfov_deg: S.hfov, width: W, height: H,
+  };
+  const prog = $('progress'); prog.hidden = false; prog.textContent = 'Starting solve…';
+  try {
+    const r = await call('solve', {
+      prior, skyline,
+      control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
+      yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
+    }, { onProgress: (m) => { prog.textContent = m; } });
+    S.camera = { ...r.camera, width: W, height: H };
+    S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
+    showResult(r);
+    map?.setSolved(S.camera); T3?.poseChanged(currentCamera());
+    $('compareBar').hidden = false; $('showModel').checked = true;
+    finishStep(3, false);
+    scheduleRefresh({ render: true, project: true }, 0);
+  } catch (e) {
+    const msg = String(e.message || e);
+    if (/coverage|outside|elevation|dem|tile/i.test(msg)) {
+      notify(`No terrain data for this location (${msg}). Move the camera marker to an area covered by the terrain data.`, 'error');
+    } else {
+      notify(`Alignment failed: ${msg}. Try correcting the camera position, setting the heading, erasing trees and clouds from the skyline, or adding control points.`, 'error');
+    }
+  } finally { busy(btn, false); $('solveBtn').disabled = !(S.prior && S.rows); prog.hidden = true; }
+});
+
+function showResult(r) {
+  const c = S.camera;
+  fillKv($('resultKv'), [
+    ['Position', `${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}`],
+    ['Altitude', `${fmt(c.alt, 0)} m`],
+    ['Heading', `${fmt(c.yaw, 1)}°`],
+    ['Pitch', `${fmt(c.pitch, 1)}°`],
+    ['Roll', `${fmt(c.roll, 1)}°`],
+    ['FOV', `${fmt(c.hfov_deg, 1)}°`],
+    ['Misfit', `${fmt(r.misfit_px, 1)} px`],
+    // inliers: control points kept when there are any, else the skyline points the engine used (it subsamples).
+    [S.control.length ? 'Control points kept' : 'Skyline points used', r.inliers == null ? '-' : S.control.length ? `${r.inliers} / ${S.control.length}` : String(r.inliers)],
+    ['Time', r.ms != null ? `${(r.ms / 1000).toFixed(1)} s solving, ${((r.fetch_ms || 0) / 1000).toFixed(1)} s fetching terrain` : '-'],
+  ]);
+  $('resultBox').hidden = false;
+  buildTune();
+  const frac = r.inliers == null || !S.control.length ? 1 : r.inliers / S.control.length;
+  if (r.misfit_px > 8 || frac < 0.5) {
+    notify(`Low confidence: the model skyline only loosely matches (misfit ${fmt(r.misfit_px, 1)} px${S.control.length ? `, ${r.inliers} of ${S.control.length} control points kept` : ''}). Check the overlay, fix the skyline or location and solve again, or use the fine-tune sliders.`, 'warn');
+  } else {
+    notify(`Solved. Misfit ${fmt(r.misfit_px, 1)} px. Compare the model with the photo and fine-tune if needed.`, 'info', 8000);
+  }
+}
+
+// ---------- fine-tune & refresh ----------
+// The pose is the solved (or manual starting) camera S.camera plus the offsets in S.tune; east/north are metres.
+function currentCamera() {
+  const c = S.camera; if (!c) return null;
+  const t = S.tune, [lon, lat] = t.e || t.n ? offsetEN(c.lon, c.lat, t.e || 0, t.n || 0) : [c.lon, c.lat];
+  return { ...c, lon, lat, yaw: wrap360(c.yaw + t.yaw), pitch: c.pitch + t.pitch, roll: c.roll + t.roll, hfov_deg: clamp(c.hfov_deg + t.fov, 5, 150), alt: c.alt + t.alt };
+}
+const tuneUI = {};
+function buildTune() {
+  const box = $('tune'); box.replaceChildren(); const c = S.camera;
+  const abs = { yaw: c.yaw, pitch: c.pitch, roll: c.roll, fov: c.hfov_deg, alt: c.alt, e: 0, n: 0 };
+  for (const t of TUNE) {
+    const lab = document.createElement('label'); lab.textContent = t.label; lab.htmlFor = `tune-${t.k}`;
+    const inp = document.createElement('input');
+    Object.assign(inp, { type: 'range', id: `tune-${t.k}`, min: t.min, max: t.max, step: t.step, value: S.tune[t.k] ?? 0 });
+    const out = document.createElement('output'); out.htmlFor = inp.id;
+    const show = () => { out.textContent = `${(abs[t.k] + (S.tune[t.k] ?? 0)).toFixed(['alt', 'e', 'n'].includes(t.k) ? 0 : 1)}${t.unit}`; };
+    show();
+    inp.addEventListener('input', () => {
+      S.tune[t.k] = Number(inp.value); show();
+      poseUpdated(true);
+    });
+    inp.dataset.k = t.k;
+    tuneUI[t.k] = { inp, show, t };
+    box.append(lab, inp, out);
+  }
+}
+// Show the tune offsets in the sliders (widening a range when a gesture went past it).
+function syncTune() {
+  for (const { inp, show, t } of Object.values(tuneUI)) {
+    const v = S.tune[t.k] ?? 0;
+    inp.min = Math.min(t.min, Math.floor(v)); inp.max = Math.max(t.max, Math.ceil(v)); inp.value = v; show();
+  }
+}
+// Everything that follows the pose: map cone, 3D view, and (debounced) the engine's model lines.
+function poseUpdated(final) {
+  const cam = currentCamera();
+  map?.setSolved(cam);
+  T3?.poseChanged(cam);
+  S.posing = !final;
+  if (final) { syncPriorFromPose(cam); paint(); }
+  scheduleRefresh({ render: true, project: true });
+}
+/** Set the pose from a full Camera JSON (gestures, keys, the 3D panel). */
+function setPose(cam, final = true) {
+  const b = S.camera; if (!b) return;
+  const [e, n] = enOffset(b.lon, b.lat, cam.lon, cam.lat);
+  Object.assign(S.tune, {
+    yaw: wrap180(cam.yaw - b.yaw), pitch: cam.pitch - b.pitch, roll: wrap180(cam.roll - b.roll),
+    fov: cam.hfov_deg - b.hfov_deg, alt: cam.alt - b.alt, e, n,
+  });
+  syncTune();
+  poseUpdated(final);
+}
+// The prior (marker, heading, FOV, altitude) follows the pose, so "Solve camera" starts from what the user aligned.
+function syncPriorFromPose(c) {
+  if (!S.prior || !c) return;
+  Object.assign(S.prior, { lon: c.lon, lat: c.lat });
+  S.yaw = c.yaw; S.yawUnknown = false; S.hfov = c.hfov_deg; S.alt = c.alt;
+  map?.setPrior(priorForMap());
+  syncLocation(false);
+}
+/** Manual alignment with no solve yet: start from the prior (GPS and heading). */
+async function ensureCamera() {
+  if (S.camera) return true;
+  if (!S.prior || !S.photo) return false;
+  let alt = S.alt;
+  if (alt == null) {
+    try { alt = ((await call('elevation', { lon: S.prior.lon, lat: S.prior.lat })).elev ?? 0) + 1.6; } catch { alt = 1.6; }
+  }
+  if (S.camera) return true;
+  const { W, H } = S.photo;
+  S.camera = { lon: S.prior.lon, lat: S.prior.lat, alt, yaw: S.yawUnknown ? 0 : S.yaw, pitch: 0, roll: 0, hfov_deg: S.hfov, width: W, height: H, manual: true };
+  S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
+  fillKv($('resultKv'), [['Pose', 'manual, from the GPS position and heading'], ['Altitude', `${fmt(alt, 0)} m`], ['Heading', S.yawUnknown ? 'unknown (north)' : `${fmt(S.yaw, 1)}°`], ['FOV', `${fmt(S.hfov, 1)}°`]]);
+  $('resultBox').hidden = false; $('compareBar').hidden = false;
+  buildTune(); map?.setSolved(S.camera);
+  scheduleRefresh({ render: true, project: true }, 0);
+  if (S.yawUnknown) notify('No heading known: the view starts facing north. Drag the photo to turn the 3D view until it matches.', 'info', 8000);
+  return true;
+}
+$('tuneReset').addEventListener('click', resetPose);
+function resetPose() {
+  S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
+  buildTune(); poseUpdated(true);
+  scheduleRefresh({ render: true, project: true }, 0);
+}
+/** Re-run the solver with the current pose as the prior and a narrow search. */
+async function resolveHere(btn) {
+  if (!S.camera || !S.rows) { notify('Detect the skyline first (and erase trees and clouds), then re-solve from here.', 'warn'); return; }
+  const skyline = skylinePoints();
+  if (skyline.length < 20 && S.control.length < 3) { notify('There is too little skyline left to solve.', 'warn'); return; }
+  const cam = currentCamera(), { W, H } = S.photo;
+  busy(btn, true); notify('');
+  const prog = $('progress'); prog.hidden = false; prog.textContent = 'Re-solving from the current pose…';
+  try {
+    const r = await call('solve', {
+      prior: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
+      skyline, control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
+      yaw_search_deg: 5, pitch_search_deg: 5,
+    }, { onProgress: (m) => { prog.textContent = m; } });
+    S.camera = { ...r.camera, width: W, height: H };
+    S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
+    showResult(r);
+    poseUpdated(true);
+    scheduleRefresh({ render: true, project: true }, 0);
+  } catch (e) { notify(`Re-solve failed: ${e.message}`, 'error'); }
+  finally { busy(btn, false); prog.hidden = true; }
+}
+
+// Debounced, coalescing refresh: at most one render/project in flight; the newest camera wins.
+const R = { render: false, project: false, timer: null, promise: null };
+function scheduleRefresh({ render = false, project = true } = {}, delay = 140) {
+  R.render ||= render; R.project ||= project;
+  clearTimeout(R.timer);
+  R.timer = setTimeout(runRefresh, delay);
+}
+function runRefresh() {
+  if (R.promise) return R.promise;
+  const p = (async () => {
+    await null; // always yield once so R.promise is set before the loop can finish
+    try {
+      while (R.render || R.project) {
+        const cam = currentCamera();
+        const doRender = R.render, doProject = R.project;
+        R.render = R.project = false;
+        if (!cam) break;
+        if (doRender) { S.model = await call('render', { camera: cam }, { onProgress: engineProgress }); paint(); }
+        if (doProject) {
+          S.proj = S.features.features.length
+            ? await call('project', { camera: cam, geojson: S.features, drape: true }, { onProgress: engineProgress })
+            : { features: [] };
+          paint();
+        }
+      }
+    } catch (e) {
+      notify(`Could not update the overlay: ${e.message}`, 'error', 6000);
+    } finally { R.promise = null; engineProgress(null); }
+  })();
+  R.promise = p;
+  return p;
+}
+
+// ---------- drawings ----------
+function loadFeatures() {
+  try {
+    const fc = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (fc?.type === 'FeatureCollection' && Array.isArray(fc.features)) {
+      fc.features = fc.features.filter((f) => f?.geometry && f.properties?.id);
+      return fc;
+    }
+  } catch { /* ignore */ }
+  return { type: 'FeatureCollection', features: [] };
+}
+function saveFeatures() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(S.features)); } catch { /* storage may be unavailable */ }
+}
+function featuresChanged() {
+  saveFeatures();
+  map?.setFeatures(S.features);
+  const f = S.features.features, n = (t) => f.filter((x) => x.geometry.type === t).length;
+  $('featCount').textContent = f.length
+    ? `${f.length} feature${f.length > 1 ? 's' : ''} (${n('Point')} point, ${n('LineString')} line, ${n('Polygon')} polygon). Hover one to highlight it in both views.`
+    : 'No drawings yet. Hover a feature to highlight it in both views.';
+  if (S.hover && !f.some((x) => x.properties.id === S.hover)) setHover(null);
+  scheduleRefresh({ project: true }, 60);
+}
+function addFeature(feature) {
+  const id = `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  S.features.features.push({ ...feature, id, properties: { ...feature.properties, id } });
+  featuresChanged();
+}
+function deleteFeature(id) {
+  S.features.features = S.features.features.filter((f) => f.properties.id !== id);
+  featuresChanged();
+}
+$('drawTools').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'clearBtn') {
+    if (S.features.features.length && confirm('Delete all drawings?')) { S.features.features = []; featuresChanged(); }
+    return;
+  }
+  const t = b.dataset.tool;
+  setPhotoMode(null);
+  setMapMode(S.mapMode === t ? 'view' : t);
+});
+$('finishBtn').addEventListener('click', () => map?.finishDraft());
+$('cancelBtn').addEventListener('click', () => map?.cancelDraft());
+
+function cancelAll() {
+  S.pending = null; setPhotoMode(null); map?.cancelDraft(); setMapMode('view'); notify(''); paint();
+}
+addEventListener('keydown', (e) => {
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) && document.activeElement.type !== 'range') return;
+  if (e.key === 'Escape') cancelAll();
+  else if (e.key === 'Enter' && (S.mapMode === 'line' || S.mapMode === 'polygon')) map?.finishDraft();
+});
+
+// ---------- export ----------
+$('exportBtn').addEventListener('click', async () => {
+  if (!S.photo) return;
+  const btn = $('exportBtn'); busy(btn, true);
+  try {
+    clearTimeout(R.timer);
+    if (S.camera) { scheduleRefresh({ project: true }, 0); await runRefresh(); }
+    const full = $('exportFull').checked;
+    const { W, H, fullW, fullH } = S.photo, w = full ? fullW : W, h = full ? fullH : H;
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d');
+    g.drawImage(full ? S.photo.full : S.photo.work, 0, 0, w, h);
+    paintOverlay(g, w / W, { W, H, proj: S.proj }, { showDrawings: true, forExport: true, unit: Math.max(1, w / 1000) });
+    const fs = Math.max(11, Math.round(h * 0.018)), pad = Math.round(fs * 0.5);
+    g.font = `${fs}px system-ui, sans-serif`; g.textBaseline = 'alphabetic';
+    const text = 'Terrain © Mapterhorn', tw = g.measureText(text).width;
+    g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(w - tw - pad * 3, h - fs - pad * 2, tw + pad * 3, fs + pad * 2);
+    g.fillStyle = '#fff'; g.textAlign = 'right'; g.fillText(text, w - pad * 1.5, h - pad * 1.2);
+    const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
+    if (!blob) throw new Error('the browser could not encode the image');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'monoplot.png'; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { notify(`Export failed: ${e.message}`, 'error'); } finally { busy(btn, false); }
+});
+
+// ---------- init ----------
+S.features = loadFeatures();
+map?.setFeatures(S.features);
+featuresChanged();
+try {
+  T3 = initTerrainUI({
+    S, $, notify, busy,
+    getCamera: currentCamera,
+    setCamera: setPose,
+    ensureCamera, resetPose, resolveHere,
+    setStep,
+  });
+} catch (e) { console.error('3D terrain view unavailable', e); }
+setStep(1);
+setMapMode('view');

@@ -1,0 +1,166 @@
+// Photo-panel UI for the 3D terrain view: toggle, style, opacity, height, reset / re-solve, attribution,
+// and the pose gestures. Owns the Terrain3D instance (created on demand, destroyed when not in use).
+import { Terrain3D, STYLE_KINDS } from './terrain3d.js';
+import { PoseControl } from './posecontrol.js';
+
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v; else if (k === 'html') e.innerHTML = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids);
+  return e;
+}
+
+/**
+ * api: { S, $, notify, busy, getCamera(), setCamera(cam, final), ensureCamera(): Promise<bool>,
+ *        resetPose(), resolveHere(btn), setStep(n) }
+ * Returns { syncVis, stepChanged, poseChanged, reset }.
+ */
+export function initTerrainUI(api) {
+  const { S, $, notify } = api;
+  const stageInner = $('stageInner'), overlay = $('overlayCanvas'), stage = $('stage');
+  let t3 = null, starting = false, styleKind = 'shaded', moveMode = false, aglTimer = 0;
+
+  // ---- DOM ----
+  const toggle = h('input', { type: 'checkbox', id: 't3dOn' });
+  $('showPhoto').closest('label').after(h('label', { class: 'check', title: 'Render the terrain model in 3D from the current pose' }, toggle, ' 3D terrain'));
+
+  const styleBtns = STYLE_KINDS.map((k) => h('button', { type: 'button', class: 'btn small', 'data-style': k.id, 'aria-pressed': String(k.id === styleKind), text: k.label }));
+  const opacity = h('input', { type: 'range', id: 't3dOpacity', min: 0, max: 1, step: 0.05, value: 0.6, 'aria-label': 'Photo / terrain mix' });
+  const alt = h('input', { type: 'number', id: 't3dAlt', step: 1, 'aria-label': 'Camera altitude in metres' });
+  const agl = h('span', { class: 'hint', id: 't3dAgl' });
+  const moveBtn = h('button', { type: 'button', class: 'btn small', id: 't3dMove', 'aria-pressed': 'false', title: 'Drag moves the camera instead of turning it (or hold Alt)', text: 'Move mode' });
+  const resetBtn = h('button', { type: 'button', class: 'btn small', id: 't3dReset', text: 'Reset to solved' });
+  const solveBtn = h('button', { type: 'button', class: 'btn small', id: 't3dResolve', title: 'Run the solver with this pose as the prior (heading and pitch within 5 degrees)', text: 'Re-solve from here' });
+  const status = h('span', { class: 'hint', id: 't3dStatus' });
+  const bar = h('div', { class: 'panel-head sub t3d-bar', id: 't3dBar', hidden: '' },
+    h('span', { class: 'seg', role: 'group', 'aria-label': '3D style' }, ...styleBtns),
+    h('label', { class: 'slim' }, 'Photo', opacity, 'Terrain'),
+    moveBtn,
+    h('label', { class: 'slim' }, 'Height', alt, ' m'), agl,
+    resetBtn, solveBtn, status);
+  const help = h('p', { class: 'hint t3d-help', id: 't3dHelp', hidden: '',
+    text: 'Drag: turn the camera. Shift+drag or two-finger twist: roll. Alt+drag or Move mode: move the camera. Wheel or pinch: zoom. Arrows: nudge (Shift = fine, Alt = move), Q/E roll, PgUp/PgDn height.' });
+  $('compareBar').after(bar, help);
+
+  const host = h('div', { class: 't3d-host', id: 't3dHost', hidden: '' });
+  const attrib = h('div', { class: 't3d-attrib', id: 't3dAttrib', hidden: '' });
+  overlay.before(host);
+  stageInner.append(attrib);
+  stage.tabIndex = 0;
+
+  // ---- gestures ----
+  const pc = new PoseControl(overlay, {
+    getCamera: () => api.getCamera(),
+    setCamera: (cam, final) => api.setCamera(cam, final),
+    isActive: () => S.step === 3 && !!S.photo && !S.photoMode && !!api.getCamera(),
+    size: () => ({ W: S.photo.W, H: S.photo.H }),
+    mode: () => (moveMode ? 'move' : 'look'),
+    keyTarget: stage,
+  });
+
+  // ---- lifecycle ----
+  const wanted = () => toggle.checked && S.step === 3 && !!S.photo && !!S.prior;
+
+  function setAttribution() {
+    const kind = STYLE_KINDS.find((k) => k.id === styleKind);
+    attrib.innerHTML = kind.attr.join(' · ');
+  }
+
+  async function create() {
+    if (t3 || starting) return;
+    starting = true;
+    try {
+      if (!(await api.ensureCamera())) { toggle.checked = false; return; }
+      if (!wanted()) return;
+      host.hidden = false; attrib.hidden = false; setAttribution();
+      status.textContent = 'loading terrain…';
+      t3 = new Terrain3D(host, {
+        style: styleKind,
+        onError: (m) => notify(m, 'warn', 6000),
+        onIdle: () => { status.textContent = ''; updateAgl(); },
+      });
+      window.__t3d = t3; // debugging handle
+      t3.setCamera(api.getCamera());
+    } catch (e) {
+      destroy(); toggle.checked = false;
+      notify(`The 3D terrain view could not start (${e.message}). WebGL may be unavailable.`, 'error');
+    } finally { starting = false; refresh(); }
+  }
+  function destroy() {
+    if (t3) { try { t3.destroy(); } catch { /* already gone */ } t3 = null; }
+    window.__t3d = null;
+    host.hidden = true; attrib.hidden = true;
+    host.replaceChildren();
+  }
+
+  function refresh() {
+    const want = wanted();
+    if (want && !t3) create();
+    else if (!want && t3) destroy();
+    bar.hidden = !want; help.hidden = !want;
+    const posing = S.step === 3 && !!S.photo && !S.photoMode && !!api.getCamera();
+    stage.classList.toggle('posing', posing);
+    syncVis();
+  }
+
+  function syncVis() {
+    const op = Number(opacity.value), sw = Number($('swipe').value);
+    host.style.opacity = String(op);
+    host.style.clipPath = sw < 1 ? `inset(0 ${((1 - sw) * 100).toFixed(1)}% 0 0)` : '';
+    host.style.visibility = S.blinkOff ? 'hidden' : '';
+  }
+
+  function updateAgl() {
+    clearTimeout(aglTimer);
+    aglTimer = setTimeout(() => {
+      const cam = api.getCamera();
+      if (!t3 || !cam) { agl.textContent = ''; return; }
+      const g = t3.elevationAt(cam.lon, cam.lat);
+      agl.textContent = g == null ? '' : `(${(cam.alt - g).toFixed(1)} m above ground)`;
+    }, 200);
+  }
+
+  function poseChanged(cam) {
+    if (!cam) return;
+    t3?.setCamera(cam);
+    if (document.activeElement !== alt) alt.value = cam.alt.toFixed(1);
+    resetBtn.textContent = S.camera?.manual ? 'Reset to start' : 'Reset to solved';
+    if (t3) updateAgl();
+  }
+
+  // ---- events ----
+  toggle.addEventListener('change', () => {
+    if (toggle.checked && S.step !== 3) {
+      if (S.unlocked >= 3 && S.photo && S.prior) api.setStep(3);
+      else { toggle.checked = false; notify('Choose a photo and set its location first.', 'info', 4000); return; }
+    }
+    refresh();
+  });
+  opacity.addEventListener('input', syncVis);
+  styleBtns.forEach((b) => b.addEventListener('click', () => {
+    styleKind = b.dataset.style;
+    styleBtns.forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    setAttribution(); t3?.setStyle(styleKind);
+  }));
+  moveBtn.addEventListener('click', () => {
+    moveMode = !moveMode; moveBtn.setAttribute('aria-pressed', String(moveMode));
+  });
+  alt.addEventListener('input', () => {
+    const v = parseFloat(alt.value), cam = api.getCamera();
+    if (Number.isFinite(v) && cam) api.setCamera({ ...cam, alt: v }, true);
+  });
+  resetBtn.addEventListener('click', () => api.resetPose());
+  solveBtn.addEventListener('click', () => api.resolveHere(solveBtn));
+  $('swipe').addEventListener('input', syncVis);
+
+  return {
+    syncVis,
+    stepChanged: refresh,
+    poseChanged,
+    /** The photo was replaced: drop the view and start over. */
+    reset() { toggle.checked = false; destroy(); refresh(); },
+  };
+}
