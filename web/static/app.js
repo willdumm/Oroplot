@@ -125,17 +125,21 @@ function paint() {
     paintQueued = false;
     T3?.syncVis();
     if (!S.photo) return;
-    const { W, H } = S.photo, dpr = window.devicePixelRatio || 1;
-    const rect = photoCanvas.getBoundingClientRect();
-    const cw = Math.max(1, Math.round(rect.width * dpr)), ch = Math.max(1, Math.round((rect.width * H / W) * dpr));
-    if (overlay.width !== cw || overlay.height !== ch) { overlay.width = cw; overlay.height = ch; }
-    const ctx = overlay.getContext('2d');
-    ctx.clearRect(0, 0, cw, ch);
-    paintOverlay(ctx, cw / W, {
-      W, H, detected: S.rows, model: S.model, proj: S.proj, control: S.control,
-      pendingControl: S.pending, hoverId: S.hover,
-    }, { ...showOpts(), unit: dpr, eraser: S.photoMode === 'erase' && eraserPos ? { x: eraserPos, r: Number($('brushSize').value) } : null });
+    paintOn(overlay, photoCanvas.getBoundingClientRect().width, S.photoMode === 'erase' && eraserPos ? { x: eraserPos, r: Number($('brushSize').value) } : null);
+    const lines = T3?.linesCanvas(); // the 3D pane of the side-by-side view shows the same lines
+    if (lines) paintOn(lines, lines.getBoundingClientRect().width, null, { swipe: 1 });
   });
+}
+function paintOn(cv, width, eraser, extra) {
+  const { W, H } = S.photo, dpr = window.devicePixelRatio || 1;
+  const cw = Math.max(1, Math.round(width * dpr)), ch = Math.max(1, Math.round((width * H / W) * dpr));
+  if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cw, ch);
+  paintOverlay(ctx, cw / W, {
+    W, H, detected: S.rows, model: S.model, proj: S.proj, control: S.control,
+    pendingControl: S.pending, hoverId: S.hover,
+  }, { ...showOpts(), ...extra, unit: dpr, eraser });
 }
 new ResizeObserver(paint).observe(stage);
 for (const id of ['showSky', 'showModel', 'showDraw', 'modelOpacity', 'swipe']) $(id).addEventListener('input', paint);
@@ -743,7 +747,7 @@ map?.setFeatures(S.features);
 featuresChanged();
 try {
   T3 = initTerrainUI({
-    S, $, notify, busy,
+    S, $, notify, busy, paint,
     getCamera: currentCamera,
     setCamera: setPose,
     ensureCamera, resetPose, resolveHere,

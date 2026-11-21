@@ -1,5 +1,5 @@
-// Photo-panel UI for the 3D terrain view: toggle, style, opacity, height, reset / re-solve, attribution,
-// and the pose gestures. Owns the Terrain3D instance (created on demand, destroyed when not in use).
+// Photo-panel UI for the 3D terrain view: toggle, display mode (overlay, side by side, 3D only), style, opacity,
+// height, reset / re-solve, attribution, and the pose gestures. Owns the Terrain3D instance (created on demand, destroyed when not in use).
 import { Terrain3D, STYLE_KINDS } from './terrain3d.js';
 import { PoseControl } from './posecontrol.js';
 
@@ -14,19 +14,23 @@ function h(tag, props = {}, ...kids) {
 }
 
 /**
- * api: { S, $, notify, busy, getCamera(), setCamera(cam, final), ensureCamera(): Promise<bool>,
+ * api: { S, $, notify, busy, paint(), getCamera(), setCamera(cam, final), ensureCamera(): Promise<bool>,
  *        resetPose(), resolveHere(btn), setStep(n) }
- * Returns { syncVis, stepChanged, poseChanged, reset }.
+ * Returns { syncVis, stepChanged, poseChanged, reset, linesCanvas }.
  */
 export function initTerrainUI(api) {
   const { S, $, notify } = api;
   const stageInner = $('stageInner'), overlay = $('overlayCanvas'), stage = $('stage');
-  let t3 = null, starting = false, styleKind = 'shaded', moveMode = false, aglTimer = 0;
+  const MODES = [{ id: 'overlay', label: 'Overlay' }, { id: 'split', label: 'Side by side' }, { id: 'only', label: '3D only' }];
+  const MODE_KEY = 'terrapic.t3dMode', STACK_BELOW = 560; // stage width (px) under which the two panes stack
+  let t3 = null, starting = false, styleKind = 'shaded', moveMode = false, aglTimer = 0, mode = 'overlay';
+  try { const m = localStorage.getItem(MODE_KEY); if (MODES.some((x) => x.id === m)) mode = m; } catch { /* storage may be unavailable */ }
 
   // ---- DOM ----
   const toggle = h('input', { type: 'checkbox', id: 't3dOn' });
   $('showPhoto').closest('label').after(h('label', { class: 'check', title: 'Render the terrain model in 3D from the current pose' }, toggle, ' 3D terrain'));
 
+  const modeBtns = MODES.map((k) => h('button', { type: 'button', class: 'btn small', 'data-mode': k.id, 'aria-pressed': String(k.id === mode), text: k.label }));
   const styleBtns = STYLE_KINDS.map((k) => h('button', { type: 'button', class: 'btn small', 'data-style': k.id, 'aria-pressed': String(k.id === styleKind), text: k.label }));
   const opacity = h('input', { type: 'range', id: 't3dOpacity', min: 0, max: 1, step: 0.05, value: 0.6, 'aria-label': 'Photo / terrain mix' });
   const alt = h('input', { type: 'number', id: 't3dAlt', step: 1, 'aria-label': 'Camera altitude in metres' });
@@ -35,9 +39,11 @@ export function initTerrainUI(api) {
   const resetBtn = h('button', { type: 'button', class: 'btn small', id: 't3dReset', text: 'Reset to solved' });
   const solveBtn = h('button', { type: 'button', class: 'btn small', id: 't3dResolve', title: 'Run the solver with this pose as the prior (heading and pitch within 5 degrees)', text: 'Re-solve from here' });
   const status = h('span', { class: 'hint', id: 't3dStatus' });
+  const mix = h('label', { class: 'slim' }, 'Photo', opacity, 'Terrain');
   const bar = h('div', { class: 'panel-head sub t3d-bar', id: 't3dBar', hidden: '' },
+    h('span', { class: 'seg', role: 'group', 'aria-label': 'Display mode' }, ...modeBtns),
     h('span', { class: 'seg', role: 'group', 'aria-label': '3D style' }, ...styleBtns),
-    h('label', { class: 'slim' }, 'Photo', opacity, 'Terrain'),
+    mix,
     moveBtn,
     h('label', { class: 'slim' }, 'Height', alt, ' m'), agl,
     resetBtn, solveBtn, status);
@@ -47,19 +53,25 @@ export function initTerrainUI(api) {
 
   const host = h('div', { class: 't3d-host', id: 't3dHost', hidden: '' });
   const attrib = h('div', { class: 't3d-attrib', id: 't3dAttrib', hidden: '' });
+  // Side by side: the 3D render moves into its own pane next to the photo; the lines canvas carries the gestures.
+  const lines = h('canvas', { class: 't3d-lines', id: 't3dLines' });
+  const pane = h('div', { class: 't3d-pane', id: 't3dPane', hidden: '' }, lines);
   overlay.before(host);
   stageInner.append(attrib);
+  stage.append(pane);
   stage.tabIndex = 0;
 
   // ---- gestures ----
-  const pc = new PoseControl(overlay, {
+  const poseOpts = {
     getCamera: () => api.getCamera(),
     setCamera: (cam, final) => api.setCamera(cam, final),
     isActive: () => S.step === 3 && !!S.photo && !S.photoMode && !!api.getCamera(),
     size: () => ({ W: S.photo.W, H: S.photo.H }),
     mode: () => (moveMode ? 'move' : 'look'),
     keyTarget: stage,
-  });
+  };
+  const pc = new PoseControl(overlay, poseOpts);
+  const pcPane = new PoseControl(lines, { ...poseOpts, keys: false });
 
   // ---- lifecycle ----
   const wanted = () => toggle.checked && S.step === 3 && !!S.photo && !!S.prior;
@@ -101,13 +113,30 @@ export function initTerrainUI(api) {
     if (want && !t3) create();
     else if (!want && t3) destroy();
     bar.hidden = !want; help.hidden = !want;
+    applyMode(want);
     const posing = S.step === 3 && !!S.photo && !S.photoMode && !!api.getCamera();
     stage.classList.toggle('posing', posing);
     syncVis();
   }
 
+  /** Lay out the stage for the display mode: the host sits over the photo (overlay, 3D only) or in its own pane. */
+  function applyMode(want = wanted()) {
+    const split = want && mode === 'split';
+    stage.classList.toggle('t3d-split', split);
+    stage.classList.toggle('t3d-only', want && mode === 'only');
+    stage.classList.toggle('t3d-stack', split && stage.clientWidth < STACK_BELOW);
+    pane.hidden = !split;
+    if (S.photo) pane.style.aspectRatio = `${S.photo.W} / ${S.photo.H}`;
+    if (split) { if (host.parentNode !== pane) { pane.prepend(host); pane.append(attrib); } }
+    else if (host.parentNode !== stageInner) { overlay.before(host); stageInner.append(attrib); }
+    mix.hidden = mode !== 'overlay';
+    syncVis();
+    api.paint();
+  }
+  new ResizeObserver(() => { if (!pane.hidden) applyMode(); }).observe(stage);
+
   function syncVis() {
-    const op = Number(opacity.value), sw = Number($('swipe').value);
+    const op = mode === 'overlay' ? Number(opacity.value) : 1, sw = mode === 'overlay' ? Number($('swipe').value) : 1;
     host.style.opacity = String(op);
     host.style.clipPath = sw < 1 ? `inset(0 ${((1 - sw) * 100).toFixed(1)}% 0 0)` : '';
     host.style.visibility = S.blinkOff ? 'hidden' : '';
@@ -140,6 +169,12 @@ export function initTerrainUI(api) {
     refresh();
   });
   opacity.addEventListener('input', syncVis);
+  modeBtns.forEach((b) => b.addEventListener('click', () => {
+    mode = b.dataset.mode;
+    modeBtns.forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    try { localStorage.setItem(MODE_KEY, mode); } catch { /* storage may be unavailable */ }
+    applyMode();
+  }));
   styleBtns.forEach((b) => b.addEventListener('click', () => {
     styleKind = b.dataset.style;
     styleBtns.forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
@@ -158,6 +193,8 @@ export function initTerrainUI(api) {
 
   return {
     syncVis,
+    /** The canvas over the 3D pane (side by side) for the page to paint the lines on, else null. */
+    linesCanvas: () => (pane.hidden ? null : lines),
     stepChanged: refresh,
     poseChanged,
     /** The photo was replaced: drop the view and start over. */

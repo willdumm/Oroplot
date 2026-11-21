@@ -87,7 +87,8 @@ export function zoomFov(hfov, factor, lo = 5, hi = 120) {
  * Attaches pointer / wheel / keyboard handlers to `el` (the photo overlay).
  * opts: {
  *   getCamera(): Camera|null, setCamera(cam, final), isActive(): bool, size(): {W, H} working image size,
- *   mode(): 'look'|'move', keyTarget: element that takes keyboard focus
+ *   mode(): 'look'|'move', keyTarget: element that takes keyboard focus, keys: false to leave keyboard handling
+ *   to another instance on the same keyTarget
  * }
  * `setCamera` is called on every pointer event (the page throttles drawing to animation frames).
  */
@@ -101,7 +102,7 @@ export class PoseControl {
     el.addEventListener('pointercancel', (e) => this.#up(e));
     el.addEventListener('wheel', (e) => this.#wheel(e), { passive: false });
     const kt = opts.keyTarget || el;
-    kt.addEventListener('keydown', (e) => this.#key(e));
+    if (opts.keys !== false) kt.addEventListener('keydown', (e) => this.#key(e));
   }
 
   #px(e) {

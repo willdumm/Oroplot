@@ -80,6 +80,7 @@ input[type=range] { accent-color: var(--accent); flex: 1 1 110px; min-width: 80p
 .toggles { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .88rem; }
 .slim { display: inline-flex; align-items: center; gap: 6px; }
 .slim input { width: 90px; flex: none; min-width: 0; }
+.slim[hidden] { display: none; }
 .sw { display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin-right: 2px; }
 .sw-detected { background: var(--detected); } .sw-model { background: var(--model); }
 .legend { height: 12px; flex: 1 1 140px; min-width: 120px; max-width: 260px; border-radius: 6px; position: relative; margin-bottom: 14px; }
@@ -140,6 +141,12 @@ body.dragging .stage { outline: 3px solid var(--accent); }
 .t3d-bar input[type=range] { width: 90px; flex: none; min-width: 0; }
 .seg { display: inline-flex; gap: 4px; }
 .t3d-help { margin: -2px 0 8px; }
+.t3d-pane { position: relative; line-height: 0; }
+.t3d-pane[hidden] { display: none; }
+.t3d-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage.t3d-split { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.stage.t3d-split.t3d-stack { grid-template-columns: 1fr; }
+.stage.t3d-only #photoCanvas { visibility: hidden !important; }
 .stage.posing { cursor: grab; outline: none; }
 .stage.posing canvas { touch-action: none; }
 .stage.posing:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
