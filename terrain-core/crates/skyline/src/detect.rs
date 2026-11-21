@@ -29,6 +29,10 @@ pub struct DetectOptions {
     /// Pixels darker than the fitted sky by more than this many noise scales get no sky
     /// evidence from the colour histograms.
     pub dark_override: f32,
+    /// The sky-brightness fit uses only sky pixels in the upper this-fraction of each
+    /// column's sky, so a hazy range just above a wrong (nearer) boundary does not
+    /// pull the fit towards itself.
+    pub fit_core: f32,
     /// Clamp of the colour-histogram log-odds per pixel.
     pub max_log_odds: f32,
     /// Snap each row to the strongest colour edge nearby at input resolution (when the
@@ -51,6 +55,7 @@ impl Default for DetectOptions {
             texture_floor: 0.03,
             sky_margin: 0.01,
             dark_override: 4.0,
+            fit_core: 0.8,
             max_log_odds: 5.0,
             refine: true,
             min_confidence: 0.2,
@@ -77,6 +82,7 @@ impl DetectOptions {
                 "fit_weight" => self.fit_weight = num(v)? as f32,
                 "max_log_odds" => self.max_log_odds = num(v)? as f32,
                 "dark_override" => self.dark_override = num(v)? as f32,
+                "fit_core" => self.fit_core = num(v)? as f32,
                 "sky_margin" => self.sky_margin = num(v)? as f32,
                 "texture_weight" => self.texture_weight = num(v)? as f32,
                 "texture_floor" => self.texture_floor = num(v)? as f32,
@@ -221,24 +227,29 @@ fn log_density(hist: &[f32]) -> Vec<f32> {
 }
 
 /// Per-pixel weights for the sky and ground models from the current boundary per column.
-/// The top band always counts as sky and the bottom band as ground, so a wrong first
-/// segmentation cannot teach the models that sky is ground (or the reverse).
-fn class_weights(
+/// The top band counts as sky where it is smooth enough for sky (texture below twice the
+/// floor, so cloud edges still count but a mountain reaching the top of the frame does not
+/// teach the model that rock is sky) and the bottom band as
+/// ground, so a wrong first segmentation cannot teach the models that sky is ground (or
+/// the reverse).
+fn class_weights<'a>(
     w: usize,
     h: usize,
-    path: Option<&[usize]>,
+    tex: &'a [f32],
+    tex_floor: f32,
+    path: Option<&'a [usize]>,
     sky_margin: usize,
     ground_margin: usize,
-) -> impl Fn(usize, usize) -> (f32, f32) + '_ {
-    let _ = w;
+) -> impl Fn(usize, usize) -> (f32, f32) + 'a {
     let (top, bottom) = ((h / 10).max(2), h - (h / 4).max(2));
     move |x, y| {
         let (s, g) = match path {
             None => (false, false),
             Some(p) => (y + sky_margin < p[x], y >= p[x] + ground_margin),
         };
+        let seed = y < top && tex[y * w + x] < 2.0 * tex_floor;
         (
-            f32::from(u8::from(s || y < top)),
+            f32::from(u8::from(s || seed)),
             f32::from(u8::from(g || y >= bottom)),
         )
     }
@@ -386,7 +397,7 @@ fn log_odds(feat: &Features, path: Option<&[usize]>, opts: &DetectOptions) -> Ve
     } = *feat;
     let ground_margin = (h / 100).max(1);
     let sky_margin = ((opts.sky_margin * h as f32) as usize).max(ground_margin);
-    let weight = class_weights(w, h, path, sky_margin, ground_margin);
+    let weight = class_weights(w, h, tex, tex_floor, path, sky_margin, ground_margin);
     let (mut hs, mut hg) = (vec![0.0f32; BINS], vec![0.0f32; BINS]);
     for y in 0..h {
         for x in 0..w {
@@ -398,7 +409,9 @@ fn log_odds(feat: &Features, path: Option<&[usize]>, opts: &DetectOptions) -> Ve
     }
     let (ls, lg) = (log_density(&hs), log_density(&hg));
     let dark = match path {
-        Some(_) if opts.fit_weight > 0.0 => sky_darkness(rgb, w, h, &|x, y| weight(x, y).0 > 0.0),
+        Some(p) if opts.fit_weight > 0.0 => sky_darkness(rgb, w, h, &|x, y| {
+            weight(x, y).0 > 0.0 && (y as f32) < opts.fit_core * p[x].max(1) as f32
+        }),
         _ => vec![0.0; w * h],
     };
     (0..w * h)
