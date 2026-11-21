@@ -5,6 +5,18 @@ const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const MAPTERHORN = '<a href="https://mapterhorn.com" target="_blank" rel="noopener">Terrain: Mapterhorn</a>';
 
+const RASTER_ATTR = {
+  satellite: '<a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless</a> by <a href="https://eox.at" target="_blank" rel="noopener">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2020)',
+  topo: 'Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, SRTM | Map style &copy; <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)',
+};
+/** Base layers: 'streets' is the vector style; the others are raster sources shown beneath the overlays. */
+const BASES = [
+  { id: 'streets', label: 'Streets' },
+  { id: 'satellite', label: 'Satellite', tiles: ['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg'], tileSize: 256, maxzoom: 13 },
+  { id: 'topo', label: 'Topo', tiles: ['a', 'b', 'c'].map((s) => `https://${s}.tile.opentopomap.org/{z}/{x}/{y}.png`), tileSize: 256, maxzoom: 17 },
+];
+const BASE_KEY = 'monoplot.baseLayer';
+
 function el(cls, html = '') {
   const d = document.createElement('div');
   d.className = cls; d.innerHTML = html;
@@ -16,7 +28,7 @@ const CAM_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" str
 export class MapView {
   #map; #h; #prior = null; #solved = null; #features = EMPTY; #hover = null;
   #mode = 'view'; #draft = []; #cursor = null; #ready = false; #queue = []; #errored = false;
-  #camMarker; #handleMarker; #ctrlMarkers = [];
+  #camMarker; #handleMarker; #ctrlMarkers = []; #base = 'streets'; #vectorLayers = []; #baseBtns = new Map();
 
   constructor(container, handlers) {
     this.#h = handlers;
@@ -28,6 +40,8 @@ export class MapView {
     const m = this.#map;
     m.touchZoomRotate.disableRotation();
     m.addControl(new ml.NavigationControl({ showCompass: false }), 'top-right');
+    try { const b = localStorage.getItem(BASE_KEY); if (BASES.some((x) => x.id === b)) this.#base = b; } catch { /* storage unavailable */ }
+    m.addControl(this.#switcher(), 'top-left');
     m.addControl(new ml.ScaleControl(), 'bottom-left');
     m.addControl(new ml.AttributionControl({ compact: false, customAttribution: [MAPTERHORN] }), 'bottom-right');
 
@@ -74,6 +88,13 @@ export class MapView {
     const lineF = ['any', ['==', ['geometry-type'], 'LineString'], polyF];
     const ptF = ['==', ['geometry-type'], 'Point'];
     const add = (l) => m.addLayer(l);
+    // Raster bases go beneath the whole vector style; the overlays below stay on top of everything.
+    this.#vectorLayers = m.getStyle().layers.map(({ id, type, layout }) => ({ id, type, hidden: layout?.visibility === 'none' }));
+    const bottom = this.#vectorLayers[0]?.id;
+    for (const b of BASES.filter((x) => x.tiles)) {
+      m.addSource(b.id, { type: 'raster', tiles: b.tiles, tileSize: b.tileSize, maxzoom: b.maxzoom, attribution: RASTER_ATTR[b.id] });
+      m.addLayer({ id: `base-${b.id}`, type: 'raster', source: b.id, layout: { visibility: 'none' } }, bottom);
+    }
     add({ id: 'cone-fill', type: 'fill', source: 'cone', paint: { 'fill-color': '#2f6fed', 'fill-opacity': 0.16 } });
     add({ id: 'cone-line', type: 'line', source: 'cone', paint: { 'line-color': '#2f6fed', 'line-width': 2, 'line-dasharray': [2, 2] } });
     add({ id: 'sol-fill', type: 'fill', source: 'solved', paint: { 'fill-color': '#1ea672', 'fill-opacity': 0.22 } });
@@ -89,7 +110,41 @@ export class MapView {
     add({ id: 'draft-line', type: 'line', source: 'draft', filter: lineF, paint: { 'line-color': col, 'line-width': 2.5, 'line-dasharray': [2, 1.5] } });
     add({ id: 'draft-pt', type: 'circle', source: 'draft', filter: ptF, paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': col, 'circle-stroke-width': 2 } });
     this.#ready = true;
+    this.#applyBase();
     this.#queue.splice(0).forEach((f) => f());
+  }
+
+  // ---- base layers ----
+  /** A small control with one toggle button per base layer. */
+  #switcher() {
+    const box = el('maplibregl-ctrl base-switch');
+    box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Base map');
+    for (const b of BASES) {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.textContent = b.label;
+      btn.addEventListener('click', () => this.setBase(b.id));
+      this.#baseBtns.set(b.id, btn); box.appendChild(btn);
+    }
+    this.#syncBtns();
+    return { onAdd: () => box, onRemove: () => box.remove() };
+  }
+
+  #syncBtns() { for (const [id, btn] of this.#baseBtns) btn.setAttribute('aria-pressed', String(id === this.#base)); }
+
+  /** Show one base layer. Satellite keeps the vector labels on top; topo and satellite hide the vector fills. */
+  #applyBase() {
+    const m = this.#map, raster = this.#base !== 'streets';
+    const vis = (id, on) => m.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    for (const b of BASES.filter((x) => x.tiles)) vis(`base-${b.id}`, b.id === this.#base);
+    for (const { id, type, hidden } of this.#vectorLayers) vis(id, !hidden && (type === 'symbol' ? this.#base !== 'topo' : !raster));
+  }
+
+  get base() { return this.#base; }
+  setBase(id) {
+    if (!BASES.some((b) => b.id === id)) return;
+    this.#base = id; this.#syncBtns();
+    try { localStorage.setItem(BASE_KEY, id); } catch { /* storage unavailable */ }
+    this.#when(() => this.#applyBase());
   }
 
   // ---- camera prior ----
