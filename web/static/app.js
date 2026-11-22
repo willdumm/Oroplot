@@ -470,13 +470,14 @@ $('solveBtn').addEventListener('click', async () => {
     pitch: 0, roll: 0, hfov_deg: S.hfov, width: W, height: H,
   };
   const prog = $('progress'); prog.hidden = false;
-  prog.textContent = $('altMode').value === 'search' ? 'Searching the camera height (this takes a while)…' : 'Starting solve…';
+  const radius = Number($('locMode').value);
+  prog.textContent = radius ? 'Searching the camera location (this takes a while)…' : $('altMode').value === 'search' ? 'Searching the camera height (this takes a while)…' : 'Starting solve…';
   try {
     const r = await call('solve', {
       prior, skyline,
       control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
       yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
-      altitude: $('altMode').value,
+      altitude: $('altMode').value, location_radius_m: radius,
     }, { onProgress: (m) => { prog.textContent = m; } });
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
@@ -500,6 +501,7 @@ function showResult(r) {
   fillKv($('resultKv'), [
     ['Position', `${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}`],
     ['Altitude', `${fmt(c.alt, 0)} m`],
+    ...(r.location_searched ? [['Moved', `${fmt(r.moved_m, 0)} m from the start (searched)`]] : []),
     ['Above ground', r.agl_m == null ? '-' : `${fmt(r.agl_m, 0)} m${r.height_searched ? ' (searched)' : ''}`],
     ['Heading', `${fmt(c.yaw, 1)}°`],
     ['Pitch', `${fmt(c.pitch, 1)}°`],

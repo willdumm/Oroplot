@@ -14,6 +14,7 @@ terrain.workspace = true
 skyline.workspace = true
 # Without rayon: wasm32-unknown-unknown has no threads.
 monoplot = { path = "../monoplot", default-features = false }
+nalgebra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.130"

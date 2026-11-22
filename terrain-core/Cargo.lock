@@ -379,6 +379,7 @@ dependencies = [
  "approx",
  "geo-util",
  "monoplot",
+ "nalgebra",
  "serde",
  "serde_json",
  "skyline",

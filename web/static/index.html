@@ -118,6 +118,18 @@
         </select>
         <span class="hint">Auto searches when the photo's GPS altitude is well above the ground. Search tries heights from standing height to 8 km and takes longer.</span>
       </div>
+      <div class="field">
+        <label for="locMode">Location search</label>
+        <select id="locMode">
+          <option value="0">Off</option>
+          <option value="250">Within 250 m</option>
+          <option value="500">Within 500 m</option>
+          <option value="1000">Within 1 km</option>
+          <option value="2000">Within 2 km</option>
+          <option value="5000">Within 5 km</option>
+        </select>
+        <span class="hint">For a location that may be off (a dropped pin, poor GPS): tries camera positions around it. Takes longer, especially with the height searched. On a valley floor the skyline changes within tens of metres: use a small radius or add control points.</span>
+      </div>
       <button type="button" id="solveBtn" class="btn primary" disabled>Solve camera</button>
       <p id="progress" class="progress" hidden></p>
 

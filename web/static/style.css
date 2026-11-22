@@ -67,7 +67,7 @@ summary { cursor: pointer; }
 .file-btn { display: inline-block; }
 input[type=number], select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); width: 6.5em; }
 select { width: auto; }
-#altMode { width: 100%; }
+#altMode, #locMode { width: 100%; }
 input[type=range] { accent-color: var(--accent); flex: 1 1 110px; min-width: 80px; }
 .progress { margin: 0; padding: 8px 10px; background: var(--accent-soft); color: var(--accent); border-radius: 8px; font-size: .88rem; }
 .list { padding-left: 22px; margin: 6px 0 0; font-size: .88rem; }

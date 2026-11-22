@@ -30,17 +30,19 @@ const SETTLED_REL: f64 = 0.03;
 const SETTLED_ABS_M: f64 = 2.0;
 /// A candidate whose ladder score is worse than this many times the best polished score
 /// (plus [`SKIP_MARGIN_PX`]) is not polished: polishing refines a fit, it rarely rescues one.
-const SKIP_RATIO: f64 = 3.0;
-const SKIP_MARGIN_PX: f64 = 1.5;
+pub(crate) const SKIP_RATIO: f64 = 3.0;
+pub(crate) const SKIP_MARGIN_PX: f64 = 1.5;
 /// Per-point misfit cap (px) of the candidate score, so a few wrong skyline columns
 /// cannot outweigh a good fit elsewhere.
 const SCORE_CAP_PX: f64 = 20.0;
 /// Lowest height (m) a solve may settle at: the eye height of someone on the ground.
-const MIN_AGL_M: f64 = 1.0;
+pub(crate) const MIN_AGL_M: f64 = 1.0;
 /// The ladder pass renders its panoramas this many times coarser in azimuth and in
 /// march step than the caller asked for: it only has to rank the heights, and the
 /// renders are most of the search time. Only the winner is re-rendered at full resolution.
-const COARSE_FACTOR: f64 = 3.0;
+pub(crate) const COARSE_FACTOR: f64 = 3.0;
+/// Vertical prior σ (m) of a solve whose height above the ground is held.
+const HELD_VERTICAL_SIGMA_M: f64 = 0.5;
 
 #[derive(Debug, Clone)]
 pub struct AltitudeOptions {
@@ -94,12 +96,15 @@ pub struct AltitudeInput<'a> {
 
 /// A solve at one panorama position.
 #[derive(Clone)]
-struct Fit {
-    score: f64,
-    /// Height of the panorama the solve used, and where the solve settled.
-    rendered_agl: f64,
-    agl: f64,
-    solved: SolvedCamera,
+pub(crate) struct Fit {
+    pub score: f64,
+    /// Where the panorama the solve used was rendered, and its height above the ground.
+    pub rendered: LonLatAlt,
+    pub rendered_agl: f64,
+    /// Where the solve settled: height above the ground, and that ground.
+    pub agl: f64,
+    pub ground: f64,
+    pub solved: SolvedCamera,
 }
 
 /// Searches the camera height above the ground below `input.prior` (see the module docs).
@@ -188,30 +193,67 @@ fn fit_at(
     coarse: bool,
 ) -> Fit {
     let p = input.prior.position;
+    let site = Site {
+        lon: p.lon,
+        lat: p.lat,
+        ground,
+        agl,
+        horizontal_m: None,
+        hold_agl: false,
+    };
+    fit_site(input, &site, from, if coarse { COARSE_FACTOR } else { 1.0 })
+}
+
+/// Where a fit renders its panorama, and how far its pose may move from there.
+pub(crate) struct Site {
+    pub lon: f64,
+    pub lat: f64,
+    /// Ground height below (`lon`, `lat`) (m).
+    pub ground: f64,
+    /// Panorama height above that ground (m).
+    pub agl: f64,
+    /// Horizontal prior σ (m) around the site when the position is searched (heights then
+    /// follow the ground below the solved position); `None` keeps the input's and the site's ground.
+    pub horizontal_m: Option<f64>,
+    /// Keep the camera `agl` above the ground wherever it settles instead of solving the
+    /// height.
+    pub hold_agl: bool,
+}
+
+/// Solves with the panorama rendered at `site` (`coarse` times coarser in azimuth and
+/// march step than `input.horizon`), position free, from `from` or with the global
+/// initialisation.
+pub(crate) fn fit_site(
+    input: &AltitudeInput<'_>,
+    site: &Site,
+    from: Option<&SolvedCamera>,
+    coarse: f64,
+) -> Fit {
     let cam = input.prior.with_pose(
-        LonLatAlt::new(p.lon, p.lat, ground + agl),
+        LonLatAlt::new(site.lon, site.lat, site.ground + site.agl),
         from.map_or(input.prior.orientation, |f| f.camera.orientation),
     );
     let search = input.solve.yaw_search_deg + 3.0;
     let sector = (search < 180.0)
         .then(|| horizon::camera_sector(&cam, search.to_radians()))
         .flatten();
-    let full = input.horizon.reach_for_height(agl);
-    let h_opts = if coarse {
-        HorizonOptions {
-            bins: (full.bins as f64 / COARSE_FACTOR).ceil() as usize,
-            rel_step: full.rel_step * COARSE_FACTOR,
-            sector,
-            ..full
-        }
-    } else {
-        HorizonOptions { sector, ..full }
+    let full = input.horizon.reach_for_height(site.agl);
+    let h_opts = HorizonOptions {
+        bins: (full.bins as f64 / coarse).ceil() as usize,
+        rel_step: full.rel_step * coarse,
+        sector,
+        ..full
     };
     let pano = (!input.skyline.is_empty())
         .then(|| Panorama::render(input.terrain, cam.position, cam.refraction_k, &h_opts));
-    // The height is what is searched, so its prior is weak: a third of the height.
+    // A searched height has a weak prior, a third of the height; a held one a tight one.
     let sigma = PoseSigma {
-        vertical_m: input.sigma.vertical_m.max(0.3 * agl),
+        horizontal_m: site.horizontal_m.unwrap_or(input.sigma.horizontal_m),
+        vertical_m: if site.hold_agl {
+            HELD_VERTICAL_SIGMA_M
+        } else {
+            input.sigma.vertical_m.max(0.3 * site.agl)
+        },
         ..input.sigma
     };
     let solve_opts = SolveOptions {
@@ -226,33 +268,43 @@ fn fit_at(
         panorama: pano.as_ref(),
     };
     let mut solved = solve::solve(&solve_input, from.map(|f| &f.camera), &solve_opts);
-    // Underground (or below eye height) is not a camera position.
-    let floor = ground + MIN_AGL_M;
-    if solved.camera.position.alt < floor {
-        let q = solved.camera.position;
-        solved.camera = solved.camera.with_pose(
-            LonLatAlt::new(q.lon, q.lat, floor),
-            solved.camera.orientation,
-        );
+    // Heights are relative to the ground below where the solve settled. Underground (or
+    // below eye height) is not a camera position.
+    let q = solved.camera.position;
+    let ground = match site.horizontal_m {
+        Some(_) => input.terrain.elevation(q.lon, q.lat).unwrap_or(site.ground),
+        None => site.ground,
+    };
+    let alt = if site.hold_agl {
+        ground + site.agl
+    } else {
+        q.alt.max(ground + MIN_AGL_M)
+    };
+    if alt != q.alt {
+        solved.camera = solved
+            .camera
+            .with_pose(LonLatAlt::new(q.lon, q.lat, alt), solved.camera.orientation);
     }
     Fit {
         score: score(&solved, input.skyline, pano.as_ref(), input.solve),
-        rendered_agl: agl,
-        agl: solved.camera.position.alt - ground,
+        rendered: cam.position,
+        rendered_agl: site.agl,
+        agl: alt - ground,
+        ground,
         solved,
     }
 }
 
 /// Whether heights `a` and `b` (m) are within [`SETTLED_REL`] or [`SETTLED_ABS_M`] of
 /// each other.
-fn settled(a: f64, b: f64) -> bool {
+pub(crate) fn settled(a: f64, b: f64) -> bool {
     (a - b).abs() <= (SETTLED_REL * a.max(b)).max(SETTLED_ABS_M)
 }
 
 /// Mean misfit (px) over skyline points (against the panorama, no skyline = cap) and
 /// control points, each capped at [`SCORE_CAP_PX`], so solves against different
 /// panoramas compare fairly.
-fn score(
+pub(crate) fn score(
     solved: &SolvedCamera,
     skyline: &[[f64; 2]],
     pano: Option<&Panorama>,

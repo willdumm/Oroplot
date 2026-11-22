@@ -73,6 +73,17 @@ wins, and coarser zooms fill gaps. Each entry is:
   - `yaw_search_deg`: half-width of the heading search around the prior yaw.
   - `pitch_search_deg` (optional, default 35, max 60): half-width of the pitch search around
     the prior pitch. The page cannot know how far up a photo looks, so it sends pitch 0.
+  - `altitude` (optional, default `"auto"`): `"ground"` keeps the camera at the prior
+    height, `"search"` searches its height above the ground (1.6 m to 8 km), `"auto"`
+    searches when the prior `alt` is at least 50 m above the ground. The result carries
+    `agl_m` (height above the ground below the camera) and `height_searched`.
+  - `location_radius_m` (optional, default 0 = off, max 5000): searches the camera position
+    within this radius of the prior (a hexagonal grid of 61 positions, the best few
+    polished), at a held height above the ground or, with the height searched, from 1.6,
+    40, 300 and 1500 m. The result carries `location_searched` and `moved_m` (horizontal
+    distance from the prior). Slow: tens of seconds, a few minutes with the height searched.
+    A narrow view of a distant skyline leaves the position across the view loose (a
+    sideways step and a turn fit about as well); control points pin it down.
 - `render {camera}` → `{skyline: Array<number|null>, ridges: [{pts: [[x, y],
   …], dist_m}], }`: what the terrain model looks like from `camera`. The skyline
   has one row per column, and the ridge lines are visible ridge crests as pixel

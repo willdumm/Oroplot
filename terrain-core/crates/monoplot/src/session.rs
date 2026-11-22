@@ -3,6 +3,7 @@
 use crate::altitude::{self, AltitudeInput, AltitudeOptions, AltitudeResult};
 use crate::camera::{Camera, Intrinsics, Orientation};
 use crate::horizon::{self, HorizonOptions, Panorama};
+use crate::location::{self, LocationOptions, LocationResult};
 use crate::project::{self, LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun};
 use crate::solve::{
     self, ControlPoint, Correspondence, PosePrior, SolveInput, SolveOptions, SolvedCamera,
@@ -312,6 +313,33 @@ impl Session {
                 solve: &self.opts.solve,
             },
             &opts,
+        )?;
+        self.solution = Some(result.solved.clone());
+        Ok(result)
+    }
+
+    /// Solves with the camera position searched within a radius of the prior (see
+    /// [`location::search_location`]), and keeps the result as the solution.
+    pub fn search_location(
+        &mut self,
+        opts: &LocationOptions,
+    ) -> Result<LocationResult, MonoplotError> {
+        let control = self
+            .correspondences
+            .iter()
+            .map(|c| self.resolve(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = location::search_location(
+            &AltitudeInput {
+                terrain: &self.terrain,
+                prior: &self.prior_camera,
+                sigma: self.prior.sigma,
+                control: &control,
+                skyline: &self.skyline,
+                horizon: &self.opts.horizon,
+                solve: &self.opts.solve,
+            },
+            opts,
         )?;
         self.solution = Some(result.solved.clone());
         Ok(result)

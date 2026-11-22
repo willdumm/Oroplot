@@ -350,3 +350,36 @@ fn solve_searches_the_height_of_an_aerial_camera() {
     let dyaw = r["camera"]["yaw"].as_f64().unwrap() - 40.0;
     assert!(dyaw.abs() < 0.5, "yaw error {dyaw}: {r}");
 }
+
+#[test]
+fn solve_searches_the_location_of_a_misplaced_camera() {
+    let c = core();
+    // The truth stands 500 m west and 300 m north of the prior. The 60° view of a skyline
+    // ~12 km away leaves the position across the view loose (a sideways step of 100 m and a
+    // 0.5° turn fit within 0.05 px), hence the tolerances.
+    let (lon, lat) = (LON - 500.0 / (111_195.0 * LAT.to_radians().cos()), LAT + 300.0 / 111_195.0);
+    let mut truth_cam = camera(Some(40.0), -2.0);
+    truth_cam["lon"] = json!(lon);
+    truth_cam["lat"] = json!(lat);
+    let truth = run(&c, "render", json!({"camera": truth_cam})).unwrap();
+    let skyline: Vec<[f64; 2]> = truth["skyline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .step_by(4)
+        .filter_map(|(x, v)| v.as_f64().map(|y| [x as f64 + 0.5, y]))
+        .collect();
+    assert!(skyline.len() > 60, "{} skyline points", skyline.len());
+    let prior = camera(Some(50.0), 0.0);
+    let args = json!({"prior": prior, "skyline": skyline, "control": [],
+                      "yaw_search_deg": 25.0, "altitude": "ground", "location_radius_m": 1000.0});
+    let r = run(&c, "solve", args).unwrap();
+    assert_eq!(r["location_searched"], json!(true));
+    let moved = r["moved_m"].as_f64().unwrap();
+    let dx = (r["camera"]["lon"].as_f64().unwrap() - lon) * 111_195.0 * LAT.to_radians().cos();
+    let dy = (r["camera"]["lat"].as_f64().unwrap() - lat) * 111_195.0;
+    assert!(dx.hypot(dy) < 150.0, "off by ({dx:.0}, {dy:.0}) m, moved {moved:.0} m: {r}");
+    let dyaw = r["camera"]["yaw"].as_f64().unwrap() - 40.0;
+    assert!(dyaw.abs() < 1.0, "yaw error {dyaw}: {r}");
+}
