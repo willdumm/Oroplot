@@ -594,11 +594,14 @@ function syncPriorFromPose(c) {
 async function ensureCamera() {
   if (S.camera) return true;
   if (!S.prior || !S.photo) return false;
+  let ground = null;
+  try { ground = (await call('elevation', { lon: S.prior.lon, lat: S.prior.lat })).elev; } catch { /* no terrain yet */ }
   let alt = S.alt;
-  if (alt == null) {
-    try { alt = ((await call('elevation', { lon: S.prior.lon, lat: S.prior.lat })).elev ?? 0) + 1.6; } catch { alt = 1.6; }
-  }
+  // A GPS altitude can be off by tens of metres; one below the ground would put the camera inside the terrain.
+  const buried = alt != null && ground != null && alt < ground + 1.6;
+  if (alt == null || buried) alt = (ground ?? 0) + 1.6;
   if (S.camera) return true;
+  if (buried) notify(`The photo's GPS altitude (${fmt(S.alt, 0)} m) is below the ground here, so the camera starts at eye height.`, 'info', 6000);
   const { W, H } = S.photo;
   S.camera = { lon: S.prior.lon, lat: S.prior.lat, alt, yaw: S.yawUnknown ? 0 : S.yaw, pitch: 0, roll: 0, hfov_deg: S.hfov, width: W, height: H, manual: true };
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
@@ -764,6 +767,7 @@ try {
     ensureCamera, resetPose, resolveHere,
     setStep, finishControl,
     unproject: (camera, px) => call('unproject', { camera, px }).then((r) => r.hit),
+    elevation: (lon, lat) => call('elevation', { lon, lat }).then((r) => r.elev),
   });
 } catch (e) { console.error('3D terrain view unavailable', e); }
 setStep(1);

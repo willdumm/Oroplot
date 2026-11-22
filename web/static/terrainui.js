@@ -15,7 +15,7 @@ function h(tag, props = {}, ...kids) {
 
 /**
  * api: { S, $, notify, busy, paint(), getCamera(), setCamera(cam, final), ensureCamera(): Promise<bool>,
- *        resetPose(), resolveHere(btn), setStep(n) }
+ *        resetPose(), resolveHere(btn), setStep(n), finishControl(lon, lat), unproject(cam, px), elevation(lon, lat) }
  * Returns { syncVis, stepChanged, poseChanged, reset, linesCanvas }.
  */
 export function initTerrainUI(api) {
@@ -23,7 +23,7 @@ export function initTerrainUI(api) {
   const stageInner = $('stageInner'), overlay = $('overlayCanvas'), stage = $('stage');
   const MODES = [{ id: 'overlay', label: 'Overlay' }, { id: 'split', label: 'Side by side' }, { id: 'only', label: '3D only' }];
   const MODE_KEY = 'terrapic.t3dMode', STACK_BELOW = 560; // stage width (px) under which the two panes stack
-  let t3 = null, starting = false, styleKind = 'shaded', moveMode = false, aglTimer = 0, mode = 'overlay';
+  let t3 = null, starting = false, styleKind = 'shaded', moveMode = false, aglTimer = 0, aglTok = 0, mode = 'overlay';
   try { const m = localStorage.getItem(MODE_KEY); if (MODES.some((x) => x.id === m)) mode = m; } catch { /* storage may be unavailable */ }
 
   // ---- DOM ----
@@ -122,7 +122,7 @@ export function initTerrainUI(api) {
         onIdle: () => { status.textContent = ''; updateAgl(); },
       });
       window.__t3d = t3; // debugging handle
-      t3.setCamera(api.getCamera());
+      poseChanged(api.getCamera()); // also fills the height box
     } catch (e) {
       destroy(); toggle.checked = false;
       notify(`The 3D terrain view could not start (${e.message}). WebGL may be unavailable.`, 'error');
@@ -172,10 +172,13 @@ export function initTerrainUI(api) {
 
   function updateAgl() {
     clearTimeout(aglTimer);
-    aglTimer = setTimeout(() => {
+    const tok = ++aglTok;
+    aglTimer = setTimeout(async () => {
       const cam = api.getCamera();
       if (!t3 || !cam) { agl.textContent = ''; return; }
-      const g = t3.elevationAt(cam.lon, cam.lat);
+      // The engine's DEM (the one solving and picking use), not the coarser one this view draws.
+      const g = await api.elevation(cam.lon, cam.lat).catch(() => null);
+      if (tok !== aglTok) return;
       agl.textContent = g == null ? '' : `(${(cam.alt - g).toFixed(1)} m above ground)`;
     }, 200);
   }

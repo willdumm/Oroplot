@@ -133,11 +133,6 @@ export class Terrain3D {
     m.jumpTo(o);
   }
 
-  /** Ground height under a lon/lat as drawn by this view (null while tiles are missing). */
-  elevationAt(lon, lat) {
-    try { return this.#map.queryTerrainElevation([lon, lat]); } catch { return null; }
-  }
-
   destroy() {
     this.#dead = true;
     cancelAnimationFrame(this.#raf);
