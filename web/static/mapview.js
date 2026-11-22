@@ -6,13 +6,13 @@ const EMPTY = { type: 'FeatureCollection', features: [] };
 const MAPTERHORN = '<a href="https://mapterhorn.com" target="_blank" rel="noopener">Terrain: Mapterhorn</a>';
 
 const RASTER_ATTR = {
-  satellite: '<a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless</a> by <a href="https://eox.at" target="_blank" rel="noopener">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2020)',
+  satellite: 'Imagery &copy; <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a>, Maxar, Earthstar Geographics and the GIS User Community',
   topo: 'Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, SRTM | Map style &copy; <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)',
 };
 /** Base layers: 'streets' is the vector style; the others are raster sources shown beneath the overlays. */
 const BASES = [
   { id: 'streets', label: 'Streets' },
-  { id: 'satellite', label: 'Satellite', tiles: ['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg'], tileSize: 256, maxzoom: 13 },
+  { id: 'satellite', label: 'Satellite', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19 },
   { id: 'topo', label: 'Topo', tiles: ['a', 'b', 'c'].map((s) => `https://${s}.tile.opentopomap.org/{z}/{x}/{y}.png`), tileSize: 256, maxzoom: 17 },
 ];
 const BASE_KEY = 'monoplot.baseLayer';

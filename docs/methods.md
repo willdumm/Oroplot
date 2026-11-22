@@ -276,8 +276,8 @@ shown in the demo.
   side by side, and 3D only. The pose can be adjusted directly by drag and keyboard
   gestures, with a Move mode that translates the camera, and re-solved from there.
 - Map (`web/static/mapview.js`): camera prior marker, view cone, heading handle, and the
-  solved cone, over base layers Streets (OpenFreeMap), Satellite (Sentinel-2 cloudless by
-  EOX) and Topo (OpenTopoMap). Attribution strings are in the source.
+  solved cone, over base layers Streets (OpenFreeMap), Satellite (Esri World
+  Imagery) and Topo (OpenTopoMap). Attribution strings are in the source.
 - Photo loading handles EXIF and HEIC (`exifr`, `libheif`).
 
 ## References
