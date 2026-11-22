@@ -7,7 +7,7 @@ use monoplot::location::LocationOptions;
 use nalgebra::Vector3;
 use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
 use monoplot::horizon::{self, skyline_row};
-use monoplot::project::{project_line, project_point, Occlusion, ProjectOptions};
+use monoplot::project::{project_line, project_point, unproject, Occlusion, ProjectOptions};
 use monoplot::{
     Correspondence, HorizonOptions, LineOptions, Panorama, PosePrior, PoseSigma, Session,
     SessionOptions, Visibility,
@@ -244,6 +244,7 @@ impl Core {
             "solve" => self.solve(&terrain, args),
             "render" => Self::render(&terrain, args),
             "project" => Self::project(&terrain, args),
+            "unproject" => Self::unproject(&terrain, args),
             _ => Err(format!("unknown op '{op}'")),
         }
     }
@@ -535,6 +536,14 @@ impl Core {
             "moved_m": moved_m,
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),
         }))
+    }
+
+    /// Casts the ray through pixel `px` of `camera` onto the terrain: `{hit: {lon, lat, alt} or null on sky / no DEM}`.
+    fn unproject(terrain: &Terrain, args: &Value) -> Res<Value> {
+        let cam = parse::<CameraJson>(&args["camera"])?.camera(terrain)?;
+        let px: [f64; 2] = parse(&args["px"])?;
+        let hit = unproject(&cam, terrain, px, &ProjectOptions::default().ray);
+        Ok(json!({ "hit": hit.map(|h| json!({ "lon": h.lon, "lat": h.lat, "alt": h.alt })) }))
     }
 
     fn project(terrain: &Terrain, args: &Value) -> Res<Value> {

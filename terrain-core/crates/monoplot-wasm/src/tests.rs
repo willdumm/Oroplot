@@ -383,3 +383,19 @@ fn solve_searches_the_location_of_a_misplaced_camera() {
     let dyaw = r["camera"]["yaw"].as_f64().unwrap() - 40.0;
     assert!(dyaw.abs() < 1.0, "yaw error {dyaw}: {r}");
 }
+
+#[test]
+fn unproject_hits_ground_and_misses_sky() {
+    let c = core();
+    // Look down at the ground: the centre pixel lands on the DEM near the camera.
+    let cam = camera(Some(0.0), -30.0);
+    let r = run(&c, "unproject", json!({"camera": cam, "px": [256.0, 170.0]})).unwrap();
+    let h = &r["hit"];
+    let (lon, lat, alt) = (h["lon"].as_f64().unwrap(), h["lat"].as_f64().unwrap(), h["alt"].as_f64().unwrap());
+    assert!(lat > LAT && (lon - LON).abs() < 0.01, "{r}");
+    let e = run(&c, "elevation", json!({"lon": lon, "lat": lat})).unwrap()["elev"].as_f64().unwrap();
+    assert!((alt - e).abs() < 1.0, "hit alt {alt} vs DEM {e}");
+    // Looking well above the horizon: sky.
+    let r = run(&c, "unproject", json!({"camera": camera(Some(0.0), 70.0), "px": [256.0, 170.0]})).unwrap();
+    assert!(r["hit"].is_null(), "{r}");
+}

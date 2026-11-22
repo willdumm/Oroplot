@@ -109,6 +109,19 @@ const ops = {
     });
     return { skyline: skylineRows(camera), ridges };
   },
+  // Mock: march the camera ray over the fake ground (1500 m +- 850 m), 25 m steps out to 20 km; null on sky.
+  async unproject({ camera: cam, px }) {
+    const f = focal(cam), x = px[0] - cam.width / 2, y = cam.height / 2 - px[1], r = cam.roll * DEG;
+    const xr = x * Math.cos(r) - y * Math.sin(r), yr = x * Math.sin(r) + y * Math.cos(r); // undo the roll of dirToPx
+    const az = cam.yaw + Math.atan(xr / f) / DEG, el = cam.pitch + Math.atan((yr * Math.cos(Math.atan(xr / f))) / f) / DEG;
+    const c = Math.cos(el * DEG), s = Math.sin(el * DEG);
+    for (let d = 25; d < 20000; d += 25) {
+      const run = d * c, lon = cam.lon + (run * Math.sin(az * DEG)) / (mPerDegLat * Math.cos(cam.lat * DEG)), lat = cam.lat + (run * Math.cos(az * DEG)) / mPerDegLat;
+      const z = cam.alt + d * s;
+      if (z <= ground(lon, lat)) return { hit: { lon, lat, alt: ground(lon, lat) } };
+    }
+    return { hit: null };
+  },
   async project({ camera, geojson, drape = true }) {
     await sleep(30);
     const features = [];

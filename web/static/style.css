@@ -99,6 +99,7 @@ input[type=range] { accent-color: var(--accent); flex: 1 1 110px; min-width: 80p
 body.dragging .stage { outline: 3px solid var(--accent); }
 .stage.erasing, .stage.erasing canvas { cursor: none; touch-action: none; }
 .stage.picking canvas { cursor: crosshair; }
+.stage.picking3d .t3d-lines, .stage.picking3d.t3d-only #overlayCanvas { cursor: crosshair; }
 
 .map { height: 56vh; min-height: 320px; border-radius: 10px; overflow: hidden; }
 @media (min-width: 760px) { .map { height: 480px; } }

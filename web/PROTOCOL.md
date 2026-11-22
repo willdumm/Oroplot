@@ -94,11 +94,15 @@ wins, and coarser zooms fill gaps. Each entry is:
   into visible and hidden (behind terrain) runs. A point is a one-point run.
   With `drape` (default true), each vertex sits on the ground (DEM height + `z` if a
   third coordinate is given).
+- `unproject {camera, px: [x, y]}` → `{hit: {lon, lat, alt} | null}`: the terrain point
+  under pixel `px` (working-image pixels of `camera.width` x `camera.height`), by
+  casting the camera ray onto the DEM (`null` on sky). The page uses it for control
+  points picked on the 3D view, which renders from the same camera.
 
 ## Engine notes (worker side)
 
 Additions to the protocol (all optional for the page to use):
-- Results of `elevation`, `solve`, `render` and `project` carry extra timing fields:
+- Results of `elevation`, `solve`, `render`, `project` and `unproject` carry extra timing fields:
   `ms` (time inside WASM, summed over retry rounds), `fetch_ms` (time fetching
   tiles), `tiles` (tile requests made for this request, across sources) and `rounds`.
 - DEM sources. `init`/`set_sources` results list each source as `{name, ok, error?,

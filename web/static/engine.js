@@ -17,7 +17,7 @@ const REGIONAL_MIN_ZOOM = 13;
 const MAX_ROUNDS = 8;
 const FETCH_CONCURRENCY = 16;
 const FETCH_ATTEMPTS = 3;
-const TERRAIN_OPS = new Set(['elevation', 'solve', 'render', 'project']);
+const TERRAIN_OPS = new Set(['elevation', 'solve', 'render', 'project', 'unproject']);
 const TILE_TYPE_PNG = 2;
 const TILE_TYPE_WEBP = 4;
 

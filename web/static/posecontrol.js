@@ -86,7 +86,7 @@ export function zoomFov(hfov, factor, lo = 5, hi = 120) {
 /**
  * Attaches pointer / wheel / keyboard handlers to `el` (the photo overlay).
  * opts: {
- *   getCamera(): Camera|null, setCamera(cam, final), isActive(): bool, size(): {W, H} working image size,
+ *   deadZone?(): bool (ignore the first 4 px of a drag), getCamera(): Camera|null, setCamera(cam, final), isActive(): bool, size(): {W, H} working image size,
  *   mode(): 'look'|'move', keyTarget: element that takes keyboard focus, keys: false to leave keyboard handling
  *   to another instance on the same keyTarget
  * }
@@ -140,6 +140,7 @@ export class PoseControl {
   #move(e) {
     const p = this.ptrs.get(e.pointerId);
     if (!p || !this.g) return;
+    if (!this.moved && this.o.deadZone?.() && Math.hypot(e.clientX - p.cx, e.clientY - p.cy) < 4) return; // a click while picking must not nudge the pose
     p.x = e.clientX; p.y = e.clientY; [p.px, p.py] = this.#px(e); p.ev = e;
     const g = this.g, cam0 = g.cam;
     let cam = null;

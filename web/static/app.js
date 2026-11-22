@@ -203,9 +203,11 @@ overlay.addEventListener('click', (e) => {
   const [x, y, k] = toWork(e);
   if (S.photoMode === 'ctrl-photo') {
     S.pending = [x, y]; S.photoMode = null; stage.classList.remove('picking');
-    setMapMode('pick');
-    notify('Now click the same spot on the map.', 'info');
+    setMapMode('pick'); syncPicking();
+    notify('Now click the same spot on the map or on the 3D view.', 'info');
     paint();
+  } else if (S.pending && T3?.pickFromOverlay(e)) { // 3D only: the overlay sits on the 3D view
+    /* picked */
   } else if (S.mapMode === 'delete') {
     const id = hitTest(S.proj, x, y, 12 / k);
     if (id) deleteFeature(id);
@@ -254,12 +256,7 @@ try {
       if (S.camera) setPose({ ...currentCamera(), yaw }, final);
     },
     onPlace: (lon, lat) => { placeCamera(lon, lat); setMapMode('view'); },
-    onPick: (lon, lat) => {
-      if (!S.pending) return;
-      S.control.push({ px: S.pending, lon, lat }); S.pending = null;
-      setMapMode('view'); notify('');
-      syncControls();
-    },
+    onPick: finishControl,
     onHover: setHover,
     onDelete: deleteFeature,
     onDraw: addFeature,
@@ -428,6 +425,15 @@ $('detectBtn').addEventListener('click', async () => {
 });
 
 // ---------- control points ----------
+/** The pending photo pixel gets its world point (from a map or 3D-view click). */
+function finishControl(lon, lat) {
+  if (!S.pending) return;
+  S.control.push({ px: S.pending, lon, lat }); S.pending = null;
+  setMapMode('view'); syncPicking(); notify('');
+  syncControls();
+}
+/** Crosshair on the 3D view while a control point waits for its world point. */
+function syncPicking() { T3?.syncPicking(); }
 function syncControls() {
   const ol = $('ctrlList'); ol.replaceChildren();
   S.control.forEach((c, i) => {
@@ -712,7 +718,7 @@ $('finishBtn').addEventListener('click', () => map?.finishDraft());
 $('cancelBtn').addEventListener('click', () => map?.cancelDraft());
 
 function cancelAll() {
-  S.pending = null; setPhotoMode(null); map?.cancelDraft(); setMapMode('view'); notify(''); paint();
+  S.pending = null; setPhotoMode(null); map?.cancelDraft(); setMapMode('view'); syncPicking(); notify(''); paint();
 }
 addEventListener('keydown', (e) => {
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) && document.activeElement.type !== 'range') return;
@@ -756,7 +762,8 @@ try {
     getCamera: currentCamera,
     setCamera: setPose,
     ensureCamera, resetPose, resolveHere,
-    setStep,
+    setStep, finishControl,
+    unproject: (camera, px) => call('unproject', { camera, px }).then((r) => r.hit),
   });
 } catch (e) { console.error('3D terrain view unavailable', e); }
 setStep(1);

@@ -68,10 +68,37 @@ export function initTerrainUI(api) {
     isActive: () => S.step === 3 && !!S.photo && !S.photoMode && !!api.getCamera(),
     size: () => ({ W: S.photo.W, H: S.photo.H }),
     mode: () => (moveMode ? 'move' : 'look'),
+    deadZone: () => !!S.pending,
     keyTarget: stage,
   };
   const pc = new PoseControl(overlay, poseOpts);
   const pcPane = new PoseControl(lines, { ...poseOpts, keys: false });
+
+  // ---- picking a control point's world point on the 3D view ----
+  // Only where the 3D view is a surface apart from the photo: the pane (side by side) or the whole stage (3D only).
+  // In overlay the click is the photo pick itself (same pixel, and the render comes from the pose being checked).
+  const separate = () => !!t3 && (mode === 'split' || mode === 'only');
+  async function pickAt(px) {
+    const cam = api.getCamera();
+    if (!cam || !S.pending) return;
+    try {
+      const hit = await api.unproject(cam, px);
+      if (!S.pending) return;
+      if (!hit) { notify('That is sky: click the terrain.', 'info', 3000); return; }
+      // A hit at the camera's own spot means the ray started inside the terrain (camera below the DEM).
+      if (Math.hypot((hit.lon - cam.lon) * Math.cos(cam.lat * Math.PI / 180), hit.lat - cam.lat) * 111320 < 5) { notify('The camera is inside the terrain here: raise the height, then click again.', 'info', 4000); return; }
+      api.finishControl(hit.lon, hit.lat);
+    } catch (e) { notify(`Could not read the terrain there (${e.message}).`, 'warn', 5000); }
+  }
+  let down = null;
+  const dragged = (e) => down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4; // a drag turns the camera, it does not pick
+  const pickEvent = (e, el) => {
+    const r = el.getBoundingClientRect();
+    pickAt([((e.clientX - r.left) / r.width) * S.photo.W, ((e.clientY - r.top) / r.height) * S.photo.H]);
+  };
+  for (const el of [lines, overlay]) el.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; }, true);
+  lines.addEventListener('click', (e) => { if (S.pending && separate() && !dragged(e)) pickEvent(e, lines); });
+  function syncPicking() { stage.classList.toggle('picking3d', !!S.pending && separate()); }
 
   // ---- lifecycle ----
   const wanted = () => toggle.checked && S.step === 3 && !!S.photo && !!S.prior;
@@ -113,7 +140,7 @@ export function initTerrainUI(api) {
     if (want && !t3) create();
     else if (!want && t3) destroy();
     bar.hidden = !want; help.hidden = !want;
-    applyMode(want);
+    applyMode(want); syncPicking();
     const posing = S.step === 3 && !!S.photo && !S.photoMode && !!api.getCamera();
     stage.classList.toggle('posing', posing);
     syncVis();
@@ -130,6 +157,7 @@ export function initTerrainUI(api) {
     if (split) { if (host.parentNode !== pane) { pane.prepend(host); pane.append(attrib); } }
     else if (host.parentNode !== stageInner) { overlay.before(host); stageInner.append(attrib); }
     mix.hidden = mode !== 'overlay';
+    syncPicking();
     syncVis();
     api.paint();
   }
@@ -195,6 +223,13 @@ export function initTerrainUI(api) {
     syncVis,
     /** The canvas over the 3D pane (side by side) for the page to paint the lines on, else null. */
     linesCanvas: () => (pane.hidden ? null : lines),
+    syncPicking,
+    /** 3D only: a click on the overlay (over the 3D view) while a point is pending; true when it was taken. */
+    pickFromOverlay(e) {
+      if (mode !== 'only' || !separate() || !S.photo) return false;
+      if (!dragged(e)) pickEvent(e, overlay);
+      return true;
+    },
     stepChanged: refresh,
     poseChanged,
     /** The photo was replaced: drop the view and start over. */
