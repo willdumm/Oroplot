@@ -2,8 +2,9 @@
 
 use crate::store::{StoreSource, TileStore};
 use geo_util::{LonLatAlt, ZeroGeoid};
+use monoplot::altitude::{AltitudeOptions, HEIGHT_LADDER_M};
 use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
-use monoplot::horizon::skyline_row;
+use monoplot::horizon::{self, skyline_row};
 use monoplot::project::{project_line, project_point, Occlusion, ProjectOptions};
 use monoplot::{
     Correspondence, HorizonOptions, LineOptions, Panorama, PosePrior, PoseSigma, Session,
@@ -13,13 +14,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use skyline::{detect_skyline, DetectOptions, ImageRef, PixelFormat};
 use std::f64::consts::TAU;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use terrain::{Encoding, Stitched256, Terrain, TileId, TileSource};
 
 /// Height of the camera above the ground when the caller gives none.
 const EYE_HEIGHT_M: f64 = 1.6;
 /// Half-width of the default pitch search of `solve`.
 const DEFAULT_PITCH_SEARCH_DEG: f64 = 35.0;
+/// `solve` with `altitude: "auto"` searches the camera height when the prior altitude is
+/// at least this far above the ground (m).
+const AUTO_SEARCH_AGL_M: f64 = 50.0;
 /// Decoded-tile cache of the terrain (512 px f32 tiles are 1 MiB each).
 const DECODED_CACHE_BYTES: usize = 384 << 20;
 
@@ -120,6 +124,9 @@ const STORE_CAPACITY: usize = 1500;
 pub struct Core {
     slots: Vec<Slot>,
     terrain: Option<Arc<Terrain>>,
+    /// Arguments and found height of the last height search, so that the rerun after
+    /// a tile round only polishes that height.
+    last_search: Mutex<Option<(String, f64)>>,
 }
 
 impl Core {
@@ -206,6 +213,11 @@ impl Core {
             .collect()
     }
 
+    /// Number of tiles the current run has lacked so far.
+    fn wanted_count(&self) -> usize {
+        self.slots.iter().map(|s| s.store.wanted_count()).sum()
+    }
+
     /// Runs one attempt of an operation. If tiles were missing the result may
     /// be an error or wrong: check `take_wanted()` and rerun.
     pub fn run(&self, op: &str, args: &Value) -> Res<Value> {
@@ -217,7 +229,7 @@ impl Core {
         }
         match op {
             "elevation" => Self::elevation(&terrain, args),
-            "solve" => Self::solve(&terrain, args),
+            "solve" => self.solve(&terrain, args),
             "render" => Self::render(&terrain, args),
             "project" => Self::project(&terrain, args),
             _ => Err(format!("unknown op '{op}'")),
@@ -252,11 +264,13 @@ impl Core {
     }
 
     fn panorama(terrain: &Terrain, cam: &Camera) -> Panorama {
+        let p = cam.position;
+        let agl = terrain.elevation(p.lon, p.lat).map_or(0.0, |g| p.alt - g);
         Panorama::render(
             terrain,
-            cam.position,
+            p,
             cam.refraction_k,
-            &HorizonOptions::for_camera(cam),
+            &HorizonOptions::for_camera(cam).reach_for_height(agl),
         )
     }
 
@@ -273,7 +287,7 @@ impl Core {
         Ok(json!({ "skyline": skyline, "ridges": ridges }))
     }
 
-    fn solve(terrain: &Arc<Terrain>, args: &Value) -> Res<Value> {
+    fn solve(&self, terrain: &Arc<Terrain>, args: &Value) -> Res<Value> {
         #[derive(Deserialize)]
         struct Control {
             px: [f64; 2],
@@ -349,12 +363,66 @@ impl Core {
                 },
             })
             .collect();
-        let solved = if corr.is_empty() {
-            session.solve()
+        let ground = terrain
+            .elevation(prior_json.lon, prior_json.lat)
+            .ok_or_else(|| format!("no terrain data at {}, {}", prior_json.lon, prior_json.lat))?;
+        // "auto" searches the height when the prior altitude (e.g. the photo's GPS) puts
+        // the camera well above the ground, as from an aircraft.
+        let search_height = match args.get("altitude").and_then(Value::as_str) {
+            None | Some("auto") => prior_json
+                .alt
+                .is_some_and(|a| a - ground >= AUTO_SEARCH_AGL_M),
+            Some("ground") => false,
+            Some("search") => true,
+            Some(m) => return Err(format!("unknown altitude mode {m:?}")),
+        };
+        let solved = if search_height {
+            // Every tile round reruns the search, so first ask for the tiles that the
+            // lowest and the highest rung can see, with a coarse render each (the margin
+            // allows for the view moving as the pose is solved).
+            let cam = session.prior_camera().clone();
+            let sector = (search < 180.0)
+                .then(|| horizon::camera_sector(&cam, (search + 15.0).to_radians()))
+                .flatten();
+            for agl in [
+                HEIGHT_LADDER_M[0],
+                HEIGHT_LADDER_M[HEIGHT_LADDER_M.len() - 1],
+            ] {
+                let p = cam.position;
+                let opts = HorizonOptions::default().reach_for_height(agl);
+                let opts = HorizonOptions {
+                    bins: opts.bins / 4,
+                    rel_step: opts.rel_step * 4.0,
+                    sector,
+                    ..opts
+                };
+                let pos = LonLatAlt::new(p.lon, p.lat, ground + agl);
+                Panorama::render(terrain, pos, cam.refraction_k, &opts);
+            }
+            if self.wanted_count() > 0 {
+                return Err("terrain tiles are still loading".into());
+            }
+            // A search that lacked a few tiles despite the prefetch is rerun after the tile
+            // round; the rerun (same arguments) only polishes the height found.
+            let key = args.to_string();
+            let mut alt_opts = AltitudeOptions::default();
+            let hint = self.last_search.lock().unwrap().take();
+            if let Some((_, agl)) = hint.filter(|(k, _)| *k == key) {
+                alt_opts.heights_agl = vec![agl];
+            }
+            session.add_correspondences(&corr);
+            let found = session
+                .search_altitude(&alt_opts)
+                .map_err(|e| e.to_string())?;
+            if self.wanted_count() > 0 {
+                *self.last_search.lock().unwrap() = Some((key, found.agl_m));
+            }
+            found.solved
+        } else if corr.is_empty() {
+            session.solve().map_err(|e| e.to_string())?.clone()
         } else {
-            session.refine(&corr)
-        }
-        .map_err(|e| e.to_string())?;
+            session.refine(&corr).map_err(|e| e.to_string())?.clone()
+        };
         let q = &solved.quality;
         let (misfit, inliers) = if corr.is_empty() {
             (q.skyline_rms_px, q.skyline_points)
@@ -369,6 +437,8 @@ impl Core {
             "misfit_px": misfit,
             "inliers": inliers,
             "converged": q.converged,
+            "agl_m": solved.camera.position.alt - ground,
+            "height_searched": search_height,
         }))
     }
 

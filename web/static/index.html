@@ -109,6 +109,15 @@
         <label for="searchRange">Heading search +/- <b id="searchOut">30</b>°</label>
         <input id="searchRange" type="range" min="5" max="180" step="5" value="30">
       </div>
+      <div class="field">
+        <label for="altMode">Camera height</label>
+        <select id="altMode">
+          <option value="auto">Auto</option>
+          <option value="ground">On the ground</option>
+          <option value="search">Search (aircraft, tower)</option>
+        </select>
+        <span class="hint">Auto searches when the photo's GPS altitude is well above the ground. Search tries heights from standing height to 8 km and takes longer.</span>
+      </div>
       <button type="button" id="solveBtn" class="btn primary" disabled>Solve camera</button>
       <p id="progress" class="progress" hidden></p>
 

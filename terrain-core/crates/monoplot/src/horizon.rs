@@ -220,13 +220,16 @@ fn march(
     while d <= opts.max_dist {
         n += 1;
         // Nothing further can rise above the current horizon line once that
-        // line is higher than any terrain (checked periodically; it costs a cos).
-        if n.is_multiple_of(16)
-            && max_tan.is_finite()
-            && sphere
-                .ray_height(az, max_tan.atan(), d)
-                .is_none_or(|h| h > opts.max_terrain_height)
-        {
+        // line is higher than any terrain and climbing (checked periodically; it
+        // costs a cos). From an aircraft the line starts above all terrain but
+        // descends, so it must be past its lowest point (el + d/R ≥ 0) first.
+        if n.is_multiple_of(16) && max_tan.is_finite() && {
+            let el = max_tan.atan();
+            el + d / sphere.effective_radius(az) >= 0.0
+                && sphere
+                    .ray_height(az, el, d)
+                    .is_none_or(|h| h > opts.max_terrain_height)
+        } {
             break;
         }
         if let Some(h) = track.elevation(s, d) {
@@ -358,12 +361,28 @@ pub fn camera_sector(cam: &Camera, margin: f64) -> Option<(f64, f64)> {
     (w < std::f64::consts::PI).then(|| (cam.orientation.yaw.to_radians(), w))
 }
 
+/// Distance beyond the sea-level horizon that [`HorizonOptions::reach_for_height`] adds:
+/// terrain a few km high stays visible this far past it.
+const REACH_BEYOND_HORIZON_M: f64 = 100_000.0;
+
 impl HorizonOptions {
     /// Default options restricted to what `cam` can see (plus 2°).
     pub fn for_camera(cam: &Camera) -> Self {
         Self {
             sector: camera_sector(cam, 2f64.to_radians()),
             ..Self::default()
+        }
+    }
+
+    /// Raises `max_dist` for a camera `agl` metres above the ground (an aircraft sees much
+    /// further): its sea-level horizon distance plus 100 km. Ground-level cameras keep the
+    /// default reach.
+    pub fn reach_for_height(self, agl: f64) -> Self {
+        let re = geo_util::WGS84_A / (1.0 - geo_util::DEFAULT_REFRACTION_K);
+        let horizon = (2.0 * re * agl.max(0.0)).sqrt();
+        Self {
+            max_dist: self.max_dist.max(horizon + REACH_BEYOND_HORIZON_M),
+            ..self
         }
     }
 }

@@ -1,0 +1,301 @@
+//! Camera height search. A photo from a small plane (or a tower, or a summit the DEM
+//! smooths away) can be any height above the ground, so nothing about the height is
+//! assumed: a ladder of heights from standing height to 8 km is tried, the pose is solved
+//! at each with the height free, and the best fits are re-rendered at their solved
+//! heights until the height settles.
+
+use crate::camera::{az_el, Camera};
+use crate::horizon::{self, HorizonOptions, Panorama};
+use crate::solve::{
+    self, ControlPoint, PoseSigma, PositionMode, SolveInput, SolveOptions, SolvedCamera,
+};
+use crate::MonoplotError;
+use geo_util::{EnuFrame, LonLatAlt};
+use terrain::Terrain;
+
+/// Heights above the ground (m) tried by [`search_altitude`]: roughly geometric from
+/// standing height to 8 km.
+pub const HEIGHT_LADDER_M: [f64; 17] = [
+    1.6, 5.0, 10.0, 20.0, 40.0, 75.0, 125.0, 200.0, 300.0, 450.0, 650.0, 900.0, 1250.0, 1750.0,
+    2500.0, 4000.0, 8000.0,
+];
+
+/// Best ladder fits that are polished by re-rendering at their solved height.
+const POLISH_CANDIDATES: usize = 3;
+/// Re-renders per polished candidate.
+const POLISH_ROUNDS: usize = 3;
+/// A solved height this close to the panorama's height (relative, or absolute in m, whichever
+/// is larger) needs no re-render.
+const SETTLED_REL: f64 = 0.03;
+const SETTLED_ABS_M: f64 = 2.0;
+/// A candidate whose ladder score is worse than this many times the best polished score
+/// (plus [`SKIP_MARGIN_PX`]) is not polished: polishing refines a fit, it rarely rescues one.
+const SKIP_RATIO: f64 = 3.0;
+const SKIP_MARGIN_PX: f64 = 1.5;
+/// Per-point misfit cap (px) of the candidate score, so a few wrong skyline columns
+/// cannot outweigh a good fit elsewhere.
+const SCORE_CAP_PX: f64 = 20.0;
+/// Lowest height (m) a solve may settle at: the eye height of someone on the ground.
+const MIN_AGL_M: f64 = 1.0;
+/// The ladder pass renders its panoramas this many times coarser in azimuth and in
+/// march step than the caller asked for: it only has to rank the heights, and the
+/// renders are most of the search time. Only the winner is re-rendered at full resolution.
+const COARSE_FACTOR: f64 = 3.0;
+
+#[derive(Debug, Clone)]
+pub struct AltitudeOptions {
+    /// Heights above the ground to start from (m).
+    pub heights_agl: Vec<f64>,
+    /// Extra absolute altitudes to start from (m), e.g. the photo's GPS altitude.
+    pub extra_alts: Vec<f64>,
+}
+
+impl Default for AltitudeOptions {
+    fn default() -> Self {
+        Self {
+            heights_agl: HEIGHT_LADDER_M.to_vec(),
+            extra_alts: Vec::new(),
+        }
+    }
+}
+
+/// One solve: the height it started from, where it settled and how well it fits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AltitudeTrial {
+    pub start_agl_m: f64,
+    pub agl_m: f64,
+    /// Mean capped misfit (px) over skyline points and control points.
+    pub score_px: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AltitudeResult {
+    pub solved: SolvedCamera,
+    /// Height of the solved camera above the ground below the prior (m).
+    pub agl_m: f64,
+    pub ground_m: f64,
+    pub score_px: f64,
+    /// Every solve, in the order run.
+    pub trials: Vec<AltitudeTrial>,
+}
+
+/// What the search needs besides the height: the prior (position, orientation and
+/// intrinsics; its altitude is ignored), its uncertainty and the observations.
+pub struct AltitudeInput<'a> {
+    pub terrain: &'a Terrain,
+    pub prior: &'a Camera,
+    pub sigma: PoseSigma,
+    pub control: &'a [ControlPoint],
+    /// Photo skyline points `[x, y]` in pixels.
+    pub skyline: &'a [[f64; 2]],
+    pub horizon: &'a HorizonOptions,
+    pub solve: &'a SolveOptions,
+}
+
+/// A solve at one panorama position.
+#[derive(Clone)]
+struct Fit {
+    score: f64,
+    /// Height of the panorama the solve used, and where the solve settled.
+    rendered_agl: f64,
+    agl: f64,
+    solved: SolvedCamera,
+}
+
+/// Searches the camera height above the ground below `input.prior` (see the module docs).
+pub fn search_altitude(
+    input: &AltitudeInput<'_>,
+    opts: &AltitudeOptions,
+) -> Result<AltitudeResult, MonoplotError> {
+    let (lon, lat) = (input.prior.position.lon, input.prior.position.lat);
+    let ground = input
+        .terrain
+        .elevation(lon, lat)
+        .ok_or(MonoplotError::NoTerrain(lon, lat))?;
+    let mut trials = Vec::new();
+    let mut run = |start_agl: f64, from: Option<&SolvedCamera>, coarse: bool| {
+        let fit = fit_at(input, ground, start_agl, from, coarse);
+        trials.push(AltitudeTrial {
+            start_agl_m: start_agl,
+            agl_m: fit.agl,
+            score_px: fit.score,
+        });
+        fit
+    };
+
+    let mut ladder: Vec<f64> = opts
+        .heights_agl
+        .iter()
+        .copied()
+        .chain(opts.extra_alts.iter().map(|a| a - ground))
+        .filter(|h| h.is_finite())
+        .map(|h| h.max(MIN_AGL_M))
+        .collect();
+    ladder.sort_by(f64::total_cmp);
+    ladder.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    if ladder.is_empty() {
+        ladder.push(HEIGHT_LADDER_M[0]);
+    }
+    let mut fits: Vec<Fit> = ladder.iter().map(|&h| run(h, None, true)).collect();
+    fits.sort_by(|a, b| a.score.total_cmp(&b.score));
+    // Rungs that settled at the same height are one candidate.
+    let mut candidates: Vec<Fit> = Vec::new();
+    for fit in fits {
+        if candidates.len() == POLISH_CANDIDATES {
+            break;
+        }
+        if candidates.iter().all(|c| !settled(c.agl, fit.agl)) {
+            candidates.push(fit);
+        }
+    }
+
+    // The skyline is rendered from the rung's height, so a solve that moved far from it
+    // is only first-order right: re-render where it settled and solve again from there.
+    // Candidates are polished at the ladder's resolution, so their scores compare; only
+    // the winner is re-rendered at full resolution.
+    let mut best: Option<Fit> = None;
+    for fit in candidates {
+        if best
+            .as_ref()
+            .is_some_and(|b| fit.score > SKIP_RATIO * b.score + SKIP_MARGIN_PX)
+        {
+            break;
+        }
+        let fit = polish(fit, true, &mut run);
+        if best.as_ref().is_none_or(|b| fit.score < b.score) {
+            best = Some(fit);
+        }
+    }
+    let best = best.expect("the ladder is never empty");
+    let first = run(best.agl, Some(&best.solved), false);
+    let best = polish(first, false, &mut run);
+    Ok(AltitudeResult {
+        agl_m: best.agl,
+        ground_m: ground,
+        score_px: best.score,
+        solved: best.solved,
+        trials,
+    })
+}
+
+/// Solves with the panorama rendered `agl` metres above the ground, height free (and the
+/// horizontal position held by its prior), from `from` or with the global initialisation.
+fn fit_at(
+    input: &AltitudeInput<'_>,
+    ground: f64,
+    agl: f64,
+    from: Option<&SolvedCamera>,
+    coarse: bool,
+) -> Fit {
+    let p = input.prior.position;
+    let cam = input.prior.with_pose(
+        LonLatAlt::new(p.lon, p.lat, ground + agl),
+        from.map_or(input.prior.orientation, |f| f.camera.orientation),
+    );
+    let search = input.solve.yaw_search_deg + 3.0;
+    let sector = (search < 180.0)
+        .then(|| horizon::camera_sector(&cam, search.to_radians()))
+        .flatten();
+    let full = input.horizon.reach_for_height(agl);
+    let h_opts = if coarse {
+        HorizonOptions {
+            bins: (full.bins as f64 / COARSE_FACTOR).ceil() as usize,
+            rel_step: full.rel_step * COARSE_FACTOR,
+            sector,
+            ..full
+        }
+    } else {
+        HorizonOptions { sector, ..full }
+    };
+    let pano = (!input.skyline.is_empty())
+        .then(|| Panorama::render(input.terrain, cam.position, cam.refraction_k, &h_opts));
+    // The height is what is searched, so its prior is weak: a third of the height.
+    let sigma = PoseSigma {
+        vertical_m: input.sigma.vertical_m.max(0.3 * agl),
+        ..input.sigma
+    };
+    let solve_opts = SolveOptions {
+        position: PositionMode::Free,
+        ..*input.solve
+    };
+    let solve_input = SolveInput {
+        prior: &cam,
+        sigma,
+        control: input.control,
+        skyline: input.skyline,
+        panorama: pano.as_ref(),
+    };
+    let mut solved = solve::solve(&solve_input, from.map(|f| &f.camera), &solve_opts);
+    // Underground (or below eye height) is not a camera position.
+    let floor = ground + MIN_AGL_M;
+    if solved.camera.position.alt < floor {
+        let q = solved.camera.position;
+        solved.camera = solved.camera.with_pose(
+            LonLatAlt::new(q.lon, q.lat, floor),
+            solved.camera.orientation,
+        );
+    }
+    Fit {
+        score: score(&solved, input.skyline, pano.as_ref(), input.solve),
+        rendered_agl: agl,
+        agl: solved.camera.position.alt - ground,
+        solved,
+    }
+}
+
+/// Whether heights `a` and `b` (m) are within [`SETTLED_REL`] or [`SETTLED_ABS_M`] of
+/// each other.
+fn settled(a: f64, b: f64) -> bool {
+    (a - b).abs() <= (SETTLED_REL * a.max(b)).max(SETTLED_ABS_M)
+}
+
+/// Mean misfit (px) over skyline points (against the panorama, no skyline = cap) and
+/// control points, each capped at [`SCORE_CAP_PX`], so solves against different
+/// panoramas compare fairly.
+fn score(
+    solved: &SolvedCamera,
+    skyline: &[[f64; 2]],
+    pano: Option<&Panorama>,
+    opts: &SolveOptions,
+) -> f64 {
+    let cam = &solved.camera;
+    let n_sky = skyline.len().min(opts.skyline_max_points);
+    let sky = pano.into_iter().flat_map(|p| {
+        let offset = EnuFrame::new(p.origin()).geodetic_to_enu(cam.position);
+        (0..n_sky).map(move |i| {
+            let px = skyline[i * skyline.len() / n_sky];
+            let (az, el) = az_el(&cam.pixel_to_enu_dir(px));
+            p.skyline_el_from(&offset, az)
+                .map_or(SCORE_CAP_PX, |s| ((el - s) * cam.intrinsics.fy).abs())
+        })
+    });
+    let ctl = solved.quality.residuals_px.iter().copied();
+    let (n, sum) = sky
+        .chain(ctl)
+        .fold((0usize, 0.0), |(n, s), r| (n + 1, s + r.min(SCORE_CAP_PX)));
+    if n == 0 {
+        f64::INFINITY
+    } else {
+        sum / n as f64
+    }
+}
+
+/// Re-renders at the height `fit` settled at and solves again from it until the height
+/// settles, the score stops improving or [`POLISH_ROUNDS`] re-renders have run.
+fn polish(
+    mut fit: Fit,
+    coarse: bool,
+    run: &mut impl FnMut(f64, Option<&SolvedCamera>, bool) -> Fit,
+) -> Fit {
+    for _ in 0..POLISH_ROUNDS {
+        if settled(fit.agl, fit.rendered_agl) {
+            break;
+        }
+        let next = run(fit.agl, Some(&fit.solved), coarse);
+        if next.score > fit.score {
+            break;
+        }
+        fit = next;
+    }
+    fit
+}

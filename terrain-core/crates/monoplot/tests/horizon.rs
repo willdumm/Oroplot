@@ -7,6 +7,41 @@ use monoplot::horizon::{skyline_row, HorizonOptions, Panorama};
 use std::time::Instant;
 use terrain::synthetic::{peaks_fn, terrain_from_fn, Peak};
 
+/// From above every summit the horizon line first descends towards the terrain, so the
+/// march must not stop just because the line is higher than the highest terrain.
+#[test]
+fn skyline_from_an_aircraft_matches_brute_force() {
+    let peak = Peak {
+        lon: LON + 0.3,
+        lat: LAT,
+        height: 3000.0,
+        sigma: 3000.0,
+    };
+    let t = terrain_from_fn(peaks_fn(0.0, vec![peak]), 13);
+    let origin = LonLatAlt::new(LON, LAT, 10_000.0);
+    let opts = HorizonOptions::default().reach_for_height(10_000.0);
+    let pano = Panorama::render(&t, origin, 0.13, &opts);
+    let mut s = t.sampler();
+    for az in [0.0, std::f64::consts::FRAC_PI_2, 3.0] {
+        let expected = (1..120_000)
+            .map(|i| i as f64 * 5.0)
+            .filter(|&d| d <= opts.max_dist)
+            .map(|d| {
+                let (lon, lat) = pano.sphere.destination(az, d);
+                pano.sphere
+                    .elevation_angle(az, d, s.elevation(lon, lat).unwrap())
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        let got = pano.skyline_el(az).unwrap();
+        assert!(
+            (got - expected).abs() < 0.02f64.to_radians(),
+            "az {az}: {} vs {}",
+            got.to_degrees(),
+            expected.to_degrees()
+        );
+    }
+}
+
 #[test]
 fn single_peak_skyline_matches_geometry() {
     let peak = Peak {

@@ -469,12 +469,14 @@ $('solveBtn').addEventListener('click', async () => {
     lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, yaw: S.yawUnknown ? null : S.yaw,
     pitch: 0, roll: 0, hfov_deg: S.hfov, width: W, height: H,
   };
-  const prog = $('progress'); prog.hidden = false; prog.textContent = 'Starting solve…';
+  const prog = $('progress'); prog.hidden = false;
+  prog.textContent = $('altMode').value === 'search' ? 'Searching the camera height (this takes a while)…' : 'Starting solve…';
   try {
     const r = await call('solve', {
       prior, skyline,
       control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
       yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
+      altitude: $('altMode').value,
     }, { onProgress: (m) => { prog.textContent = m; } });
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
@@ -498,6 +500,7 @@ function showResult(r) {
   fillKv($('resultKv'), [
     ['Position', `${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}`],
     ['Altitude', `${fmt(c.alt, 0)} m`],
+    ['Above ground', r.agl_m == null ? '-' : `${fmt(r.agl_m, 0)} m${r.height_searched ? ' (searched)' : ''}`],
     ['Heading', `${fmt(c.yaw, 1)}°`],
     ['Pitch', `${fmt(c.pitch, 1)}°`],
     ['Roll', `${fmt(c.roll, 1)}°`],
@@ -616,7 +619,7 @@ async function resolveHere(btn) {
     const r = await call('solve', {
       prior: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
       skyline, control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
-      yaw_search_deg: 5, pitch_search_deg: 5,
+      yaw_search_deg: 5, pitch_search_deg: 5, altitude: 'ground',
     }, { onProgress: (m) => { prog.textContent = m; } });
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };

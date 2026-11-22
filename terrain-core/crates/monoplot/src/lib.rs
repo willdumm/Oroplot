@@ -1,6 +1,7 @@
 //! Photo monoplotting: camera model, horizon rendering, pose solving and
 //! projection of geographic geometry into a photo.
 
+pub mod altitude;
 pub mod camera;
 pub mod horizon;
 pub mod lm;

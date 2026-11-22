@@ -321,3 +321,32 @@ fn solve_finds_pitch_far_from_the_prior() {
     let dpitch = r["camera"]["pitch"].as_f64().unwrap() - 14.0;
     assert!(dpitch.abs() < 0.5, "pitch error {dpitch}: {r}");
 }
+
+#[test]
+fn solve_searches_the_height_of_an_aerial_camera() {
+    let c = core();
+    let ground = run(&c, "elevation", json!({"lon": LON, "lat": LAT})).unwrap()["elev"]
+        .as_f64()
+        .unwrap();
+    let mut truth_cam = camera(Some(40.0), -4.0);
+    truth_cam["alt"] = json!(ground + 600.0);
+    let truth = run(&c, "render", json!({"camera": truth_cam})).unwrap();
+    let skyline: Vec<[f64; 2]> = truth["skyline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .step_by(4)
+        .filter_map(|(x, v)| v.as_f64().map(|y| [x as f64 + 0.5, y]))
+        .collect();
+    assert!(skyline.len() > 60, "{} skyline points", skyline.len());
+    let prior = camera(Some(50.0), 0.0);
+    let args = json!({"prior": prior, "skyline": skyline, "control": [],
+                      "yaw_search_deg": 25.0, "altitude": "search"});
+    let r = run(&c, "solve", args).unwrap();
+    assert_eq!(r["height_searched"], json!(true));
+    let agl = r["agl_m"].as_f64().unwrap();
+    assert!((agl / 600.0).ln().abs() < 0.25, "found {agl} m: {r}");
+    let dyaw = r["camera"]["yaw"].as_f64().unwrap() - 40.0;
+    assert!(dyaw.abs() < 0.5, "yaw error {dyaw}: {r}");
+}

@@ -1,5 +1,6 @@
 //! Stateful solve/refine/project loop for the interactive alignment UI.
 
+use crate::altitude::{self, AltitudeInput, AltitudeOptions, AltitudeResult};
 use crate::camera::{Camera, Intrinsics, Orientation};
 use crate::horizon::{self, HorizonOptions, Panorama};
 use crate::project::{self, LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun};
@@ -127,6 +128,17 @@ impl Session {
         self.skyline = points;
     }
 
+    /// The session's horizon options with the reach raised for `cam`'s height above the
+    /// ground.
+    fn horizon_for(&self, cam: &Camera) -> HorizonOptions {
+        let p = cam.position;
+        let agl = self
+            .terrain
+            .elevation(p.lon, p.lat)
+            .map_or(0.0, |g| p.alt - g);
+        self.opts.horizon.reach_for_height(agl)
+    }
+
     /// Azimuth sector the solve may look at: the prior view widened by the
     /// yaw search window (full circle for wide searches).
     fn solve_sector(&self) -> Option<(f64, f64)> {
@@ -146,7 +158,7 @@ impl Session {
         }
         let opts = HorizonOptions {
             sector,
-            ..self.opts.horizon
+            ..self.horizon_for(&self.prior_camera)
         };
         let p = Arc::new(Panorama::render(
             &self.terrain,
@@ -176,7 +188,7 @@ impl Session {
         }
         let opts = HorizonOptions {
             sector,
-            ..self.opts.horizon
+            ..self.horizon_for(self.camera())
         };
         let p = Arc::new(Panorama::render(
             &self.terrain,
@@ -261,11 +273,48 @@ impl Session {
         self.run_solve(None)
     }
 
+    /// Adds correspondences without solving.
+    pub fn add_correspondences(&mut self, new: &[Correspondence]) {
+        self.correspondences.extend_from_slice(new);
+    }
+
     /// Adds correspondences and re-solves starting from the last solution.
     pub fn refine(&mut self, new: &[Correspondence]) -> Result<&SolvedCamera, MonoplotError> {
-        self.correspondences.extend_from_slice(new);
+        self.add_correspondences(new);
         let start = self.solution.as_ref().map(|s| s.camera.clone());
         self.run_solve(start)
+    }
+
+    /// Solves with the camera height searched rather than taken from the prior (see
+    /// [`altitude::search_altitude`]), and keeps the result as the solution. The prior's
+    /// altitude, when given, is one of the starting heights.
+    pub fn search_altitude(
+        &mut self,
+        opts: &AltitudeOptions,
+    ) -> Result<AltitudeResult, MonoplotError> {
+        let control = self
+            .correspondences
+            .iter()
+            .map(|c| self.resolve(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut opts = opts.clone();
+        if self.prior.alt.is_some() {
+            opts.extra_alts.push(self.prior_camera.position.alt);
+        }
+        let result = altitude::search_altitude(
+            &AltitudeInput {
+                terrain: &self.terrain,
+                prior: &self.prior_camera,
+                sigma: self.prior.sigma,
+                control: &control,
+                skyline: &self.skyline,
+                horizon: &self.opts.horizon,
+                solve: &self.opts.solve,
+            },
+            &opts,
+        )?;
+        self.solution = Some(result.solved.clone());
+        Ok(result)
     }
 
     /// Removes all correspondences (the solution is kept).
