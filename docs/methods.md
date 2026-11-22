@@ -1,0 +1,349 @@
+# Methods
+
+What the engine (`terrain-core/`) and the web demo (`web/`) do, why, and what was tried and
+dropped. References are keyed `[Name]` and listed at the end. Untested ideas are in
+[future-explorations.md](future-explorations.md), the original plan and wider reference
+list in [initialplan.md](initialplan.md) (§6), and the evaluation protocol and numbers in
+[geopose3k-eval.md](geopose3k-eval.md).
+
+The overall approach is monoplotting: a single photo is registered to a DEM, after which
+map geometry can be drawn onto the photo and photo pixels cast back onto the terrain
+[Bozzini]. The automatic part uses the skyline (the sky/terrain boundary), which is the
+one feature of a mountain photo that a DEM predicts well [Baboud, Baatz]. Our solve is a
+local refinement from a rough prior (GPS position, compass orientation), not the
+large-scale database search of [Baatz, Saurer].
+
+## 1. Geodesy and refraction (`geo-util`)
+
+- Heights inside the engine are DEM (orthometric) heights. ECEF is computed by treating
+  them as ellipsoidal, which only shifts a scene by a near-constant offset. Ellipsoidal
+  input altitudes are converted at the boundary through a `GeoidModel`
+  (`geo-util/src/datum.rs`). Only a null geoid (ellipsoid = geoid) and a grid-based model
+  exist, and no EGM2008 grid is bundled yet, so ellipsoidal inputs can be off by up to
+  about 100 m [EGM2008].
+- ECEF to geodetic uses Bowring's iteration [Bowring] (`geo-util/src/lib.rs`).
+- Inside marching loops the ellipsoid is replaced by its osculating sphere along each
+  azimuth (`geo-util/src/sphere.rs`): the normal-section radius from Euler's formula. This
+  agrees with exact ENU geometry to well under a metre of height within about 100 km. The
+  destination point uses the prime-vertical radius for east-west distance and rescales
+  latitude by N/M for north-south, because one radius would skew azimuths by up to about
+  0.5%.
+- Refraction: coefficient k = 0.13 (`DEFAULT_REFRACTION_K`). Light bends along an arc of
+  radius R/k, so terrain at distance d appears lifted by k d²/(2R). It is folded in as an
+  effective radius R/(1−k) so rays stay straight. The value 0.13 is a conventional
+  geodetic figure and we did not tune or validate it (no citation checked).
+
+## 2. Terrain sampling and level of detail (`terrain`)
+
+- Tiles are Terrarium-encoded (`elevation = R*256 + G + B/256 − 32768`, [Terrarium]) WebP
+  or PNG, optionally Mapbox Terrain-RGB, read synchronously from PMTiles v3 archives
+  (`pmtiles-sync`, [PMTiles]). The DEM is Mapterhorn (<https://mapterhorn.com>), 512 px
+  tiles. `Stitched256` presents 256 px sources as 512 px tiles one zoom up
+  (`terrain/src/source.rs`). Sources are tried in priority order, so a regional high-zoom
+  archive goes before the planet archive.
+- Elevation sits at pixel centres and is sampled bilinearly at one zoom, falling back to
+  coarser zooms where tiles are missing (`terrain/src/lib.rs`).
+- Level of detail by distance: the sampler takes the coarsest zoom whose pixels subtend at
+  most `LodPolicy.angle` (0.002 rad) from the viewer, capped at z17. Far terrain is thus
+  read from small coarse tiles, which keeps a 150 km panorama cheap.
+- A shared LRU tile cache holds decoded tiles, with a per-thread `Sampler` that keeps a few
+  recent tiles to avoid locking the cache per sample.
+- `Track` (`terrain/src/track.rs`) precomputes everything that depends only on the azimuth
+  and uses short Taylor series for sin/cos of small central angles. Horizon rendering takes
+  thousands of samples per azimuth, so this matters.
+- Ray casting (`Terrain::ray_cast`) marches with a step proportional to distance and stops
+  once a ray is above any terrain and climbing.
+- `terrain/src/synthetic.rs` supplies analytic terrain (Gaussian peaks, a mountain ring)
+  for tests and for synthetic photos (`monoplot-cli synth-photo`).
+
+## 3. Horizon panoramas and ridges (`monoplot/src/horizon.rs`)
+
+One panorama is a 360° (or sector-limited) set of azimuth bins. For each bin the renderer
+marches outward and keeps every sample that rises above the running maximum elevation
+angle. This visible-step profile gives three things:
+
+- the skyline (the last step of each bin), used by the solve;
+- ridge points: ends of visible runs followed by a depth jump of at least
+  `ridge_depth_ratio` (1.15), used for overlays;
+- an occlusion test for any (azimuth, elevation, distance): is the maximum elevation angle
+  of nearer terrain above the point's?
+
+Details that matter:
+
+- Defaults are 3600 bins (0.1°), 10 m to 150 km, step 0.3% of distance (minimum 2 m).
+  The march stops early once the horizon line is above the highest terrain and rising.
+- Sectors: the solve only needs the azimuths the camera can see plus its yaw search
+  window, so `HorizonOptions.sector` limits marching to those bins (`camera_sector`).
+- Offset correction: `skyline_el_from` evaluates the skyline from a point offset from the
+  panorama origin, to first order in offset/distance, by treating skyline points as fixed.
+  The solve can thus move the camera a few tens of metres without re-rendering.
+- Reach for aircraft: `reach_for_height` raises `max_dist` to the camera's sea-level
+  horizon distance plus 100 km. From altitude the horizon line starts above all terrain
+  and descends, so the early-stop test waits until it passes its lowest point.
+- Panoramas are rendered at the prior position, not per candidate pose, so one render
+  serves the whole pose search.
+
+Depth maps (`render_depth`) ray-cast per pixel, using the panorama to classify rays above the
+skyline as sky without marching.
+
+## 4. Camera model (`monoplot/src/camera.rs`)
+
+- Pinhole with Brown–Conrady distortion [Brown] in the OpenCV convention (x right, y down,
+  z forward). Undistortion inverts by fixed-point iteration, as OpenCV does.
+- Focal length comes from a 35 mm-equivalent value (defined on the 43.27 mm diagonal) with
+  the principal point at the image centre. The web demo uses no distortion.
+- Orientation is yaw (compass, clockwise), pitch (up positive) and roll (clockwise
+  positive), posed in a local ENU frame. Heights are DEM heights.
+- Refraction lifts distant terrain and projected points consistently with the panorama.
+
+## 5. Pose solve (`monoplot/src/solve.rs`, `lm.rs`)
+
+Unknowns: yaw, pitch, roll, optionally an ENU position offset and a log focal scale.
+Residuals, all in sigma units:
+
+- control points: reprojection error, Huber-robustified [Huber], pixel sigma 2 px;
+- skyline: for each of up to 96 photo skyline points, the elevation-angle difference to the
+  panorama skyline in the same azimuth (accounting for position offset), times focal
+  length, with sigma 3 px, Huber-robustified;
+- a prior: Mahalanobis distance to the sensor pose (defaults: 15 m horizontal, 20 m
+  vertical, 15° yaw, 5° pitch, 3° roll).
+
+The minimiser is a small dense Levenberg–Marquardt [Levenberg, Marquardt] with a central
+difference Jacobian (at most 7 parameters and a few hundred residuals), so no autodiff is
+needed. The covariance (JᵀJ)⁻¹ over the pose feeds per-point pixel uncertainty in
+projection.
+
+Initialisation (global, so a bad compass is tolerated):
+
+- With at least 2 control points: orientation from a RANSAC [Fischler] fit of Wahba's
+  problem [Wahba], solved with Kabsch's SVD method [Kabsch], on bearing vectors measured
+  at the prior position. The angular tolerance of each point widens with the prior's
+  position error (about σ/d), and its weight falls, so near points are kept for LM instead
+  of being rejected because the prior position is off.
+- Otherwise: a grid search over yaw (±`yaw_search_deg`, up to the full circle) and pitch
+  (±5°) in 0.25° steps. Rotating about the vertical shifts every ray's azimuth exactly,
+  and pitch is approximated as a shift in elevation. The cost is the sum of absolute
+  elevation differences, each capped at 1°.
+- After each LM, every control point is re-classified against the solution (inlier below
+  12 px) and the solve repeats until the inlier set settles (at most 3 times). This
+  exists because RANSAC classifies at the prior position.
+
+`PositionMode`:
+
+- `Fixed`: position stays at the prior;
+- `Free`: position is solved, held by the prior term;
+- `Auto` (default): position is solved only with at least 3 inlier control points, because
+  the skyline alone constrains position very weakly.
+
+Focal length is refined only if the intrinsics allow it and there are at least 4 control
+points, with a prior of 5% on log scale.
+
+Correspondence types: pixel to map point (height from DEM), pixel to a point of known
+height, and pixel to a pixel of a rendered model view (so a user can align the photo to
+a 3D render).
+
+Observed behaviour (from [geopose3k-eval.md](geopose3k-eval.md)): given a good skyline and
+DEM, 91% of solves land within 1° in yaw. A 50 m start error costs about 0.2° median yaw
+but puts many more samples in the wrong yaw basin. The remaining failures are the
+detector's, not the solver's (§8).
+
+## 6. Session, projection and occlusion (`monoplot/src/session.rs`, `project.rs`)
+
+- `Session` keeps the terrain, prior, panoramas, control points and latest solution, so
+  refinement after each user click is cheap. Two panoramas are kept: one from the prior
+  covering the solve's search sector, and one from the current camera for occlusion,
+  re-rendered when the camera has moved more than a threshold.
+- Projection of geographic geometry: lines are densified (maximum ground spacing), heights
+  can be relative to the ground, vertices behind the camera end a run, and each run is
+  split into visible and occluded pieces that share boundary vertices so they join on
+  screen.
+- Occlusion has two modes: a fast panorama lookup, and an exact per-point ray cast. The
+  panorama test allows slack (terrain must exceed the line of sight by a margin, and
+  terrain within a fraction of the target's distance never occludes it) so surface points
+  do not hide themselves.
+- Back-projection casts a pixel's ray onto the terrain.
+- Each projected point carries a 1-σ pixel uncertainty from the pose covariance.
+
+## 7. Camera height search (`monoplot/src/altitude.rs`)
+
+Problem: for a photo from a small plane, a tower, or a summit the DEM smooths away, the
+height above ground is unknown and can be anything from standing height to many
+kilometres. The horizon, and so the skyline residual, depends on that height, and the
+panorama must be rendered at some height before the solve.
+
+Method:
+
+1. A ladder of 17 heights above ground, roughly geometric from 1.6 m to 8 km (1.6, 5, 10,
+   20, 40, 75, 125, 200, 300, 450, 650, 900, 1250, 1750, 2500, 4000, 8000 m), plus
+   optional extra absolute altitudes (such as GPS).
+2. At each rung, render a panorama at that height and run the full solve with position
+   `Free`, so the height is a free LM parameter. Its vertical prior sigma is
+   max(prior, 0.3 × height), a weak prior because the height is the thing being searched.
+3. The ladder pass uses panoramas 3× coarser in azimuth and march step
+   (`COARSE_FACTOR`): it only has to rank the heights and the renders are most of the
+   search time.
+4. Score = mean capped misfit (each point capped at 20 px, a missing skyline counts as the
+   cap) over skyline points and control points, so solves against different panoramas
+   compare fairly. Rungs that settle at the same height merge into one candidate.
+5. Polish the best 3 candidates: the solve is linearised about the panorama's height, so
+   if the height moved far, re-render there and solve again (up to 3 re-renders, stopping
+   when the height settles to within 3% or 2 m, or the score stops improving). A candidate
+   whose score exceeds 3× the best polished score plus 1.5 px is skipped.
+6. Re-render the winner at full resolution and polish again.
+
+Heights are clamped to at least 1 m above the ground. The search is exposed through the
+wasm solve op as `altitude: auto|ground|search` and in the web UI.
+
+Abandoned: fixed-height rungs followed by a golden-section refinement of the height. With
+the height held fixed, the score's basin around the true height is narrower than the rung
+spacing: for a camera 1500 m up, the 1250 m and 1750 m rungs both scored about 11 px, no
+better than rungs far away, so the ladder could not even tell which bracket to refine.
+Freeing the height inside the LM lets each rung's solve walk to the basin (both of those
+rungs then settle within 15 m of the truth). The polish step exists because the
+free-height solve is only first-order correct away from the rendered height.
+
+## 8. Skyline detection (`skyline/src/detect.rs`, `mask.rs`)
+
+Two routes produce a per-column skyline: `skyline_from_mask` from a sky-probability mask
+(preferred when a segmentation exists) and `detect_skyline` from raw
+RGB, which is what the web demo and the evaluation use. The detector runs on a
+box-downscaled copy (at most 512 px wide):
+
+1. Seed a sky colour model from the top band and a ground model from the bottom band.
+2. Per pixel, the log-odds "ground rather than sky" combines: colour-and-texture
+   histograms for both classes (clamped at ±5); a texture term, since sky is smooth at
+   working resolution and rock and snow are not (the texture measure takes the smoother of
+   the two half-windows on each side per axis, so a sky pixel beside terrain is not
+   contaminated by it); and a robust fit of a smooth quadratic sky brightness l(x, y),
+   with Tukey-biweight reweighting, whose darkness residual says how much darker a pixel is
+   than the sky behind it. A hazy distant ridge is darker than the sky however hazy, while
+   clouds and glare are brighter, so only darkness counts as evidence of ground.
+3. Per column, the cost of a boundary at row b is the sum of the log-odds above b minus a
+   colour edge bonus at b. A dynamic programme over columns with a truncated linear
+   smoothness penalty finds the globally optimal path exactly (Viterbi-style), and
+   forward-backward min-marginals give a per-column confidence. Columns below 0.2 are
+   `None`.
+4. Refit both models to the segmentation and repeat for 3 rounds (EM-style).
+5. Optionally snap each row to the strongest colour edge at input resolution, with
+   sub-pixel parabolic refinement.
+
+Design rationale: the earlier detector (a heuristic; its code is only in version history)
+had a median error of about 139 px against the depth skyline on the dev `t_px<5` subset.
+The rewrite gets about 5.5 px. A global path, not per-column thresholding, is what
+keeps a single wrong column from breaking the curve, and the models are re-estimated per
+image because sky colour varies enormously between photos.
+
+Latest change ("smooth-only top-band sky seed, `fit_core`"):
+
+- The top band teaches the sky model only from pixels that are smooth enough for sky
+  (texture below twice the floor), so a mountain that reaches the top of the frame no
+  longer teaches the model that rock is sky.
+- The brightness fit uses only sky pixels in the upper `fit_core` fraction (0.8) of each
+  column's sky, so a hazy range just above a wrong, nearer boundary does not pull the fit
+  towards itself.
+- On the held-out split the p75 / p90 of the per-sample median |Δrow| went from
+  34.5 / 118.5 px to 21.2 / 81.5 px. These numbers come from the change's tuning run; the
+  tables in [geopose3k-eval.md](geopose3k-eval.md) (p75 / p90 about 31 / 117 px) predate
+  it and have not been regenerated.
+
+Known failure mode: in roughly a quarter of samples the detector locks onto another
+boundary (nearer ridge, cloud edge, foreground object) and the solve then fits the wrong
+curve. Ideas for this are in [future-explorations.md](future-explorations.md). Detector
+parameters are tunable with `key=value` overrides (`DetectOptions::with_overrides`).
+
+## 9. GeoPose3K evaluation
+
+See [geopose3k-eval.md](geopose3k-eval.md) for the full protocol and tables [GeoPose3K].
+In short, `monoplot-cli eval-geopose3k` scores the detector against the depth-map
+skyline, and the pose solve from perturbed starts (yaw ±10–30°, pitch up to 4°, roll up
+to 2°) using the ground-truth skyline, a 50 m offset start, and the detector's skyline. A
+deterministic hash split (about 20% held out) separated detector tuning from evaluation.
+The `--discover` mode scored 192 candidate pose conventions for `info.txt` and picked the
+mapping now in `monoplot-cli/src/geopose3k.rs`, instead of trusting the README. The
+dataset is used locally only: no photo or derived image is stored in the repository or
+shown in the demo.
+
+## 10. Web demo (`web/`)
+
+- Engine in a module worker over WASM (`monoplot-wasm`); protocol in
+  [../web/PROTOCOL.md](../web/PROTOCOL.md). The photo never leaves the browser. DEM tiles
+  are fetched from Mapterhorn PMTiles (regional z13+ archives first, then the planet
+  archive).
+- 3D view (`web/static/terrain3d.js`, `terrainui.js`, `posecontrol.js`): a second,
+  non-interactive MapLibre GL map with terrain, driven from the solved camera so it sits
+  exactly over the photo. The horizontal FOV is converted to MapLibre's vertical one,
+  MapLibre pitch = 90° + our pitch, and bearing = yaw. Modes are overlay (with opacity),
+  side by side, and 3D only. The pose can be adjusted directly by drag and keyboard
+  gestures, with a Move mode that translates the camera, and re-solved from there.
+- Map (`web/static/mapview.js`): camera prior marker, view cone, heading handle, and the
+  solved cone, over base layers Streets (OpenFreeMap), Satellite (Sentinel-2 cloudless by
+  EOX) and Topo (OpenTopoMap). Attribution strings are in the source.
+- Photo loading handles EXIF and HEIC (`exifr`, `libheif`).
+
+## References
+
+Verified means authors, title, venue and year were confirmed against a catalogue or
+publisher record during this writing (November 2026).
+
+- [Baatz] G. Baatz, O. Saurer, K. Köser, M. Pollefeys, *Large Scale Visual Geo-Localization
+  of Images in Mountainous Terrain*, ECCV 2012, LNCS 7573, pp. 517–530,
+  doi:10.1007/978-3-642-33709-3_37. Verified.
+- [Saurer] O. Saurer, G. Baatz, K. Köser, L. Ladický, M. Pollefeys, *Image Based
+  Geo-localization in the Alps*, IJCV 116:213–225, 2016, doi:10.1007/s11263-015-0830-0.
+  Verified.
+- [Baboud] L. Baboud, M. Čadík, E. Eisemann, H.-P. Seidel, *Automatic photo-to-terrain
+  alignment for the annotation of mountain pictures*, CVPR 2011, pp. 41–48,
+  doi:10.1109/CVPR.2011.5995727. Verified.
+- [GeoPose3K] J. Brejcha, M. Čadík, *GeoPose3K: Mountain landscape dataset for camera pose
+  estimation in outdoor environments*, Image and Vision Computing 66:1–14, 2017,
+  doi:10.1016/j.imavis.2017.05.009; <https://cphoto.fit.vutbr.cz/geoPose3K/>. Verified
+  (one catalogue gives a different page range; dblp and the project page agree with 1–14).
+- [LandscapeAR] J. Brejcha, M. Lukáč, Y. Hold-Geoffroy, O. Wang, M. Čadík, *LandscapeAR:
+  Large Scale Outdoor Augmented Reality by Matching Photographs with Terrain Models Using
+  Learned Descriptors*, ECCV 2020, LNCS 12374, pp. 295–312,
+  doi:10.1007/978-3-030-58526-6_18. Verified. Background only; not implemented.
+- [Brejcha3DV] J. Brejcha, M. Čadík, *Camera Orientation Estimation in Natural Scenes
+  Using Semantic Cues*, 3DV 2018, pp. 208–217, doi:10.1109/3DV.2018.00033. Verified.
+  Background only; not implemented.
+- [Bozzini] C. Bozzini, M. Conedera, P. Krebs, *A new monoplotting tool to extract
+  georeferenced vector data and orthorectified raster data from oblique non-metric
+  photographs*, International Journal of Heritage in the Digital Era, 2012 (from
+  initialplan.md §6). (unverified: the journal article was not found; a related paper by
+  the same authors, *A new tool for obtaining cartographic georeferenced data from single
+  oblique photos*, exists in the CIPA heritage documentation archive.) WSL tool:
+  <https://www.wsl.ch/en/services-produkte/monoplotting-tool/> (page exists).
+- [Fischler] M. A. Fischler, R. C. Bolles, *Random sample consensus: a paradigm for model
+  fitting with applications to image analysis and automated cartography*, Communications
+  of the ACM 24(6):381–395, 1981, doi:10.1145/358669.358692. Verified.
+- [Wahba] G. Wahba, *Problem 65-1: A least squares estimate of satellite attitude*, SIAM
+  Review 7(3):409, 1965. Verified; the DOI was not settled (sources disagree), so none is
+  given.
+- [Kabsch] W. Kabsch, *A solution for the best rotation to relate two sets of vectors*,
+  Acta Crystallographica A32:922–923, 1976, doi:10.1107/S0567739476001873. Verified.
+- [Levenberg] K. Levenberg, *A method for the solution of certain non-linear problems in
+  least squares*, Quarterly of Applied Mathematics 2(2):164–168, 1944,
+  doi:10.1090/qam/10666. Verified.
+- [Marquardt] D. W. Marquardt, *An algorithm for least-squares estimation of nonlinear
+  parameters*, J. SIAM 11(2):431–441, 1963, doi:10.1137/0111030. Verified.
+- [Huber] P. J. Huber, *Robust estimation of a location parameter*, Annals of Mathematical
+  Statistics 35(1):73–101, 1964, doi:10.1214/aoms/1177703732. Verified.
+- [Brown] D. C. Brown, *Decentering distortion of lenses*, Photogrammetric Engineering
+  32(3):444–462, 1966. Verified for year, volume and issue; the page range comes from one
+  bibliographic record only.
+- [Bowring] B. R. Bowring, *Transformation from spatial to geographical coordinates*,
+  Survey Review 23(181):323–327, 1976. Verified.
+- [EGM2008] N. K. Pavlis, S. A. Holmes, S. C. Kenyon, J. K. Factor, *The development and
+  evaluation of the Earth Gravitational Model 2008 (EGM2008)*, J. Geophys. Res. Solid Earth
+  117, B04406, 2012, doi:10.1029/2011JB008916. Verified. Cited only as the planned geoid
+  grid; it is not bundled.
+- [Terrarium] Mapzen/Tilezen Terrain Tiles, Terrarium encoding
+  (`(R*256 + G + B/256) − 32768`). The formula is verified through third-party
+  documentation (the `terrain-codec` crate); Mapzen's own format page was not reached.
+  (partly unverified)
+- [PMTiles] Protomaps, PMTiles version 3 specification,
+  <https://github.com/protomaps/PMTiles> (`spec/v3/spec.md`). Repository verified; the
+  spec text itself was not opened. (partly unverified)
+
+Not verified and not cited above: the refraction coefficient 0.13 (a conventional value),
+and the other entries of initialplan.md §6 (Pic2Map, Smapshot, Golparvar & Wang, and so
+on), which were not re-checked here.
