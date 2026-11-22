@@ -1,5 +1,6 @@
 //! `monoplot-cli`: desktop developer tool for the monoplotting engine.
 
+mod bench_pose;
 mod common;
 mod draw;
 mod elevation;
@@ -40,6 +41,8 @@ enum Cmd {
     Solve(solve::Args),
     /// Make a synthetic sky mask (and correspondences) from a ground-truth camera.
     SynthPhoto(synth_photo::Args),
+    /// Benchmark joint location / height / pose methods on fixed case suites.
+    BenchPose(bench_pose::Args),
     /// Evaluate against the GeoPose3K dataset (local data only).
     EvalGeopose3k(geopose3k::Args),
 }
@@ -55,6 +58,7 @@ fn main() {
         Cmd::Solve(a) => solve::run(a),
         Cmd::SynthPhoto(a) => synth_photo::run(a),
         Cmd::EvalGeopose3k(a) => geopose3k::run(a),
+        Cmd::BenchPose(a) => bench_pose::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

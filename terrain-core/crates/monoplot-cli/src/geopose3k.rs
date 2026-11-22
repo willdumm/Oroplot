@@ -66,7 +66,7 @@ pub enum Split {
 }
 
 /// FNV-1a of the sample id.
-fn fnv1a(id: &str) -> u64 {
+pub(crate) fn fnv1a(id: &str) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for b in id.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
@@ -300,7 +300,7 @@ pub fn skyline_misfit(
     Some((d[d.len() / 2], d[d.len() * 9 / 10], d.len()))
 }
 
-fn sample_dirs(data: &Path, limit: Option<usize>, split: Split) -> Res<Vec<PathBuf>> {
+pub(crate) fn sample_dirs(data: &Path, limit: Option<usize>, split: Split) -> Res<Vec<PathBuf>> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(data)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_dir())
@@ -380,14 +380,14 @@ fn discover(a: &Args) -> Res<()> {
 }
 
 /// Deterministic pseudo-random stream (splitmix64) for the start perturbation.
-struct SplitMix(u64);
+pub(crate) struct SplitMix(pub(crate) u64);
 
 impl SplitMix {
-    fn new(id: &str) -> Self {
+    pub(crate) fn new(id: &str) -> Self {
         Self(fnv1a(id))
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -396,12 +396,12 @@ impl SplitMix {
     }
 
     /// Uniform in [0, 1).
-    fn unit(&mut self) -> f64 {
+    pub(crate) fn unit(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
 
     /// Uniform in [lo, hi) with a random sign.
-    fn signed(&mut self, lo: f64, hi: f64) -> f64 {
+    pub(crate) fn signed(&mut self, lo: f64, hi: f64) -> f64 {
         let v = lo + (hi - lo) * self.unit();
         if self.next_u64() & 1 == 0 {
             v
@@ -441,9 +441,9 @@ pub fn perturbation(id: &str) -> Perturbation {
 
 const OFFSET_M: f64 = 50.0;
 /// Half-width of the yaw search; covers the largest perturbation (30°).
-const YAW_SEARCH_DEG: f64 = 35.0;
+pub(crate) const YAW_SEARCH_DEG: f64 = 35.0;
 /// Every n-th depth-map column is used as a skyline point.
-const SKYLINE_STEP: usize = 4;
+pub(crate) const SKYLINE_STEP: usize = 4;
 
 /// The solver's start camera: GT orientation perturbed, optionally moved.
 /// A moved camera keeps its height above the DEM, as a GPS fix on the
@@ -476,7 +476,7 @@ fn start_camera(terrain: &Terrain, gt: &Camera, p: &Perturbation, offset: bool) 
 }
 
 /// Wraps an angle difference to [-180, 180).
-fn wrap_deg(a: f64) -> f64 {
+pub(crate) fn wrap_deg(a: f64) -> f64 {
     (a + 180.0).rem_euclid(360.0) - 180.0
 }
 
@@ -605,13 +605,13 @@ pub struct Row {
 const SOLVE_NAMES: [&str; 3] = ["skyline", "skyline_offset", "detector"];
 
 /// Below this GT misfit (px) the GT pose fits our DEM, so the depth skyline is a fair target.
-const GOOD_TERRAIN_PX: f64 = 5.0;
+pub(crate) const GOOD_TERRAIN_PX: f64 = 5.0;
 
 /// Selects the rows of one summary group.
 type RowFilter = fn(&Row) -> bool;
 
 /// Skyline points `[x, y]` of every `step`-th known column.
-fn skyline_points(rows: &[Option<f64>], step: usize) -> Vec<[f64; 2]> {
+pub(crate) fn skyline_points(rows: &[Option<f64>], step: usize) -> Vec<[f64; 2]> {
     rows.iter()
         .enumerate()
         .step_by(step)
@@ -620,7 +620,7 @@ fn skyline_points(rows: &[Option<f64>], step: usize) -> Vec<[f64; 2]> {
 }
 
 /// Loads the sample's photo resized to the depth map's resolution.
-fn photo_at(dir: &Path, width: usize, height: usize) -> Res<image::RgbImage> {
+pub(crate) fn photo_at(dir: &Path, width: usize, height: usize) -> Res<image::RgbImage> {
     // Samples name the photo either way.
     let path = dir.join("photo.jpeg");
     let path = if path.exists() {
@@ -638,7 +638,7 @@ fn photo_at(dir: &Path, width: usize, height: usize) -> Res<image::RgbImage> {
 
 /// Detects the photo's skyline as the web page does (including its jump rejection);
 /// returns it and the time taken (s).
-fn detect_on(photo: &image::RgbImage, opts: &DetectOptions) -> (Skyline, f64) {
+pub(crate) fn detect_on(photo: &image::RgbImage, opts: &DetectOptions) -> (Skyline, f64) {
     let r = ImageRef {
         width: photo.width(),
         height: photo.height(),
@@ -818,7 +818,7 @@ fn csv_line(r: &Row) -> String {
 }
 
 /// `terrain_px` per sample id from an earlier evaluation CSV.
-fn read_terrain_px(path: &Path) -> Res<std::collections::HashMap<String, Option<f64>>> {
+pub(crate) fn read_terrain_px(path: &Path) -> Res<std::collections::HashMap<String, Option<f64>>> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().ok_or("empty CSV")?.split(',').collect();
@@ -838,7 +838,7 @@ fn read_terrain_px(path: &Path) -> Res<std::collections::HashMap<String, Option<
 }
 
 /// The `q`-quantile (0..=1) of an ascending-sorted slice, nearest rank.
-fn percentile(sorted: &[f64], q: f64) -> f64 {
+pub(crate) fn percentile(sorted: &[f64], q: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * q).round() as usize]
 }
 

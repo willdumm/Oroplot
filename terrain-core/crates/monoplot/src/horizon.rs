@@ -11,7 +11,16 @@ use crate::par::*;
 use geo_util::{LocalSphere, LonLatAlt};
 use nalgebra::Vector3;
 use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicU64, Ordering};
 use terrain::{RayCastOptions, Terrain, Track};
+
+/// Panoramas rendered by this process (see [`render_count`]).
+static RENDERS: AtomicU64 = AtomicU64::new(0);
+
+/// How many panoramas [`Panorama::render`] has rendered in this process, for benchmarks.
+pub fn render_count() -> u64 {
+    RENDERS.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct HorizonOptions {
@@ -75,6 +84,7 @@ impl Panorama {
         refraction_k: f64,
         opts: &HorizonOptions,
     ) -> Self {
+        RENDERS.fetch_add(1, Ordering::Relaxed);
         let sphere = LocalSphere::new(origin, refraction_k);
         let (profiles, ridges) = (0..opts.bins)
             .into_par_iter()
