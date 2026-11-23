@@ -19,6 +19,7 @@ use crate::geopose3k::{
 use clap::Args as ClapArgs;
 use geo_util::{EnuFrame, LonLatAlt};
 use monoplot::altitude::{search_altitude, AltitudeInput, AltitudeOptions};
+use monoplot::anneal::{search_anneal, skyline_scores, AnnealOptions, SkylineScores};
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
 use monoplot::location::{search_location, LocationOptions};
 use monoplot::solve::{solve, SolveInput};
@@ -78,6 +79,10 @@ pub struct Args {
     /// Directory for `<suite>-<method>.csv` and `.md`.
     #[arg(long, default_value = ".")]
     pub out_dir: PathBuf,
+    /// Also write `<suite>-<method>-diag.csv`: skyline misfits of the estimate and of the
+    /// true camera under several residuals (two extra renders per case, not timed).
+    #[arg(long)]
+    pub diag: bool,
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +162,17 @@ pub trait Method: Sync {
 
 /// Registered methods: add new ones here.
 pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
+    if let Some(&(name, sites, yaw_starts, normal, blur)) =
+        ANNEAL_VARIANTS.iter().find(|v| v.0 == name)
+    {
+        return Some(Box::new(AnnealMethod {
+            name,
+            sites,
+            yaw_starts,
+            normal,
+            blur,
+        }));
+    }
     Some(match name {
         "ladder" => Box::new(Ladder),
         "location" => Box::new(Location),
@@ -165,7 +181,21 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 3] = ["ladder", "location", "solve"];
+pub const METHOD_NAMES: [&str; 13] = [
+    "ladder",
+    "location",
+    "solve",
+    "anneal",
+    "anneal-k1",
+    "anneal-k3",
+    "anneal-k13",
+    "anneal-k19",
+    "anneal-k37",
+    "anneal-y3",
+    "anneal-y9",
+    "anneal-vert",
+    "anneal-noblur",
+];
 
 /// The search input every baseline shares.
 fn altitude_input<'a>(
@@ -256,6 +286,62 @@ impl Method for PlainSolve {
         Ok(Estimate {
             score_px: s.quality.skyline_rms_px,
             camera: s.camera,
+        })
+    }
+}
+
+
+/// Annealed continuous search ([`search_anneal`]): a few sites, yaw and height starts, each
+/// solved by LM over all six pose DOF with the skyline blurred from a few degrees to none.
+struct AnnealMethod {
+    name: &'static str,
+    sites: usize,
+    yaw_starts: usize,
+    normal: bool,
+    blur: bool,
+}
+
+/// Registered `anneal` variants: name, sites, yaw starts, normal residual, blur.
+const ANNEAL_VARIANTS: [(&str, usize, usize, bool, bool); 10] = [
+    ("anneal", 7, 5, true, true),
+    ("anneal-k1", 1, 5, true, true),
+    ("anneal-k3", 3, 5, true, true),
+    ("anneal-k13", 13, 5, true, true),
+    ("anneal-k19", 19, 5, true, true),
+    ("anneal-k37", 37, 5, true, true),
+    ("anneal-y3", 7, 3, true, true),
+    ("anneal-y9", 7, 9, true, true),
+    ("anneal-vert", 7, 5, false, true),
+    ("anneal-noblur", 7, 5, true, false),
+];
+
+impl Method for AnnealMethod {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let r = search_anneal(
+            &altitude_input(p, terrain, &h),
+            &AnnealOptions {
+                radius_m: p.radius_m,
+                sites: self.sites,
+                yaw_starts: self.yaw_starts,
+                normal: self.normal,
+                blur: self.blur,
+                ..AnnealOptions::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        if std::env::var_os("ANNEAL_DEBUG").is_some() {
+            eprintln!(
+                "anneal: {} renders, render {:.2} s of {:.2} s, score {:.2} px, moved {:.0} m, agl {:.0} m",
+                r.renders, r.render_s, r.total_s, r.score_px, r.moved_m, r.agl_m
+            );
+        }
+        Ok(Estimate {
+            camera: r.camera,
+            score_px: Some(r.score_px),
         })
     }
 }
@@ -643,6 +729,8 @@ pub struct Outcome {
     pub cpu_ms: Option<f64>,
     pub renders: Option<u64>,
     pub error: String,
+    /// The estimated camera (for `--diag`).
+    pub est: Option<Camera>,
 }
 
 impl Outcome {
@@ -674,6 +762,7 @@ fn score(case: &Case, est: &Estimate, terrain: &Terrain) -> Outcome {
         pitch_deg: wrap_deg(e.orientation.pitch - g.orientation.pitch),
         roll_deg: wrap_deg(e.orientation.roll - g.orientation.roll),
         score_px: est.score_px,
+        est: Some(e.clone()),
         ..Outcome::default()
     }
 }
@@ -902,7 +991,6 @@ pub fn run(a: Args) -> Res<()> {
         Suite::GpGround => gp_ground_cases(&a, &terrain, &pool)?,
         Suite::SynthAir => synth_air_cases(&a, &terrain, &pool)?,
     };
-    drop(pool);
     eprintln!(
         "{} cases built in {:.1} s",
         cases.len(),
@@ -939,8 +1027,69 @@ pub fn run(a: Args) -> Res<()> {
             csv_path.display(),
             md_path.display()
         );
+        if a.diag {
+            let path = a.out_dir.join(format!("{suite}-{}-diag.csv", m.name()));
+            std::fs::write(&path, diag_csv(&cases, &outs, &terrain, &pool))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("wrote {}\n", path.display());
+        }
     }
     Ok(())
+}
+
+/// Per case: the skyline misfit of the estimate and of the true camera under several
+/// residuals ([`skyline_scores`], each against a full-resolution panorama rendered at that
+/// camera), to tell search failures (the truth scores better) from information limits (the
+/// wrong estimate scores as well as the truth or better). Not timed.
+fn diag_csv(cases: &[Case], outs: &[Outcome], terrain: &Terrain, pool: &rayon::ThreadPool) -> String {
+    let h = HorizonOptions::default();
+    let cols = |s: Option<SkylineScores>| match s {
+        Some(s) => format!(
+            "{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}",
+            s.vertical, s.normal, s.chamfer, s.blurred[0], s.blurred[1], s.blurred[2]
+        ),
+        None => ",,,,,".to_string(),
+    };
+    let rows: Vec<String> = pool.install(|| {
+        cases
+            .par_iter()
+            .zip(outs)
+            .map(|(c, o)| {
+                let sky = &c.problem.skyline;
+                let est = o
+                    .est
+                    .as_ref()
+                    .and_then(|e| skyline_scores(terrain, e, sky, &h));
+                let gt = skyline_scores(terrain, &c.truth.camera, sky, &h);
+                format!(
+                    "{},{},{:.2},{},{:.2},{:.3},{},{}",
+                    c.id.replace(',', ";"),
+                    c.offset_m,
+                    c.truth.agl_m,
+                    o.success(c.truth.agl_m),
+                    o.horizontal_m,
+                    o.yaw_deg,
+                    cols(est),
+                    cols(gt)
+                )
+            })
+            .collect()
+    });
+    let head = |p: &str| {
+        ["vert", "normal", "chamfer", "blur2", "blur1", "blur05"]
+            .map(|k| format!("{p}_{k}"))
+            .join(",")
+    };
+    let mut s = format!(
+        "id,offset_m,true_agl_m,success,horizontal_err_m,yaw_err_deg,{},{}\n",
+        head("est"),
+        head("gt")
+    );
+    for r in rows {
+        s += &r;
+        s.push('\n');
+    }
+    s
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! projection of geographic geometry into a photo.
 
 pub mod altitude;
+pub mod anneal;
 pub mod camera;
 pub mod horizon;
 pub mod lm;

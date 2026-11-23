@@ -111,7 +111,8 @@ COMMON="--dem /tank/data/scratch/mapterhorn/alps-z12.pmtiles \
   --terrain-px-from /tank/data/scratch/bench-pose/geopose3k-terrain-px.csv"
 $B bench-pose $COMMON --suite gp-ground --n 40 --method mine --out-dir OUT
 $B bench-pose $COMMON --suite synth-air --n 40 --method mine --out-dir OUT
-# variants: --detector (gp-ground), --split dev|heldout, --radius 1500, --method a,b,c
+# variants: --detector (gp-ground), --split dev|heldout, --radius 1500, --method a,b,c,
+#   --diag (estimate vs truth misfits under several residuals; see experiments/anneal.md)
 ```
 
 The baselines below were run exactly so, with `--method solve,ladder,location`, one
