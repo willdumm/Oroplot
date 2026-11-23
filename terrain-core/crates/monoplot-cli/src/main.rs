@@ -1,6 +1,7 @@
 //! `monoplot-cli`: desktop developer tool for the monoplotting engine.
 
 mod autocp_probe;
+mod lake_probe;
 mod bench_pose;
 mod bench_skyline;
 mod common;
@@ -54,6 +55,8 @@ enum Cmd {
     VoteProbe(vote_probe::Args),
     /// Automatic control points on the gp-ground cases: detection quality and refined poses (uses the truth).
     AutocpProbe(autocp_probe::Args),
+    /// Lakes in view in GeoPose3K (coverage) and what an oracle shoreline adds to the pose (uses the truth).
+    LakeProbe(lake_probe::Args),
 }
 
 fn main() {
@@ -71,6 +74,7 @@ fn main() {
         Cmd::BenchSkyline(a) => bench_skyline::run(a),
         Cmd::VoteProbe(a) => vote_probe::run(a),
         Cmd::AutocpProbe(a) => autocp_probe::run(a),
+        Cmd::LakeProbe(a) => lake_probe::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

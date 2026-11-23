@@ -166,6 +166,12 @@ pub struct Args {
     /// no detection or refinement.
     #[arg(long)]
     pub edges_only: bool,
+    /// Detection only (inlier rates): skip both refinements (their columns are NaN).
+    #[arg(long)]
+    pub no_refine: bool,
+    /// Skip the oracle source (its rows do not depend on the photo edge map).
+    #[arg(long)]
+    pub photo_only: bool,
 }
 
 /// `--edges-only`: mean recall and precision of the photo edge map against the oracle.
@@ -194,7 +200,7 @@ fn edge_agreement(cases: &[Case]) -> Res<()> {
 /// A start 40–400 m (log-uniform) from the truth in a random direction, at eye height above
 /// the DEM, with the orientation re-fitted to the skyline there (position fixed) from a yaw
 /// 0.5–2° off: the kind of wrong-but-fitting pose a skyline search returns.
-fn perturbed_start(c: &Case, terrain: &Terrain) -> Option<(Camera, f64)> {
+pub(crate) fn perturbed_start(c: &Case, terrain: &Terrain) -> Option<(Camera, f64)> {
     let mut r = SplitMix::new(&format!("autocp-{}", c.id));
     let dist = 40.0 * 10f64.powf(r.unit());
     let dir = std::f64::consts::TAU * r.unit();
@@ -301,12 +307,17 @@ pub fn run(a: Args) -> Res<()> {
         let s0 = score_camera(c, &start, &terrain);
         let agl = c.truth.agl_m;
         // Skyline-only refinement (the control), shared by both sources.
-        let (sky_cam, _) = pool.install(|| refine(&c.problem, &terrain, &start, None, detect));
+        let (sky_cam, _) = if a.no_refine {
+            (start.clone(), Vec::new())
+        } else {
+            pool.install(|| refine(&c.problem, &terrain, &start, None, detect))
+        };
         let sk = score_camera(c, &sky_cam, &terrain);
-        for (name, edges) in [
-            ("photo", photo_edges(&dir, sample.depth.width, sample.depth.height)?),
-            ("oracle", oracle_edges(&dir)?),
-        ] {
+        let mut sources = vec![("photo", photo_edges(&dir, sample.depth.width, sample.depth.height)?)];
+        if !a.photo_only {
+            sources.push(("oracle", oracle_edges(&dir)?));
+        }
+        for (name, edges) in sources {
             let t = Instant::now();
             let pano = Panorama::render(&terrain, start.position, start.refraction_k, &HorizonOptions::for_camera(&start));
             let pts = detect_control_points(&edges, &terrain, &start, &pano, &detect);
@@ -323,7 +334,11 @@ pub fn run(a: Args) -> Res<()> {
             let m3 = med(errs.iter().map(|e| e.1).collect());
             let nsky = pts.iter().filter(|p| p.skyline).count();
             let t = Instant::now();
-            let (cam, _) = pool.install(|| refine(&c.problem, &terrain, &start, Some(&edges), detect));
+            let (cam, _) = if a.no_refine {
+                (start.clone(), Vec::new())
+            } else {
+                pool.install(|| refine(&c.problem, &terrain, &start, Some(&edges), detect))
+            };
             let ref_ms = t.elapsed().as_secs_f64() * 1e3;
             let r = score_camera(c, &cam, &terrain);
             let _ = writeln!(

@@ -14,6 +14,7 @@ code as a `bench-pose` method; nothing existing was replaced. Details are in eac
 | [profile.md](profile.md) | `profile`, `profile1` | `mnvntpqn` | stored terrain profiles, analytic-Jacobian continuous solve |
 | [combo.md](combo.md) | `combo` | `nutupqpp` | anneal + fast polish renders + ranked place sets |
 | [autocp.md](autocp.md) | `combo-autocp`, `combo-autocp-oracle`, `combo-refine`, `autocp-probe` | `mvmrrrsk` | automatic control points: rendered ridge contours matched to photo edges ([literature](autocp-literature.md)) |
+| [autocp2.md](autocp2.md) | `lake-probe`, `autocp-probe --photo-only` | `oxzsxluy` | occlusion-edge detectors fine-tuned on GeoPose3K (PiDiNet, TEED, MatchED) and lake shorelines as control points |
 
 `profile` lives only in the `terrapic-profile` workspace (not merged here). Raw outputs are in
 `/tank/data/scratch/bench-pose/<name>/`.

@@ -9,6 +9,7 @@ pub mod combo;
 pub mod dense;
 pub mod fingerprint;
 pub mod horizon;
+pub mod lake;
 pub mod lm;
 pub mod location;
 mod par;

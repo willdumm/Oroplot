@@ -212,7 +212,10 @@ Next steps, in order of value:
    tiny) on those labels is the smallest model that targets the right edge class and
    stays browser-sized. Measure it with `autocp-probe --edges-only` (precision against the
    oracle) and the probe's inlier rate; the target is the oracle's 45%. Hold out the
-   bench's cases from training.
+   bench's cases from training. **Tried in [autocp2.md](autocp2.md): negative.**
+   Fine-tuned PiDiNet-tiny and TEED (with and without a MatchED head) reach precision
+   0.40 against the oracle but still only 19–20% inliers; that write-up also tests lake
+   shorelines as control points.
 2. **Cheap combinations before training:** gradient × PiDiNet or × depth-edge product (each
    has different false positives), and dropping the skyline segments from the CP set (the
    skyline is already in the solve). Expect small gains: the variants here moved the
