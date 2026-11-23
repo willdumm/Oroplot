@@ -11,6 +11,7 @@ mod render;
 mod solve;
 mod synth;
 mod synth_photo;
+mod vote_probe;
 
 use clap::{Parser, Subcommand};
 
@@ -45,6 +46,8 @@ enum Cmd {
     BenchPose(bench_pose::Args),
     /// Evaluate against the GeoPose3K dataset (local data only).
     EvalGeopose3k(geopose3k::Args),
+    /// Diagnostics of skyline-fingerprint voting on the bench-pose cases (uses the truth).
+    VoteProbe(vote_probe::Args),
 }
 
 fn main() {
@@ -59,6 +62,7 @@ fn main() {
         Cmd::SynthPhoto(a) => synth_photo::run(a),
         Cmd::EvalGeopose3k(a) => geopose3k::run(a),
         Cmd::BenchPose(a) => bench_pose::run(a),
+        Cmd::VoteProbe(a) => vote_probe::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

@@ -22,6 +22,7 @@ use monoplot::altitude::{search_altitude, AltitudeInput, AltitudeOptions};
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
 use monoplot::location::{search_location, LocationOptions};
 use monoplot::solve::{solve, SolveInput};
+use monoplot::vote::{search_vote, IndexOptions, StackOptions, VoteSearchOptions, INDEX_HEIGHTS_M};
 use monoplot::{
     Camera, ControlPoint, Intrinsics, Orientation, PoseSigma, PositionMode, SolveOptions,
 };
@@ -161,11 +162,14 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         "ladder" => Box::new(Ladder),
         "location" => Box::new(Location),
         "solve" => Box::new(PlainSolve),
+        "vote" => Box::new(Vote { name: "vote", verify: 4, refine: true }),
+        "vote-norefine" => Box::new(Vote { name: "vote-norefine", verify: 6, refine: false }),
+        "vote-k8" => Box::new(Vote { name: "vote-k8", verify: 8, refine: true }),
         _ => return None,
     })
 }
 
-pub const METHOD_NAMES: [&str; 3] = ["ladder", "location", "solve"];
+pub const METHOD_NAMES: [&str; 6] = ["ladder", "location", "solve", "vote", "vote-norefine", "vote-k8"];
 
 /// The search input every baseline shares.
 fn altitude_input<'a>(
@@ -260,6 +264,73 @@ impl Method for PlainSolve {
     }
 }
 
+
+/// Fingerprint voting over a grid of positions × heights, best proposals verified by a
+/// solve ([`search_vote`]); docs/experiments/vote.md.
+struct Vote {
+    name: &'static str,
+    verify: usize,
+    refine: bool,
+}
+
+/// Refined proposals verified by a solve.
+pub const VOTE_SOLVES: usize = 3;
+
+/// Proposals rescored by misfit before verification.
+pub const VOTE_RESCORE: usize = 1000;
+
+/// Rings of the vote index grid (spacing = radius / rings).
+pub const VOTE_RINGS: i32 = 4;
+
+pub fn vote_options(radius_m: f64, verify: usize, refine: bool) -> VoteSearchOptions {
+    VoteSearchOptions {
+        index: IndexOptions {
+            radius_m,
+            rings: VOTE_RINGS,
+            heights_agl: INDEX_HEIGHTS_M.to_vec(),
+            stack: StackOptions::default(),
+        },
+        verify,
+        refine,
+        solves: if refine { VOTE_SOLVES } else { verify },
+        rescore: VOTE_RESCORE,
+        pitch_half_deg: 10.0,
+    }
+}
+
+impl Method for Vote {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let r = search_vote(
+            &altitude_input(p, terrain, &h),
+            &vote_options(p.radius_m, self.verify, self.refine),
+        )
+        .map_err(|e| e.to_string())?;
+        eprintln!(
+            "vote-timing index_ms {:.0} query_ms {:.0} verify_ms {:.0} refine_ms {:.0} refine_stacks {} fits {} margin {:.2} score {:.2} verified {}",
+            r.index_ms,
+            r.query_ms,
+            r.verify_ms,
+            r.refine_ms,
+            r.refine_stacks,
+            r.fits,
+            r.vote_margin,
+            r.score_px,
+            r.verified
+                .iter()
+                .map(|v| format!("[{:.0},{:.0} agl {:.0} s {:.2} rank {}]", v.en_m[0], v.en_m[1], v.agl_m, v.score_px, v.rank))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        Ok(Estimate {
+            camera: r.solved.camera,
+            score_px: Some(r.score_px),
+        })
+    }
+}
 // ---------------------------------------------------------------------------------------
 // Case generation
 
@@ -878,6 +949,31 @@ pub fn summary(title: &str, cases: &[Case], outs: &[Outcome]) -> String {
     s
 }
 
+/// The cases of `a.suite` (untimed).
+pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(a.gen_threads.max(1))
+        .build()?;
+    let t = Instant::now();
+    let cases = match a.suite {
+        Suite::GpGround => gp_ground_cases(a, terrain, &pool)?,
+        Suite::SynthAir => synth_air_cases(a, terrain, &pool)?,
+    };
+    eprintln!(
+        "{} cases built in {:.1} s",
+        cases.len(),
+        t.elapsed().as_secs_f64()
+    );
+    Ok(cases)
+}
+
+pub fn suite_name(a: &Args) -> &'static str {
+    match (a.suite, a.detector) {
+        (Suite::GpGround, true) => "gp-ground-detector",
+        (s, _) => s.name(),
+    }
+}
+
 pub fn run(a: Args) -> Res<()> {
     if a.list_methods {
         for m in METHOD_NAMES {
@@ -894,24 +990,8 @@ pub fn run(a: Args) -> Res<()> {
         })
         .collect::<Result<_, _>>()?;
     let terrain = a.terrain.load()?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(a.gen_threads.max(1))
-        .build()?;
-    let t = Instant::now();
-    let cases = match a.suite {
-        Suite::GpGround => gp_ground_cases(&a, &terrain, &pool)?,
-        Suite::SynthAir => synth_air_cases(&a, &terrain, &pool)?,
-    };
-    drop(pool);
-    eprintln!(
-        "{} cases built in {:.1} s",
-        cases.len(),
-        t.elapsed().as_secs_f64()
-    );
-    let suite = match (a.suite, a.detector) {
-        (Suite::GpGround, true) => "gp-ground-detector",
-        (s, _) => s.name(),
-    };
+    let cases = build_cases(&a, &terrain)?;
+    let suite = suite_name(&a);
     std::fs::create_dir_all(&a.out_dir)?;
     for m in &methods {
         let outs = run_method(&cases, m.as_ref(), &terrain, a.threads, a.inner_threads)?;

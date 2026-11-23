@@ -3,6 +3,7 @@
 
 pub mod altitude;
 pub mod camera;
+pub mod fingerprint;
 pub mod horizon;
 pub mod lm;
 pub mod location;
@@ -10,6 +11,7 @@ mod par;
 pub mod project;
 pub mod session;
 pub mod solve;
+pub mod vote;
 
 pub use camera::{Camera, CameraParams, Distortion, Intrinsics, Orientation};
 pub use horizon::{HorizonOptions, Panorama, RidgePoint};
