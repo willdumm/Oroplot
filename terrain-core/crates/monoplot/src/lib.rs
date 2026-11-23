@@ -3,6 +3,7 @@
 
 pub mod altitude;
 pub mod anneal;
+pub mod autocp;
 pub mod camera;
 pub mod combo;
 pub mod dense;

@@ -13,6 +13,7 @@ code as a `bench-pose` method; nothing existing was replaced. Details are in eac
 | [vote.md](vote.md) | `vote` | `zouvsvwy` | skyline fingerprint hashing and voting |
 | [profile.md](profile.md) | `profile`, `profile1` | `mnvntpqn` | stored terrain profiles, analytic-Jacobian continuous solve |
 | [combo.md](combo.md) | `combo` | `nutupqpp` | anneal + fast polish renders + ranked place sets |
+| [autocp.md](autocp.md) | `combo-autocp`, `combo-autocp-oracle`, `combo-refine`, `autocp-probe` | `mvmrrrsk` | automatic control points: rendered ridge contours matched to photo edges ([literature](autocp-literature.md)) |
 
 `profile` lives only in the `terrapic-profile` workspace (not merged here). Raw outputs are in
 `/tank/data/scratch/bench-pose/<name>/`.

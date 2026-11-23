@@ -1,5 +1,6 @@
 //! `monoplot-cli`: desktop developer tool for the monoplotting engine.
 
+mod autocp_probe;
 mod bench_pose;
 mod bench_skyline;
 mod common;
@@ -51,6 +52,8 @@ enum Cmd {
     EvalGeopose3k(geopose3k::Args),
     /// Diagnostics of skyline-fingerprint voting on the bench-pose cases (uses the truth).
     VoteProbe(vote_probe::Args),
+    /// Automatic control points on the gp-ground cases: detection quality and refined poses (uses the truth).
+    AutocpProbe(autocp_probe::Args),
 }
 
 fn main() {
@@ -67,6 +70,7 @@ fn main() {
         Cmd::BenchPose(a) => bench_pose::run(a),
         Cmd::BenchSkyline(a) => bench_skyline::run(a),
         Cmd::VoteProbe(a) => vote_probe::run(a),
+        Cmd::AutocpProbe(a) => autocp_probe::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");
