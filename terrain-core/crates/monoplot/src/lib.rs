@@ -4,13 +4,18 @@
 pub mod altitude;
 pub mod anneal;
 pub mod camera;
+pub mod combo;
+pub mod dense;
+pub mod fingerprint;
 pub mod horizon;
 pub mod lm;
 pub mod location;
 mod par;
 pub mod project;
 pub mod session;
+pub mod skyline_fast;
 pub mod solve;
+pub mod vote;
 
 pub use camera::{Camera, CameraParams, Distortion, Intrinsics, Orientation};
 pub use horizon::{HorizonOptions, Panorama, RidgePoint};

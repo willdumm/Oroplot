@@ -20,9 +20,12 @@ use clap::Args as ClapArgs;
 use geo_util::{EnuFrame, LonLatAlt};
 use monoplot::altitude::{search_altitude, AltitudeInput, AltitudeOptions};
 use monoplot::anneal::{search_anneal, skyline_scores, AnnealOptions, SkylineScores};
+use monoplot::combo::{rerank_with_control, search_combo, ComboOptions, CONTROL_SIGMA_PX};
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
+use monoplot::dense::{screen_at, search_dense, solve_at, DenseOptions};
 use monoplot::location::{search_location, LocationOptions};
 use monoplot::solve::{solve, SolveInput};
+use monoplot::vote::{search_vote, IndexOptions, StackOptions, VoteSearchOptions, INDEX_HEIGHTS_M};
 use monoplot::{
     Camera, ControlPoint, Intrinsics, Orientation, PoseSigma, PositionMode, SolveOptions,
 };
@@ -83,6 +86,10 @@ pub struct Args {
     /// true camera under several residuals (two extra renders per case, not timed).
     #[arg(long)]
     pub diag: bool,
+    /// Give each case this many control points (0 or 1): a visible mid-distance ridge or
+    /// peak point of the true view, its pixel with 2 px noise.
+    #[arg(long, default_value_t = 0)]
+    pub ctrl: usize,
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +158,11 @@ pub struct Estimate {
     pub camera: Camera,
     /// The method's own misfit (px), if it has one.
     pub score_px: Option<f64>,
+    /// A ranked set of distinct places with relative weights (summing to 1) and calibrated probabilities, best first,
+    /// for methods that return one (empty: the single `camera`).
+    pub places: Vec<(Camera, f64, f64)>,
+    /// With a control point: the place it picked from `places` before re-solving.
+    pub picked: Option<Camera>,
 }
 
 /// A pose-fitting method under test. It must not look at anything but the problem and the
@@ -158,6 +170,11 @@ pub struct Estimate {
 pub trait Method: Sync {
     fn name(&self) -> &'static str;
     fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String>;
+    /// A diagnostic line about the truth (e.g. the method's score there), printed with
+    /// `BENCH_DIAG=1`; never part of the estimate.
+    fn diagnose(&self, _p: &Problem, _truth: &Truth, _terrain: &Terrain) -> Option<String> {
+        None
+    }
 }
 
 /// Registered methods: add new ones here.
@@ -174,17 +191,28 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         }));
     }
     Some(match name {
+        "dense" => Box::new(Dense),
+        "combo" => Box::new(ComboMethod { name: "combo", fast: true, ctrl_search: false }),
+        "combo-ctrl" => Box::new(ComboMethod { name: "combo-ctrl", fast: true, ctrl_search: true }),
+        "combo-slow" => Box::new(ComboMethod { name: "combo-slow", fast: false, ctrl_search: false }),
         "ladder" => Box::new(Ladder),
         "location" => Box::new(Location),
         "solve" => Box::new(PlainSolve),
+        "vote" => Box::new(Vote { name: "vote", verify: 4, refine: true }),
+        "vote-norefine" => Box::new(Vote { name: "vote-norefine", verify: 6, refine: false }),
+        "vote-k8" => Box::new(Vote { name: "vote-k8", verify: 8, refine: true }),
         _ => return None,
     })
 }
 
-pub const METHOD_NAMES: [&str; 13] = [
+pub const METHOD_NAMES: [&str; 20] = [
     "ladder",
     "location",
     "solve",
+    "dense",
+    "combo",
+    "combo-slow",
+    "combo-ctrl",
     "anneal",
     "anneal-k1",
     "anneal-k3",
@@ -195,6 +223,9 @@ pub const METHOD_NAMES: [&str; 13] = [
     "anneal-y9",
     "anneal-vert",
     "anneal-noblur",
+    "vote",
+    "vote-norefine",
+    "vote-k8",
 ];
 
 /// The search input every baseline shares.
@@ -228,6 +259,8 @@ impl Method for Ladder {
         Ok(Estimate {
             camera: r.solved.camera,
             score_px: Some(r.score_px),
+            places: Vec::new(),
+            picked: None,
         })
     }
 }
@@ -253,7 +286,87 @@ impl Method for Location {
         Ok(Estimate {
             camera: r.solved.camera,
             score_px: Some(r.score_px),
+            places: Vec::new(),
+            picked: None,
         })
+    }
+}
+
+/// The `dense` method's options for a problem; `DENSE_*` environment variables override
+/// some of them for experiments (`DENSE_SPACING`, `DENSE_BINS`, `DENSE_STEP`,
+/// `DENSE_SEEDS`, `DENSE_FINALISTS`).
+fn dense_options(p: &Problem) -> DenseOptions {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    let d = DenseOptions::default();
+    DenseOptions {
+        radius_m: p.radius_m,
+        spacing_m: env("DENSE_SPACING").unwrap_or(d.spacing_m),
+        screen_bins_coarse: env("DENSE_BINS").unwrap_or(d.screen_bins_coarse),
+        screen_step_coarse: env("DENSE_STEP").unwrap_or(d.screen_step_coarse),
+        lm_screen: env("DENSE_LM").map_or(d.lm_screen, |v| v as usize),
+        refine_seeds: env("DENSE_SEEDS").map_or(d.refine_seeds, |v| v as usize),
+        finalists: env("DENSE_FINALISTS").map_or(d.finalists, |v| v as usize),
+        ..d
+    }
+}
+
+/// Dense skyline-only screening of positions × heights, then LM on the best
+/// ([`search_dense`]), within the case radius.
+struct Dense;
+
+impl Method for Dense {
+    fn name(&self) -> &'static str {
+        "dense"
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let r = search_dense(
+            &altitude_input(p, terrain, &h),
+            &dense_options(p),
+        )
+        .map_err(|e| e.to_string())?;
+        if std::env::var_os("DENSE_DEBUG").is_some() {
+            let best = r.screened.iter().map(|s| s.score_px).fold(f64::INFINITY, f64::min);
+            eprintln!(
+                "dense: {} screened in {} marches (best {best:.2} px), {} polish solves, final {:.2} px at {:.0} m AGL, moved {:.0} m",
+                r.screened.len(),
+                r.marches,
+                r.polish_solves,
+                r.score_px,
+                r.agl_m,
+                r.moved_m
+            );
+        }
+        Ok(Estimate {
+            camera: r.solved.camera,
+            score_px: Some(r.score_px),
+            places: Vec::new(),
+            picked: None,
+        })
+    }
+    fn diagnose(&self, p: &Problem, truth: &Truth, terrain: &Terrain) -> Option<String> {
+        let h = HorizonOptions::default();
+        let input = altitude_input(p, terrain, &h);
+        let opts = dense_options(p);
+        let v = EnuFrame::new(p.prior.position).geodetic_to_enu(truth.camera.position);
+        let mut screens = String::new();
+        for (bins, step) in [(1.0, 1.0), (2.0, 2.0), (2.0, 5.0), (5.0, 5.0)] {
+            let o = DenseOptions {
+                screen_bins_coarse: bins,
+                screen_step_coarse: step,
+                ..opts.clone()
+            };
+            let s = screen_at(&input, &o, v.x, v.y, &[truth.agl_m]);
+            let _ = write!(
+                screens,
+                " {bins}/{step}: {:.2}",
+                s.first().map_or(f64::NAN, |s| s.score_px)
+            );
+        }
+        let (_, score) = solve_at(&input, &opts, &truth.camera);
+        Some(format!(
+            "at truth: screen (bins/step coarse){screens} px, solve {score:.2} px"
+        ))
     }
 }
 
@@ -285,6 +398,8 @@ impl Method for PlainSolve {
         let s = solve(&input, None, &solve_opts);
         Ok(Estimate {
             score_px: s.quality.skyline_rms_px,
+            places: Vec::new(),
+            picked: None,
             camera: s.camera,
         })
     }
@@ -342,6 +457,165 @@ impl Method for AnnealMethod {
         Ok(Estimate {
             camera: r.camera,
             score_px: Some(r.score_px),
+            places: Vec::new(),
+            picked: None,
+        })
+    }
+}
+
+
+/// Annealed search with fast polish renders, returning a ranked set of places
+/// ([`search_combo`]); with a control point, the set re-ranked by it and the winner
+/// re-solved ([`rerank_with_control`]). docs/experiments/combo.md.
+struct ComboMethod {
+    name: &'static str,
+    /// Use the skyline-only renderer for the polish renders.
+    fast: bool,
+    /// Use the control point (if any) inside the search instead of re-ranking with it.
+    ctrl_search: bool,
+}
+
+/// The `combo` method's options; `COMBO_*` environment variables override some of them
+/// for experiments (`COMBO_SITES`, `COMBO_BAND`, `COMBO_POLISH`, `COMBO_STACK`,
+/// `COMBO_DELTA`, `COMBO_TEMP`, `COMBO_FAST_SITES`).
+fn combo_options(p: &Problem, fast: bool, ctrl_search: bool) -> ComboOptions {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    let d = ComboOptions::default();
+    ComboOptions {
+        anneal: AnnealOptions {
+            radius_m: p.radius_m,
+            fast,
+            use_control: ctrl_search,
+            sites: env("COMBO_SITES").map_or(d.anneal.sites, |v| v as usize),
+            band_keep: env("COMBO_BAND").map_or(d.anneal.band_keep, |v| v > 0.0),
+            polish_candidates: env("COMBO_POLISH").map_or(d.anneal.polish_candidates, |v| v as usize),
+            polish_stack: env("COMBO_STACK").map_or(d.anneal.polish_stack, |v| v as usize),
+            fast_sites: env("COMBO_FAST_SITES").map_or(d.anneal.fast_sites, |v| v > 0.0),
+            polish_direct: env("COMBO_DIRECT").map_or(d.anneal.polish_direct, |v| v > 0.0),
+            ..d.anneal
+        },
+        max_delta: env("COMBO_DELTA").unwrap_or(d.max_delta),
+        temperature: env("COMBO_TEMP").unwrap_or(d.temperature),
+        ..d
+    }
+}
+
+impl Method for ComboMethod {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let input = altitude_input(p, terrain, &h);
+        let r = search_combo(&input, &combo_options(p, self.fast, self.ctrl_search)).map_err(|e| e.to_string())?;
+        if std::env::var_os("COMBO_DEBUG").is_some() {
+            eprintln!(
+                "combo: {} renders, sites {:.2} s, render {:.2} s of {:.2} s, {} finalists -> {} places, sigma {:.2} px, neff {:.2}: {}",
+                r.search.renders,
+                r.search.site_s,
+                r.search.render_s,
+                r.search.total_s,
+                r.finalists,
+                r.places.len(),
+                r.sigma_px,
+                r.neff_factor,
+                r.places
+                    .iter()
+                    .map(|q| format!("[{:.0} m AGL, score {:.2}, Δ {:.1}, w {:.2}]", q.agl_m, q.score_px, q.delta, q.weight))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+        let places: Vec<(Camera, f64, f64)> = r
+            .places
+            .iter()
+            .map(|q| (q.camera.clone(), q.weight, q.prob))
+            .collect();
+        let best = &r.places[r.best];
+        let mut est = Estimate {
+            camera: best.camera.clone(),
+            score_px: Some(best.score_px),
+            places,
+            picked: None,
+        };
+        if let (Some(c), false) = (p.control.first(), self.ctrl_search) {
+            if let Some(rr) = rerank_with_control(&input, &r, c, CONTROL_SIGMA_PX) {
+                est.picked = Some(r.places[rr.picked].camera.clone());
+                est.camera = rr.camera;
+                // With a control point the score column holds its reprojection error (px)
+                // at the final camera: a verifier of the set.
+                est.score_px = Some(rr.error_px);
+            }
+        }
+        Ok(est)
+    }
+}
+
+/// Fingerprint voting over a grid of positions × heights, best proposals verified by a
+/// solve ([`search_vote`]); docs/experiments/vote.md.
+struct Vote {
+    name: &'static str,
+    verify: usize,
+    refine: bool,
+}
+
+/// Refined proposals verified by a solve.
+pub const VOTE_SOLVES: usize = 3;
+
+/// Proposals rescored by misfit before verification.
+pub const VOTE_RESCORE: usize = 1000;
+
+/// Rings of the vote index grid (spacing = radius / rings).
+pub const VOTE_RINGS: i32 = 4;
+
+pub fn vote_options(radius_m: f64, verify: usize, refine: bool) -> VoteSearchOptions {
+    VoteSearchOptions {
+        index: IndexOptions {
+            radius_m,
+            rings: VOTE_RINGS,
+            heights_agl: INDEX_HEIGHTS_M.to_vec(),
+            stack: StackOptions::default(),
+        },
+        verify,
+        refine,
+        solves: if refine { VOTE_SOLVES } else { verify },
+        rescore: VOTE_RESCORE,
+        pitch_half_deg: 10.0,
+    }
+}
+
+impl Method for Vote {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let r = search_vote(
+            &altitude_input(p, terrain, &h),
+            &vote_options(p.radius_m, self.verify, self.refine),
+        )
+        .map_err(|e| e.to_string())?;
+        eprintln!(
+            "vote-timing index_ms {:.0} query_ms {:.0} verify_ms {:.0} refine_ms {:.0} refine_stacks {} fits {} margin {:.2} score {:.2} verified {}",
+            r.index_ms,
+            r.query_ms,
+            r.verify_ms,
+            r.refine_ms,
+            r.refine_stacks,
+            r.fits,
+            r.vote_margin,
+            r.score_px,
+            r.verified
+                .iter()
+                .map(|v| format!("[{:.0},{:.0} agl {:.0} s {:.2} rank {}]", v.en_m[0], v.en_m[1], v.agl_m, v.score_px, v.rank))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        Ok(Estimate {
+            camera: r.solved.camera,
+            score_px: Some(r.score_px),
+            places: Vec::new(),
+            picked: None,
         })
     }
 }
@@ -656,13 +930,15 @@ pub fn synth_case(
 
 /// GeoPose3K GT positions (lon, lat) where our DEM fits (terrain_px < 5 when known).
 fn anchors(a: &Args) -> Res<Vec<(f64, f64)>> {
-    let tpx = a
-        .terrain_px_from
-        .as_deref()
-        .map(read_terrain_px)
-        .transpose()?;
+    anchor_positions(&a.data, a.terrain_px_from.as_deref())
+}
+
+/// GeoPose3K GT positions (lon, lat) under `data`, only those with terrain_px < 5 when a
+/// terrain-px CSV is given.
+pub fn anchor_positions(data: &Path, terrain_px_from: Option<&Path>) -> Res<Vec<(f64, f64)>> {
+    let tpx = terrain_px_from.map(read_terrain_px).transpose()?;
     let mut out = Vec::new();
-    for d in sample_dirs(&a.data, None, Split::All)? {
+    for d in sample_dirs(data, None, Split::All)? {
         let id = d.file_name().unwrap().to_string_lossy().into_owned();
         if tpx.as_ref().is_some_and(|m| {
             !m.get(&id)
@@ -731,6 +1007,21 @@ pub struct Outcome {
     pub error: String,
     /// The estimated camera (for `--diag`).
     pub est: Option<Camera>,
+    /// Place-set metrics (methods returning a set; others: their one estimate): set size,
+    /// whether a place in it meets the success criteria, the weight on such places, and
+    /// (weight, correct) of every place, for calibration.
+    pub set_size: usize,
+    pub set_hit: bool,
+    pub w_correct: Option<f64>,
+    pub places: Vec<(f64, f64, bool)>,
+    /// Calibrated probability on correct places.
+    pub p_correct: Option<f64>,
+    /// Each place's horizontal, height and yaw error (for the CSV).
+    pub place_errs: String,
+    /// With a control point: success of the best skyline-only place, and of the place the
+    /// point picked (before re-solving).
+    pub top0_success: Option<bool>,
+    pub pick_success: Option<bool>,
 }
 
 impl Outcome {
@@ -749,7 +1040,50 @@ impl Outcome {
 }
 
 fn score(case: &Case, est: &Estimate, terrain: &Terrain) -> Outcome {
-    let (e, g) = (&est.camera, &case.truth.camera);
+    let o = score_camera(case, &est.camera, terrain);
+    let ok = |cam: &Camera| score_camera(case, cam, terrain).success(case.truth.agl_m);
+    let (set_size, set_hit, w_correct, p_correct, places, top0) = if est.places.is_empty() {
+        let s = o.success(case.truth.agl_m);
+        (1, s, None, None, Vec::new(), None)
+    } else {
+        let places: Vec<(f64, f64, bool)> =
+            est.places.iter().map(|(c, w, p)| (*w, *p, ok(c))).collect();
+        let w: f64 = places.iter().filter(|p| p.2).map(|p| p.0).sum();
+        let pc: f64 = places.iter().filter(|p| p.2).map(|p| p.1).sum();
+        (
+            places.len(),
+            places.iter().any(|p| p.2),
+            Some(w),
+            Some(pc),
+            places.clone(),
+            Some(places[0].2),
+        )
+    };
+    Outcome {
+        score_px: est.score_px,
+        set_size,
+        set_hit,
+        w_correct,
+        p_correct,
+        place_errs: est
+            .places
+            .iter()
+            .map(|(c, _, _)| {
+                let s = score_camera(case, c, terrain);
+                format!("{:.0}m/{:.0}m/{:.2}deg", s.horizontal_m, s.height_m, s.yaw_deg)
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        places,
+        top0_success: est.picked.as_ref().and(top0),
+        pick_success: est.picked.as_ref().map(ok),
+        ..o
+    }
+}
+
+/// Errors of one camera against the truth.
+fn score_camera(case: &Case, e: &Camera, terrain: &Terrain) -> Outcome {
+    let g = &case.truth.camera;
     let d = EnuFrame::new(g.position).geodetic_to_enu(e.position);
     let ground = terrain
         .elevation(e.position.lon, e.position.lat)
@@ -761,7 +1095,6 @@ fn score(case: &Case, est: &Estimate, terrain: &Terrain) -> Outcome {
         yaw_deg: wrap_deg(e.orientation.yaw - g.orientation.yaw),
         pitch_deg: wrap_deg(e.orientation.pitch - g.orientation.pitch),
         roll_deg: wrap_deg(e.orientation.roll - g.orientation.roll),
-        score_px: est.score_px,
         est: Some(e.clone()),
         ..Outcome::default()
     }
@@ -809,6 +1142,19 @@ fn run_method(
                     },
                 };
                 o.wall_ms = wall_ms;
+                if std::env::var_os("BENCH_DIAG").is_some() {
+                    if let Some(d) = m.diagnose(&case.problem, &case.truth, terrain) {
+                        eprintln!(
+                            "{} {} (offset {} m, {:.0} m AGL): est score {:.2} px, horiz {:.0} m; {d}",
+                            m.name(),
+                            case.id,
+                            case.offset_m,
+                            case.truth.agl_m,
+                            o.score_px.unwrap_or(f64::NAN),
+                            o.horizontal_m
+                        );
+                    }
+                }
                 if serial {
                     o.renders = Some(r1 - r0);
                     o.cpu_ms = c0.zip(c1).map(|(a, b)| b - a);
@@ -836,7 +1182,7 @@ fn run_method(
 const CSV_HEADER: &str =
     "suite,method,id,heldout,offset_m,true_agl_m,true_pitch_deg,skyline_points,\
 horizontal_err_m,height_err_m,height_rel_err,est_agl_m,yaw_err_deg,pitch_err_deg,roll_err_deg,\
-score_px,wall_ms,cpu_ms,renders,success,error";
+score_px,wall_ms,cpu_ms,renders,success,error,set_size,set_hit,w_correct,top0_success,pick_success,p_correct,place_errs";
 
 fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
     let num = |v: f64, p: usize| {
@@ -850,7 +1196,7 @@ fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
     let ok = !o.failed();
     let f = |v: f64, p: usize| if ok { num(v, p) } else { String::new() };
     format!(
-        "{suite},{method},{},{},{},{:.2},{:.3},{},{},{},{},{},{},{},{},{},{:.1},{},{},{},{}",
+        "{suite},{method},{},{},{},{:.2},{:.3},{},{},{},{},{},{},{},{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{}",
         c.id.replace(',', ";"),
         c.heldout,
         c.offset_m,
@@ -870,6 +1216,13 @@ fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
         o.renders.map_or(String::new(), |r| r.to_string()),
         o.success(c.truth.agl_m),
         o.error.replace([',', '\n'], ";"),
+        o.set_size,
+        o.set_hit,
+        opt(o.w_correct, 4),
+        o.top0_success.map_or(String::new(), |b| b.to_string()),
+        o.pick_success.map_or(String::new(), |b| b.to_string()),
+        opt(o.p_correct, 4),
+        o.place_errs,
     )
 }
 
@@ -922,8 +1275,9 @@ fn table_row(label: &str, sel: &[(&Case, &Outcome)]) -> String {
         100.0 * ok as f64 / sel.len() as f64
     };
     format!(
-        "| {label} | {} | {h50} / {h90} | {z50} / {z90} | {y50} / {y90} | {p50} / {p90} | {succ:.0}% | {t50} / {t90} | {r50} |\n",
-        sel.len()
+        "| {label} | {} | {h50} / {h90} | {z50} / {z90} | {y50} / {y90} | {p50} / {p90} | {succ:.0}% ({}) | {t50} / {t90} | {r50} |\n",
+        sel.len(),
+        wilson_str(ok, sel.len())
     )
 }
 
@@ -964,7 +1318,95 @@ pub fn summary(title: &str, cases: &[Case], outs: &[Outcome]) -> String {
         s,
         "\nsuccess = horizontal < 30 m and |Δh| < max(5 m, 10% AGL) and |yaw| < 1°; {failed} method errors (counted as fail)."
     );
+    s += &set_summary(cases, outs);
     s
+}
+
+/// The cases of `a.suite` (untimed).
+pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(a.gen_threads.max(1))
+        .build()?;
+    let t = Instant::now();
+    let cases = match a.suite {
+        Suite::GpGround => gp_ground_cases(a, terrain, &pool)?,
+        Suite::SynthAir => synth_air_cases(a, terrain, &pool)?,
+    };
+    eprintln!(
+        "{} cases built in {:.1} s",
+        cases.len(),
+        t.elapsed().as_secs_f64()
+    );
+    let mut cases = cases;
+    // Debugging aid: `BENCH_IDS=id1,id2` keeps only those cases.
+    if let Ok(ids) = std::env::var("BENCH_IDS") {
+        let ids: Vec<&str> = ids.split(',').collect();
+        cases.retain(|c| ids.contains(&c.id.as_str()));
+    }
+    if a.ctrl > 0 {
+        let before = cases.len();
+        cases = cases
+            .into_iter()
+            .filter_map(|c| with_control(c, terrain))
+            .collect();
+        if cases.len() < before {
+            eprintln!("{} cases without a usable control point dropped", before - cases.len());
+        }
+    }
+    Ok(cases)
+}
+
+/// Pixel noise (px, per axis) of the `--ctrl` control point.
+const CTRL_NOISE_PX: f64 = 2.0;
+
+/// Adds one control point to `case`: among the ridge points (silhouette edges, the skyline
+/// included) of the true view that are inside the image, those between the 30th and 70th
+/// percentile of distance, the one highest in the image (a peak of a mid-distance ridge).
+/// Its map point is the DEM point there; its pixel is the true projection plus 2 px of
+/// noise per axis.
+fn with_control(mut case: Case, terrain: &Terrain) -> Option<Case> {
+    let truth = &case.truth.camera;
+    let opts = HorizonOptions::for_camera(truth).reach_for_height(case.truth.agl_m);
+    let pano = Panorama::render(terrain, truth.position, truth.refraction_k, &opts);
+    let sphere = truth.sphere();
+    let margin = 20.0;
+    let mut pts: Vec<(f64, f64, LonLatAlt, [f64; 2])> = pano
+        .ridges()
+        .into_iter()
+        .filter(|r| r.d > 300.0)
+        .filter_map(|r| {
+            let (lon, lat) = sphere.destination(r.az, r.d);
+            let world = LonLatAlt::new(lon, lat, terrain.elevation(lon, lat)?);
+            let px = truth.project(world)?;
+            let inside = px[0] > margin
+                && px[1] > margin
+                && px[0] < truth.width as f64 - margin
+                && px[1] < truth.height as f64 - margin;
+            inside.then_some((r.d, r.el, world, px))
+        })
+        .collect();
+    if pts.is_empty() {
+        return None;
+    }
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (lo, hi) = (3 * pts.len() / 10, (7 * pts.len() / 10).max(3 * pts.len() / 10 + 1));
+    let &(_, _, world, px) = pts[lo..hi.min(pts.len())]
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let mut r = SplitMix::new(&format!("ctrl-{}", case.id));
+    let px = [
+        px[0] + CTRL_NOISE_PX * gauss(&mut r),
+        px[1] + CTRL_NOISE_PX * gauss(&mut r),
+    ];
+    case.problem.control = vec![ControlPoint { px, world }];
+    Some(case)
+}
+
+pub fn suite_name(a: &Args) -> &'static str {
+    match (a.suite, a.detector) {
+        (Suite::GpGround, true) => "gp-ground-detector",
+        (s, _) => s.name(),
+    }
 }
 
 pub fn run(a: Args) -> Res<()> {
@@ -986,20 +1428,9 @@ pub fn run(a: Args) -> Res<()> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(a.gen_threads.max(1))
         .build()?;
-    let t = Instant::now();
-    let cases = match a.suite {
-        Suite::GpGround => gp_ground_cases(&a, &terrain, &pool)?,
-        Suite::SynthAir => synth_air_cases(&a, &terrain, &pool)?,
-    };
-    eprintln!(
-        "{} cases built in {:.1} s",
-        cases.len(),
-        t.elapsed().as_secs_f64()
-    );
-    let suite = match (a.suite, a.detector) {
-        (Suite::GpGround, true) => "gp-ground-detector",
-        (s, _) => s.name(),
-    };
+    let cases = build_cases(&a, &terrain)?;
+    let suite = suite_name(&a);
+    let tag = if a.ctrl > 0 { format!("-ctrl{}", a.ctrl) } else { String::new() };
     std::fs::create_dir_all(&a.out_dir)?;
     for m in &methods {
         let outs = run_method(&cases, m.as_ref(), &terrain, a.threads, a.inner_threads)?;
@@ -1008,7 +1439,7 @@ pub fn run(a: Args) -> Res<()> {
             csv += &csv_line(suite, m.name(), c, o);
             csv.push('\n');
         }
-        let stem = a.out_dir.join(format!("{suite}-{}", m.name()));
+        let stem = a.out_dir.join(format!("{suite}{tag}-{}", m.name()));
         let csv_path = stem.with_extension("csv");
         std::fs::write(&csv_path, csv).map_err(|e| format!("{}: {e}", csv_path.display()))?;
         let title = format!(
@@ -1028,7 +1459,7 @@ pub fn run(a: Args) -> Res<()> {
             md_path.display()
         );
         if a.diag {
-            let path = a.out_dir.join(format!("{suite}-{}-diag.csv", m.name()));
+            let path = a.out_dir.join(format!("{suite}{tag}-{}-diag.csv", m.name()));
             std::fs::write(&path, diag_csv(&cases, &outs, &terrain, &pool))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             println!("wrote {}\n", path.display());
@@ -1131,4 +1562,153 @@ mod tests {
         let c = synth_case("air-0002", 2, &anchors, &t, 1500.0).unwrap();
         assert_ne!(a.truth.camera.position, c.truth.camera.position);
     }
+}
+
+/// Wilson score interval (95%) of `k` successes in `n`.
+pub fn wilson(k: usize, n: usize) -> (f64, f64) {
+    if n == 0 {
+        return (0.0, 1.0);
+    }
+    let (z, n_f) = (1.96f64, n as f64);
+    let p = k as f64 / n_f;
+    let d = 1.0 + z * z / n_f;
+    let c = (p + z * z / (2.0 * n_f)) / d;
+    let h = z * (p * (1.0 - p) / n_f + z * z / (4.0 * n_f * n_f)).sqrt() / d;
+    ((c - h).max(0.0), (c + h).min(1.0))
+}
+
+fn wilson_str(k: usize, n: usize) -> String {
+    let (lo, hi) = wilson(k, n);
+    format!("{:.0}–{:.0}", 100.0 * lo, 100.0 * hi)
+}
+
+/// Place-set metrics and their calibration, and the control-point re-ranking, when a method
+/// returns them.
+fn set_summary(cases: &[Case], outs: &[Outcome]) -> String {
+    let n = outs.len();
+    let mut s = String::new();
+    let has_set = outs.iter().any(|o| o.w_correct.is_some());
+    let succ = cases
+        .iter()
+        .zip(outs)
+        .filter(|(c, o)| o.success(c.truth.agl_m))
+        .count();
+    let hit = outs.iter().filter(|o| o.set_hit).count();
+    let sizes: Vec<f64> = outs.iter().map(|o| o.set_size as f64).collect();
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let _ = writeln!(s, "\n#### Place sets\n");
+    let _ = writeln!(
+        s,
+        "| n | success (top) | set_hit | set size mean / max | sets with > 1 place | mean weight on correct | mean calibrated prob. on correct | Brier (calibrated) |\n|---|---|---|---|---|---|---|---|"
+    );
+    let wc: Vec<f64> = outs.iter().map(|o| o.w_correct.unwrap_or(0.0)).collect();
+    let pc: Vec<f64> = outs.iter().map(|o| o.p_correct.unwrap_or(0.0)).collect();
+    // Brier score per case over its places plus "not found": Σ (p − correct)².
+    let brier: Vec<f64> = outs
+        .iter()
+        .filter(|o| !o.places.is_empty())
+        .map(|o| {
+            let found: f64 = o.places.iter().map(|p| p.1).sum();
+            let hit = o.places.iter().any(|p| p.2);
+            o.places
+                .iter()
+                .map(|&(_, p, c)| (p - f64::from(u8::from(c))).powi(2))
+                .sum::<f64>()
+                + (1.0 - found - f64::from(u8::from(!hit))).powi(2)
+        })
+        .collect();
+    let multi = outs.iter().filter(|o| o.set_size > 1).count();
+    let _ = writeln!(
+        s,
+        "| {n} | {}/{n} = {:.0}% ({}) | {hit}/{n} = {:.0}% ({}) | {:.2} / {:.0} | {multi} | {} | {} | {} |",
+        succ,
+        100.0 * succ as f64 / n.max(1) as f64,
+        wilson_str(succ, n),
+        100.0 * hit as f64 / n.max(1) as f64,
+        wilson_str(hit, n),
+        mean(&sizes),
+        sizes.iter().copied().fold(0.0, f64::max),
+        if has_set { format!("{:.2}", mean(&wc)) } else { "–".into() },
+        if has_set { format!("{:.2}", mean(&pc)) } else { "–".into() },
+        if brier.is_empty() { "–".into() } else { format!("{:.3}", mean(&brier)) },
+    );
+    if has_set {
+        // Top-place success split by set size: is a multi-place set a sign of ambiguity?
+        for (label, keep) in [("one place", false), ("several places", true)] {
+            let sel: Vec<_> = cases
+                .iter()
+                .zip(outs)
+                .filter(|(_, o)| !o.places.is_empty() && (o.set_size > 1) == keep)
+                .collect();
+            let k = sel.iter().filter(|(c, o)| o.success(c.truth.agl_m)).count();
+            let h = sel.iter().filter(|(_, o)| o.set_hit).count();
+            let _ = writeln!(
+                s,
+                "\nSets with {label}: {} cases, top place correct {k} ({}), set holds the truth {h}.",
+                sel.len(),
+                wilson_str(k, sel.len())
+            );
+        }
+        for (name, k) in [("relative weight", 0usize), ("calibrated probability", 1)] {
+            let _ = writeln!(
+                s,
+                "\nCalibration of the {name} (every place of every set, binned):\n\n| bin | places | mean | fraction correct |\n|---|---|---|---|"
+            );
+            for (lo, hi) in [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5), (0.5, 0.7), (0.7, 0.9), (0.9, 1.01)] {
+                let sel: Vec<(f64, bool)> = outs
+                    .iter()
+                    .flat_map(|o| o.places.iter().map(move |p| (if k == 0 { p.0 } else { p.1 }, p.2)))
+                    .filter(|&(w, _)| w >= lo && w < hi)
+                    .collect();
+                if sel.is_empty() {
+                    continue;
+                }
+                let c = sel.iter().filter(|p| p.1).count();
+                let _ = writeln!(
+                    s,
+                    "| {lo:.1}–{:.1} | {} | {:.2} | {:.2} ({}) |",
+                    hi.min(1.0),
+                    sel.len(),
+                    mean(&sel.iter().map(|p| p.0).collect::<Vec<_>>()),
+                    c as f64 / sel.len() as f64,
+                    wilson_str(c, sel.len())
+                );
+            }
+        }
+        let _ = writeln!(
+            s,
+            "\nSum over cases of the calibrated probability on correct places: {:.1}; of all probability: {:.1}; sets that hold the truth: {hit}.",
+            pc.iter().sum::<f64>(),
+            outs.iter().map(|o| o.places.iter().map(|p| p.1).sum::<f64>()).sum::<f64>()
+        );
+    }
+    let picks: Vec<(bool, bool, bool)> = cases
+        .iter()
+        .zip(outs)
+        .filter_map(|(c, o)| {
+            Some((o.top0_success?, o.pick_success?, o.success(c.truth.agl_m)))
+        })
+        .collect();
+    if !picks.is_empty() {
+        let m = picks.len();
+        let k = |f: fn(&(bool, bool, bool)) -> bool| picks.iter().filter(|p| f(p)).count();
+        let in_set: Vec<_> = picks
+            .iter()
+            .zip(outs.iter().filter(|o| o.pick_success.is_some()))
+            .filter(|(_, o)| o.set_hit)
+            .collect();
+        let pick_in = in_set.iter().filter(|(p, _)| p.1).count();
+        let _ = writeln!(
+            s,
+            "\n#### One control point\n\n| n | skyline-only best | control-point pick (no re-solve) | pick, in cases whose set holds the truth | re-solved (final) |\n|---|---|---|---|---|\n| {m} | {} ({}) | {} ({}) | {pick_in}/{} | {} ({}) |",
+            k(|p| p.0),
+            wilson_str(k(|p| p.0), m),
+            k(|p| p.1),
+            wilson_str(k(|p| p.1), m),
+            in_set.len(),
+            k(|p| p.2),
+            wilson_str(k(|p| p.2), m),
+        );
+    }
+    s
 }

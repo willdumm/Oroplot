@@ -27,6 +27,7 @@ use crate::altitude::{AltitudeInput, MIN_AGL_M};
 use crate::camera::{Camera, Orientation};
 use crate::horizon::{self, HorizonOptions, Panorama};
 use crate::lm::{self, LmOptions};
+use crate::solve::ControlPoint;
 use crate::MonoplotError;
 use geo_util::{EnuFrame, LonLatAlt};
 use nalgebra::{DVector, Vector3};
@@ -51,6 +52,14 @@ const POLISH_ROUNDS: usize = 3;
 const KEEP_PER_SITE: usize = 4;
 /// Polished candidates.
 const POLISH_CANDIDATES: usize = 3;
+/// A control point ([`AnnealOptions::use_control`]) counts as this many skyline points, with
+/// a pixel σ of [`CONTROL_SIGMA_PX`] (or the blur scale, if larger).
+const CONTROL_WEIGHT: f64 = 4.0;
+const CONTROL_SIGMA_PX: f64 = 2.0;
+/// With [`AnnealOptions::polish_all_full`], candidates within this ratio (plus margin) of
+/// the best coarse-polished score are polished at full resolution.
+const FULL_POLISH_RATIO: f64 = 1.5;
+const FULL_POLISH_MARGIN_PX: f64 = 0.5;
 
 #[derive(Debug, Clone)]
 pub struct AnnealOptions {
@@ -72,6 +81,29 @@ pub struct AnnealOptions {
     /// Blur the skylines at the levels with σ > 0 (else every level is unblurred and only
     /// the robust scale anneals).
     pub blur: bool,
+    /// Polish with the skyline-only renderer ([`crate::skyline_fast`]): each polish render
+    /// is one march at [`Self::polish_stack`] heights (from a third of the candidate's height
+    /// through it to the top), whose skyline samples make the envelope
+    /// ([`HeightPanorama::from_skylines`]); the finalists are then scored against an exact
+    /// skyline-only render at their pose. Else one full render from the top.
+    pub fast: bool,
+    pub polish_stack: usize,
+    /// Site renders as a skyline-only stack of [`Self::stack_heights`] heights (standing
+    /// height to the top) instead of one full render from the top.
+    pub fast_sites: bool,
+    pub stack_heights: usize,
+    /// Per site, also keep the best start of each settled-height band (< 30 m, 30–300 m,
+    /// ≥ 300 m) after the coarsest level, besides the best few overall.
+    pub band_keep: bool,
+    /// Distinct candidates polished.
+    pub polish_candidates: usize,
+    /// Polish every candidate to full resolution (not only the winner) and return them all
+    /// as [`AnnealResult::finalists`].
+    pub polish_all_full: bool,
+    /// Polish candidates at full resolution directly (no coarser polish first).
+    pub polish_direct: bool,
+    /// Use the first control point of the input as a residual in every solve and score.
+    pub use_control: bool,
 }
 
 impl Default for AnnealOptions {
@@ -85,8 +117,32 @@ impl Default for AnnealOptions {
             top_agl_m: 4000.0,
             normal: true,
             blur: true,
+            fast: false,
+            polish_stack: 8,
+            fast_sites: false,
+            stack_heights: 24,
+            band_keep: false,
+            polish_candidates: POLISH_CANDIDATES,
+            polish_all_full: false,
+            polish_direct: false,
+            use_control: false,
         }
     }
+}
+
+/// A polished candidate.
+#[derive(Debug, Clone)]
+pub struct Finalist {
+    pub camera: Camera,
+    pub agl_m: f64,
+    /// Mean capped vertical and search-residual misfits (px), as in [`AnnealResult`].
+    pub score_px: f64,
+    pub normal_score_px: f64,
+    /// Per observed point: vertical and image-plane normal misfit (px, NaN = no skyline),
+    /// against the candidate's last render.
+    pub misfits: Vec<[f64; 2]>,
+    /// Control-point reprojection error (px), with [`AnnealOptions::use_control`].
+    pub control_px: Option<f64>,
 }
 
 /// One annealed run: where it started, where it ended and how well it fits.
@@ -115,8 +171,13 @@ pub struct AnnealResult {
     pub renders: usize,
     /// Wall time spent rendering, and in the whole search (s).
     pub render_s: f64,
+    /// Wall time until the site starts were annealed (s): site renders and their LM.
+    pub site_s: f64,
     pub total_s: f64,
     pub trials: Vec<AnnealTrial>,
+    /// The polished candidates, best first: only the winner unless
+    /// [`AnnealOptions::polish_all_full`].
+    pub finalists: Vec<Finalist>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -226,6 +287,72 @@ impl HeightPanorama {
             bins: p.bins,
             hulls,
         }
+    }
+
+    /// The envelope from skyline-only panoramas of one horizontal position at several
+    /// altitudes (as [`crate::skyline_fast::render_skylines`] gives; same bins and sector),
+    /// lines relative to the highest of them. Each bin keeps the line of every height's
+    /// skyline sample, so the skyline is exact at those heights and, between them, misses
+    /// only samples that are on the envelope there and at no rendered height.
+    pub fn from_skylines(panos: &[Panorama]) -> Self {
+        let top = panos
+            .iter()
+            .max_by(|a, b| a.origin().alt.total_cmp(&b.origin().alt))
+            .expect("at least one panorama");
+        let z_top = top.origin().alt;
+        let bins = top.bins;
+        let hulls = (0..bins)
+            .map(|i| {
+                let az = top.bin_azimuth(i);
+                Hull::new(
+                    panos
+                        .iter()
+                        .flat_map(|p| {
+                            let re = p.sphere.effective_radius(az);
+                            let z = p.origin().alt;
+                            p.profile(i).last().and_then(move |s| {
+                                let (d, t) = (s.d as f64, (s.el as f64).tan());
+                                let (st, ct) = (d / re).sin_cos();
+                                let den = ct - t * st;
+                                (den > 0.0 && st > 0.0).then(|| {
+                                    let rh = (re + z) / den;
+                                    ((ct - (re + z_top) / rh) / st, 1.0 / (rh * st), d)
+                                })
+                            })
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let o = top.origin();
+        Self {
+            origin: o,
+            frame: EnuFrame::new(LonLatAlt::new(o.lon, o.lat, 0.0)),
+            z_top,
+            bins,
+            hulls,
+        }
+    }
+
+    /// [`Self::from_skylines`] of one march of the skyline-only renderer at `agls` above
+    /// the ground `ground` at (lon, lat), each with its own reach
+    /// ([`HorizonOptions::reach_for_height`]); bins, step and sector from `opts`.
+    pub fn render_fast(
+        terrain: &Terrain,
+        lon: f64,
+        lat: f64,
+        ground: f64,
+        agls: &[f64],
+        refraction_k: f64,
+        opts: &HorizonOptions,
+    ) -> Self {
+        let views: Vec<(f64, f64)> = agls
+            .iter()
+            .map(|&a| (ground + a, opts.reach_for_height(a).max_dist))
+            .collect();
+        let (panos, _) =
+            crate::skyline_fast::render_skylines(terrain, lon, lat, &views, refraction_k, opts);
+        Self::from_skylines(&panos)
     }
 
     /// Skyline (tan el, d) of bin `i` from altitude `z` at the site.
@@ -639,6 +766,10 @@ struct Level<'a> {
     top_agl_m: f64,
     normal: bool,
     blur: bool,
+    /// A control point used as a residual (with [`AnnealOptions::use_control`]), and the
+    /// camera (intrinsics) to project it with.
+    control: Option<&'a ControlPoint>,
+    camera: &'a Camera,
 }
 
 impl Level<'_> {
@@ -691,7 +822,55 @@ impl Level<'_> {
         };
         let m = blurred_misfits(self.hp, self.obs, pose, z, sigma_px, self.normal);
         let m: Vec<[f64; 2]> = m.iter().map(|&v| [v, v]).collect();
-        capped_mean(&m, false)
+        let sky = capped_mean(&m, false);
+        match self.control_error(pose, z) {
+            // As one more capped point, weighted like CONTROL_WEIGHT skyline points.
+            Some(e) => {
+                let w = CONTROL_WEIGHT;
+                (sky * m.len() as f64 + w * e.min(SCORE_CAP_PX))
+                    / (m.len() as f64 + w)
+            }
+            None => sky,
+        }
+    }
+
+    /// Pixel offset (px) of the control point's projection from its observed pixel.
+    fn control_error(&self, pose: &Pose, z: f64) -> Option<f64> {
+        let c = self.control?;
+        let q = self
+            .hp
+            .frame
+            .enu_to_geodetic(&Vector3::new(pose.en[0], pose.en[1], 0.0));
+        let cam = self.camera.with_pose(
+            LonLatAlt::new(q.lon, q.lat, z),
+            Orientation::new(pose.yaw, pose.pitch, pose.roll),
+        );
+        Some(cam.project(c.world).map_or(SCORE_CAP_PX * 10.0, |p| {
+            (p[0] - c.px[0]).hypot(p[1] - c.px[1])
+        }))
+    }
+
+    /// Control-point residuals (x, y), each over a σ that is the click noise or the blur
+    /// scale, whichever is larger.
+    fn control_residuals(&self, pose: &Pose, z: f64, sigma_px: f64) -> Option<[f64; 2]> {
+        let c = self.control?;
+        let q = self
+            .hp
+            .frame
+            .enu_to_geodetic(&Vector3::new(pose.en[0], pose.en[1], 0.0));
+        let cam = self.camera.with_pose(
+            LonLatAlt::new(q.lon, q.lat, z),
+            Orientation::new(pose.yaw, pose.pitch, pose.roll),
+        );
+        let s = sigma_px.max(CONTROL_SIGMA_PX);
+        let k = CONTROL_WEIGHT.sqrt();
+        Some(match cam.project(c.world) {
+            Some(p) => [
+                k * cauchy((p[0] - c.px[0]) / s, 3.0),
+                k * cauchy((p[1] - c.px[1]) / s, 3.0),
+            ],
+            None => [k * cauchy(100.0, 3.0); 2],
+        })
     }
 
     /// One LM at blur `sigma_deg`, reparameterised along the pitch/height and
@@ -777,6 +956,9 @@ impl Level<'_> {
                 (p.l - 50f64.ln()) / 5.0,
                 (agl - self.top_agl_m).max(0.0) / (0.05 * self.top_agl_m),
             ]);
+            if let Some(c) = self.control_residuals(&p, z, sigma_px) {
+                r.extend(c);
+            }
             DVector::from_vec(r)
         };
         let out = lm::minimize(
@@ -823,6 +1005,52 @@ struct Cand {
     /// vertical one.
     score: f64,
     vertical: f64,
+    /// Per-point misfits (vertical, normal) at σ = 0.
+    misfits: Vec<[f64; 2]>,
+    /// Control-point reprojection error (px), with [`AnnealOptions::use_control`].
+    control_px: Option<f64>,
+}
+
+/// Geometric ladder of `n` heights (m) from `lo` to `hi`.
+fn geometric(lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    let n = n.max(2);
+    (0..n)
+        .map(|k| lo * (hi / lo).powf(k as f64 / (n - 1) as f64))
+        .collect()
+}
+
+/// Heights (m) of a polish stack for a candidate at `agl` rendered up to `top`: `n` heights
+/// from a third of `agl` through `agl` itself (so the envelope is exact where the candidate
+/// starts) to `top`.
+fn polish_stack(agl: f64, top: f64, n: usize) -> Vec<f64> {
+    let agl = agl.clamp(MIN_AGL_M, top);
+    let below = (n / 2).max(2);
+    let mut h = geometric((agl / 3.0).max(MIN_AGL_M), agl, below);
+    h.extend(geometric(agl, top, (n + 1 - below).max(2)).into_iter().skip(1));
+    h.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    h
+}
+
+/// A mean capped skyline misfit over `n` points with the control-point error `e` (px)
+/// added as [`CONTROL_WEIGHT`] more capped points.
+fn with_control(score: f64, n: usize, e: Option<f64>) -> f64 {
+    match e {
+        Some(e) => {
+            (score * n as f64 + CONTROL_WEIGHT * e.min(SCORE_CAP_PX)) / (n as f64 + CONTROL_WEIGHT)
+        }
+        None => score,
+    }
+}
+
+/// Settled-height band of a candidate (for [`AnnealOptions::band_keep`]).
+fn band(agl: f64) -> usize {
+    if agl < 30.0 {
+        0
+    } else if agl < 300.0 {
+        1
+    } else {
+        2
+    }
 }
 
 /// Searches position, height and orientation (see the module docs).
@@ -856,8 +1084,10 @@ pub fn search_anneal(
     // Time spent rendering (s), for the render/solve split.
     let render_s = std::cell::Cell::new(0.0);
     let t_start = std::time::Instant::now();
-    // Renders a height panorama at (lon, lat) from `top_agl` above the ground there.
-    let render = |q: LonLatAlt, top_agl: f64, coarse: f64, yaw: f64, pitch: f64| {
+    // Renders a height panorama at (lon, lat) from `top_agl` above the ground there: one
+    // full render from the top, or with `stack` (heights above the ground, the top last)
+    // one march of the skyline-only renderer at those heights.
+    let render = |q: LonLatAlt, top_agl: f64, stack: Option<Vec<f64>>, coarse: f64, yaw: f64, pitch: f64| {
         let ground = input.terrain.elevation(q.lon, q.lat)?;
         let origin = LonLatAlt::new(q.lon, q.lat, ground + top_agl);
         let cam = input.prior.with_pose(origin, Orientation::new(yaw, pitch, o.roll));
@@ -865,15 +1095,27 @@ pub fn search_anneal(
         let sector = (search < 180.0)
             .then(|| horizon::camera_sector(&cam, search.to_radians()))
             .flatten();
-        let full = input.horizon.reach_for_height(top_agl);
-        let h = HorizonOptions {
-            bins: (full.bins as f64 / coarse).ceil() as usize,
-            rel_step: full.rel_step * coarse,
+        let base = HorizonOptions {
+            bins: (input.horizon.bins as f64 / coarse).ceil() as usize,
+            rel_step: input.horizon.rel_step * coarse,
             sector,
-            ..full
+            ..*input.horizon
         };
         let t = std::time::Instant::now();
-        let hp = HeightPanorama::render(input.terrain, origin, input.prior.refraction_k, &h);
+        let hp = if let Some(agls) = stack {
+            HeightPanorama::render_fast(
+                input.terrain,
+                q.lon,
+                q.lat,
+                ground,
+                &agls,
+                input.prior.refraction_k,
+                &base,
+            )
+        } else {
+            let h = base.reach_for_height(top_agl);
+            HeightPanorama::render(input.terrain, origin, input.prior.refraction_k, &h)
+        };
         render_s.set(render_s.get() + t.elapsed().as_secs_f64());
         Some(hp)
     };
@@ -895,6 +1137,8 @@ pub fn search_anneal(
                 top_agl_m: $top,
                 normal: opts.normal,
                 blur: opts.blur,
+                control: if opts.use_control { input.control.first() } else { None },
+                camera: input.prior,
             }
         }};
     }
@@ -902,6 +1146,7 @@ pub fn search_anneal(
         let ground = lv.ground(pose.en);
         let agl = agl_of(pose.l);
         let m = point_misfits(lv.hp, &obs, &pose, ground + agl);
+        let control_px = lv.control_error(&pose, ground + agl);
         let pos = lv
             .hp
             .frame
@@ -910,8 +1155,10 @@ pub fn search_anneal(
             pose,
             pos: LonLatAlt::new(pos.lon, pos.lat, ground + agl),
             agl,
-            score: capped_mean(&m, opts.normal),
+            score: with_control(capped_mean(&m, opts.normal), m.len(), control_px),
             vertical: capped_mean(&m, false),
+            misfits: m,
+            control_px,
         }
     };
 
@@ -930,7 +1177,15 @@ pub fn search_anneal(
     let mut cands: Vec<Cand> = Vec::new();
     for (si, en) in sites(opts.sites, opts.radius_m).into_iter().enumerate() {
         let q = prior_frame.enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
-        let Some(hp) = render(q, opts.top_agl_m, SITE_COARSE, o.yaw, o.pitch) else {
+        let Some(hp) = render(
+            q,
+            opts.top_agl_m,
+            opts.fast_sites
+                .then(|| geometric(1.6, opts.top_agl_m, opts.stack_heights)),
+            SITE_COARSE,
+            o.yaw,
+            o.pitch,
+        ) else {
             continue;
         };
         renders += 1;
@@ -954,18 +1209,33 @@ pub fn search_anneal(
         }
         starts.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mut kept: Vec<(Pose, f64, f64, f64)> = Vec::new();
-        for s in starts {
-            if kept.len() == KEEP_PER_SITE {
-                break;
-            }
-            let dup = kept.iter().any(|k| {
+        let dup = |kept: &[(Pose, f64, f64, f64)], s: &(Pose, f64, f64, f64)| {
+            kept.iter().any(|k| {
                 horizon::angle_between(k.0.yaw.to_radians(), s.0.yaw.to_radians())
                     < 0.5f64.to_radians()
                     && (k.0.l - s.0.l).abs() < 0.1
                     && (k.0.en[0] - s.0.en[0]).hypot(k.0.en[1] - s.0.en[1]) < 30.0
-            });
-            if !dup {
-                kept.push(s);
+            })
+        };
+        for s in &starts {
+            if kept.len() == KEEP_PER_SITE {
+                break;
+            }
+            if !dup(&kept, s) {
+                kept.push(*s);
+            }
+        }
+        if opts.band_keep {
+            // The best of each settled-height band, if not kept already (`starts` is sorted).
+            for b in 0..3 {
+                if kept.iter().any(|k| band(agl_of(k.0.l)) == b) {
+                    continue;
+                }
+                if let Some(s) = starts.iter().find(|s| band(agl_of(s.0.l)) == b) {
+                    if !dup(&kept, s) {
+                        kept.push(*s);
+                    }
+                }
             }
         }
         for (pose, _, y0, h0) in kept {
@@ -988,6 +1258,7 @@ pub fn search_anneal(
         return Err(MonoplotError::NoTerrain(p.lon, p.lat));
     }
 
+    let site_s = t_start.elapsed().as_secs_f64();
     // 2. Polish the best few distinct candidates: re-render where each settled (just above
     //    its height) and anneal the finer levels again until it stays put.
     cands.sort_by(|a, b| a.score.total_cmp(&b.score));
@@ -996,9 +1267,11 @@ pub fn search_anneal(
         [v.x, v.y]
     };
     let mut picked: Vec<Cand> = Vec::new();
+    let mut rest: Vec<Cand> = Vec::new();
     for c in cands {
-        if picked.len() == POLISH_CANDIDATES {
-            break;
+        if picked.len() == opts.polish_candidates {
+            rest.push(c);
+            continue;
         }
         let (a, ya) = (en_of(&c), c.pose.yaw);
         if picked.iter().all(|k| {
@@ -1011,6 +1284,17 @@ pub fn search_anneal(
             picked.push(c);
         }
     }
+    if opts.band_keep {
+        // Also polish the best candidate of each settled-height band that has none yet.
+        for b in 0..3 {
+            if picked.iter().any(|k| band(k.agl) == b) {
+                continue;
+            }
+            if let Some(c) = rest.iter().find(|c| band(c.agl) == b) {
+                picked.push(c.clone());
+            }
+        }
+    }
     let fine: Vec<f64> = sig
         .iter()
         .copied()
@@ -1020,7 +1304,14 @@ pub fn search_anneal(
         let mut c = c;
         for round in 0..POLISH_ROUNDS {
             let top = (1.5 * c.agl).max(c.agl + 150.0);
-            let Some(hp) = render(c.pos, top, coarse, c.pose.yaw, c.pose.pitch) else {
+            let Some(hp) = render(
+                c.pos,
+                top,
+                opts.fast.then(|| polish_stack(c.agl, top, opts.polish_stack)),
+                coarse,
+                c.pose.yaw,
+                c.pose.pitch,
+            ) else {
                 break;
             };
             *renders += 1;
@@ -1047,6 +1338,7 @@ pub fn search_anneal(
         c
     };
     let mut best: Option<Cand> = None;
+    let mut polished: Vec<Cand> = Vec::new();
     for c in picked {
         if best
             .as_ref()
@@ -1054,20 +1346,83 @@ pub fn search_anneal(
         {
             continue;
         }
-        let c = polish(c, POLISH_COARSE, &mut renders);
+        let c = polish(
+            c,
+            if opts.polish_direct { 1.0 } else { POLISH_COARSE },
+            &mut renders,
+        );
         if best.as_ref().is_none_or(|b| c.score < b.score) {
-            best = Some(c);
+            best = Some(c.clone());
         }
+        polished.push(c);
     }
     let best = best.expect("at least one candidate");
-    let best = polish(best, 1.0, &mut renders);
+    let mut finals: Vec<Cand> = if opts.polish_all_full {
+        // Every candidate near the best goes to full resolution, so their scores compare.
+        polished
+            .into_iter()
+            .filter(|c| c.score <= FULL_POLISH_RATIO * best.score + FULL_POLISH_MARGIN_PX)
+            .map(|c| if opts.polish_direct { c } else { polish(c, 1.0, &mut renders) })
+            .collect()
+    } else {
+        vec![polish(best, 1.0, &mut renders)]
+    };
+    if opts.fast {
+        // The polish envelopes are exact only at their stack's heights: score each finalist
+        // against an exact skyline-only render at its pose (identical to a full render's).
+        for c in &mut finals {
+            let cam = input.prior.with_pose(
+                c.pos,
+                Orientation::new(c.pose.yaw, c.pose.pitch, c.pose.roll),
+            );
+            let search = input.solve.yaw_search_deg.min(10.0) + 3.0;
+            let h = HorizonOptions {
+                sector: horizon::camera_sector(&cam, search.to_radians()),
+                ..input.horizon.reach_for_height(c.agl)
+            };
+            let t = std::time::Instant::now();
+            let pano = crate::skyline_fast::render_skyline(
+                input.terrain,
+                c.pos,
+                input.prior.refraction_k,
+                &h,
+            );
+            render_s.set(render_s.get() + t.elapsed().as_secs_f64());
+            renders += 1;
+            let hp = HeightPanorama::from_skylines(std::slice::from_ref(&pano));
+            let pose = Pose {
+                en: [0.0, 0.0],
+                ..c.pose
+            };
+            let m = point_misfits(&hp, &obs, &pose, c.pos.alt);
+            c.score = with_control(capped_mean(&m, opts.normal), m.len(), c.control_px);
+            c.vertical = capped_mean(&m, false);
+            c.misfits = m;
+        }
+    }
+    finals.sort_by(|a, b| a.score.total_cmp(&b.score));
+    let camera_of = |c: &Cand| {
+        let po = c.pose;
+        input.prior.with_pose(
+            c.pos,
+            Orientation::new(po.yaw.rem_euclid(360.0), po.pitch, po.roll),
+        )
+    };
+    let finalists: Vec<Finalist> = finals
+        .iter()
+        .map(|c| Finalist {
+            camera: camera_of(c),
+            agl_m: c.agl,
+            score_px: c.vertical,
+            normal_score_px: if opts.normal { c.score } else { f64::NAN },
+            misfits: c.misfits.clone(),
+            control_px: c.control_px,
+        })
+        .collect();
+    let best = &finals[0];
 
     // The scores are against the winner's last (full-resolution) render.
-    let po = best.pose;
-    let camera = input.prior.with_pose(
-        best.pos,
-        Orientation::new(po.yaw.rem_euclid(360.0), po.pitch, po.roll),
-    );
+    let camera = camera_of(best);
     let moved = prior_frame.geodetic_to_enu(best.pos);
     Ok(AnnealResult {
         camera,
@@ -1077,8 +1432,10 @@ pub fn search_anneal(
         moved_m: moved.x.hypot(moved.y),
         renders,
         render_s: render_s.get(),
+        site_s,
         total_s: t_start.elapsed().as_secs_f64(),
         trials,
+        finalists,
     })
 }
 

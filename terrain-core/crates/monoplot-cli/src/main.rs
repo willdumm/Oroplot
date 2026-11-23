@@ -1,6 +1,7 @@
 //! `monoplot-cli`: desktop developer tool for the monoplotting engine.
 
 mod bench_pose;
+mod bench_skyline;
 mod common;
 mod draw;
 mod elevation;
@@ -11,6 +12,7 @@ mod render;
 mod solve;
 mod synth;
 mod synth_photo;
+mod vote_probe;
 
 use clap::{Parser, Subcommand};
 
@@ -43,8 +45,12 @@ enum Cmd {
     SynthPhoto(synth_photo::Args),
     /// Benchmark joint location / height / pose methods on fixed case suites.
     BenchPose(bench_pose::Args),
+    /// Time and check the skyline-only renderer against the full panorama renderer.
+    BenchSkyline(bench_skyline::Args),
     /// Evaluate against the GeoPose3K dataset (local data only).
     EvalGeopose3k(geopose3k::Args),
+    /// Diagnostics of skyline-fingerprint voting on the bench-pose cases (uses the truth).
+    VoteProbe(vote_probe::Args),
 }
 
 fn main() {
@@ -59,6 +65,8 @@ fn main() {
         Cmd::SynthPhoto(a) => synth_photo::run(a),
         Cmd::EvalGeopose3k(a) => geopose3k::run(a),
         Cmd::BenchPose(a) => bench_pose::run(a),
+        Cmd::BenchSkyline(a) => bench_skyline::run(a),
+        Cmd::VoteProbe(a) => vote_probe::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

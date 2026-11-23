@@ -229,6 +229,34 @@ pub(crate) fn fit_site(
     from: Option<&SolvedCamera>,
     coarse: f64,
 ) -> Fit {
+    fit_site_with(input, site, from, coarse, &Panorama::render)
+}
+
+/// A panorama renderer: [`Panorama::render`] or a skyline-only one.
+pub(crate) type Render<'r> = dyn Fn(&Terrain, LonLatAlt, f64, &HorizonOptions) -> Panorama + 'r;
+
+/// [`fit_site`] with its panoramas from `render`.
+pub(crate) fn fit_site_with(
+    input: &AltitudeInput<'_>,
+    site: &Site,
+    from: Option<&SolvedCamera>,
+    coarse: f64,
+    render: &Render<'_>,
+) -> Fit {
+    let (cam, h_opts) = site_view(input, site, from, coarse);
+    let pano = (!input.skyline.is_empty())
+        .then(|| render(input.terrain, cam.position, cam.refraction_k, &h_opts));
+    fit_on(input, site, from, &cam, pano.as_ref())
+}
+
+/// The camera a fit at `site` starts from (orientation from `from`, else the prior) and
+/// the options of its panorama.
+pub(crate) fn site_view(
+    input: &AltitudeInput<'_>,
+    site: &Site,
+    from: Option<&SolvedCamera>,
+    coarse: f64,
+) -> (Camera, HorizonOptions) {
     let cam = input.prior.with_pose(
         LonLatAlt::new(site.lon, site.lat, site.ground + site.agl),
         from.map_or(input.prior.orientation, |f| f.camera.orientation),
@@ -244,8 +272,17 @@ pub(crate) fn fit_site(
         sector,
         ..full
     };
-    let pano = (!input.skyline.is_empty())
-        .then(|| Panorama::render(input.terrain, cam.position, cam.refraction_k, &h_opts));
+    (cam, h_opts)
+}
+
+/// The solve of [`fit_site`] against a panorama rendered from `cam` (see [`site_view`]).
+pub(crate) fn fit_on(
+    input: &AltitudeInput<'_>,
+    site: &Site,
+    from: Option<&SolvedCamera>,
+    cam: &Camera,
+    pano: Option<&Panorama>,
+) -> Fit {
     // A searched height has a weak prior, a third of the height; a held one a tight one.
     let sigma = PoseSigma {
         horizontal_m: site.horizontal_m.unwrap_or(input.sigma.horizontal_m),
@@ -261,11 +298,11 @@ pub(crate) fn fit_site(
         ..*input.solve
     };
     let solve_input = SolveInput {
-        prior: &cam,
+        prior: cam,
         sigma,
         control: input.control,
         skyline: input.skyline,
-        panorama: pano.as_ref(),
+        panorama: pano,
     };
     let mut solved = solve::solve(&solve_input, from.map(|f| &f.camera), &solve_opts);
     // Heights are relative to the ground below where the solve settled. Underground (or
@@ -286,7 +323,7 @@ pub(crate) fn fit_site(
             .with_pose(LonLatAlt::new(q.lon, q.lat, alt), solved.camera.orientation);
     }
     Fit {
-        score: score(&solved, input.skyline, pano.as_ref(), input.solve),
+        score: score(&solved, input.skyline, pano, input.solve),
         rendered: cam.position,
         rendered_agl: site.agl,
         agl: alt - ground,
