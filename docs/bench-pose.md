@@ -68,6 +68,9 @@ yaw/pitch/roll error (°), the method's own misfit score, wall time (ms), proces
 
 **Success** = horizontal < 30 m and |Δh| < max(5 m, 10% of the true height above ground)
 and |yaw| < 1°. A method error counts as a failure (and as +∞ in the quantiles).
+The summary and the CSV (`success_hy`) also give **horiz + yaw**: the same without the
+height test (on `gp-ground` with control points, the points' heights come from our DEM,
+which can be several metres off the true altitude).
 
 The summary (printed, and written as `<suite>-<method>.md`) has median / p90 of
 horizontal error, |Δh|, |yaw| and |pitch|, the success rate, median / p90 wall time and
@@ -113,6 +116,9 @@ $B bench-pose $COMMON --suite gp-ground --n 40 --method mine --out-dir OUT
 $B bench-pose $COMMON --suite synth-air --n 40 --method mine --out-dir OUT
 # variants: --detector (gp-ground), --split dev|heldout, --radius 1500, --method a,b,c,
 #   --diag (estimate vs truth misfits under several residuals; see experiments/anneal.md)
+#   --offsets 0,300,2000 (prior offsets, m), --ctrl K --ctrl-place ridge|mixed (K control
+#   points), --ctrl-outlier (one of them wrong), --no-skyline, --prior-alt none|gps,
+#   --fisher (Fisher-information σ table at the true pose; see experiments/ctrl.md)
 ```
 
 The baselines below were run exactly so, with `--method solve,ladder,location`, one

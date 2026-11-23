@@ -24,6 +24,8 @@ use monoplot::combo::{rerank_with_control, search_combo, ComboOptions, CONTROL_S
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
 use monoplot::dense::{screen_at, search_dense, solve_at, DenseOptions};
 use monoplot::location::{search_location, LocationOptions};
+use monoplot::ctrl::{information_at, observability, solve_ctrl, CtrlInput, CtrlOptions, HeightMode, UNOBSERVABLE};
+use monoplot::project::unproject;
 use monoplot::solve::{solve, SolveInput};
 use monoplot::vote::{search_vote, IndexOptions, StackOptions, VoteSearchOptions, INDEX_HEIGHTS_M};
 use monoplot::{
@@ -37,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
-use terrain::Terrain;
+use terrain::{RayCastOptions, Terrain};
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
@@ -86,10 +88,45 @@ pub struct Args {
     /// true camera under several residuals (two extra renders per case, not timed).
     #[arg(long)]
     pub diag: bool,
-    /// Give each case this many control points (0 or 1): a visible mid-distance ridge or
-    /// peak point of the true view, its pixel with 2 px noise.
+    /// Give each case this many control points, each pixel with 2 px noise (see
+    /// `--ctrl-place`).
     #[arg(long, default_value_t = 0)]
     pub ctrl: usize,
+    /// Where the control points are: `ridge` (one visible mid-distance ridge or peak point;
+    /// only with `--ctrl 1`) or `mixed` (points of the true view spread over the image
+    /// below the skyline; gp-ground takes them from the depth map, heights from our DEM).
+    #[arg(long, value_enum, default_value_t = CtrlPlace::Ridge)]
+    pub ctrl_place: CtrlPlace,
+    /// Make one control point (the last) a gross outlier: its map point moved 300–1000 m.
+    #[arg(long)]
+    pub ctrl_outlier: bool,
+    /// Drop the observed skyline (control points only).
+    #[arg(long)]
+    pub no_skyline: bool,
+    /// Start offsets (m) of the prior, comma separated (default 0,100,300,1000).
+    #[arg(long, value_delimiter = ',')]
+    pub offsets: Option<Vec<f64>>,
+    /// The prior's altitude: `none` (1.6 m above the DEM at the prior, i.e. unknown) or
+    /// `gps` (the true altitude plus 10 m Gaussian noise).
+    #[arg(long, value_enum, default_value_t = PriorAlt::None)]
+    pub prior_alt: PriorAlt,
+    /// Instead of running methods, write `<suite><tag>-fisher.md`: median σ at the true
+    /// pose for the first K ∈ {1, 2, 3, 4, 6} control points, with and without the
+    /// skyline and the ground constraint (needs `--ctrl 6 --ctrl-place mixed`).
+    #[arg(long)]
+    pub fisher: bool,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtrlPlace {
+    Ridge,
+    Mixed,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorAlt {
+    None,
+    Gps,
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +148,12 @@ impl Suite {
 
 /// Start offsets (m) of the prior from the true horizontal position.
 pub const OFFSETS_M: [f64; 4] = [0.0, 100.0, 300.0, 1000.0];
+static OFFSETS: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+
+/// The start offsets of this run (`--offsets`, else [`OFFSETS_M`]).
+pub fn offsets() -> &'static [f64] {
+    OFFSETS.get().map_or(&OFFSETS_M, |v| v.as_slice())
+}
 /// Height above the DEM of every prior (m): the height is unknown to the method.
 pub const PRIOR_AGL_M: f64 = 1.6;
 /// Starting heights of the `location` baseline (as in the web demo).
@@ -122,12 +165,15 @@ const DEFAULT_N: usize = 40;
 pub struct Problem {
     /// Observed skyline points `[x, y]` (px).
     pub skyline: Vec<[f64; 2]>,
-    /// Control points (empty in both current suites).
+    /// Control points (`--ctrl`; none by default).
     pub control: Vec<ControlPoint>,
     /// Prior camera: intrinsics and image size are exact; the position is the prior's,
-    /// [`PRIOR_AGL_M`] above the DEM there (the height is unknown); orientation is a
-    /// perturbed compass/IMU reading.
+    /// [`PRIOR_AGL_M`] above the DEM there (the height is unknown) unless `alt_known`;
+    /// orientation is a perturbed compass/IMU reading.
     pub prior: Camera,
+    /// The prior's altitude is a GPS reading (`--prior-alt gps`, σ 10 m) rather than a
+    /// placeholder.
+    pub alt_known: bool,
     pub sigma: PoseSigma,
     /// The true position is within this distance of the prior (m).
     pub radius_m: f64,
@@ -197,7 +243,11 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         "combo-slow" => Box::new(ComboMethod { name: "combo-slow", fast: false, ctrl_search: false }),
         "ladder" => Box::new(Ladder),
         "location" => Box::new(Location),
-        "solve" => Box::new(PlainSolve),
+        "solve" => Box::new(PlainSolve { name: "solve", position: PositionMode::Free }),
+        "solve-auto" => Box::new(PlainSolve { name: "solve-auto", position: PositionMode::Auto }),
+        "ctrl" => Box::new(CtrlMethod { name: "ctrl", ground: false, combo: false }),
+        "ctrl-ground" => Box::new(CtrlMethod { name: "ctrl-ground", ground: true, combo: false }),
+        "ctrl-combo" => Box::new(CtrlMethod { name: "ctrl-combo", ground: false, combo: true }),
         "vote" => Box::new(Vote { name: "vote", verify: 4, refine: true }),
         "vote-norefine" => Box::new(Vote { name: "vote-norefine", verify: 6, refine: false }),
         "vote-k8" => Box::new(Vote { name: "vote-k8", verify: 8, refine: true }),
@@ -205,7 +255,11 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 20] = [
+pub const METHOD_NAMES: [&str; 24] = [
+    "solve-auto",
+    "ctrl",
+    "ctrl-ground",
+    "ctrl-combo",
     "ladder",
     "location",
     "solve",
@@ -370,12 +424,89 @@ impl Method for Dense {
     }
 }
 
-/// One skyline solve from the prior with the position free: a cheap reference.
-struct PlainSolve;
+/// The information-following control-point solve ([`solve_ctrl`]; docs/experiments/ctrl.md).
+/// Height: on the ground (`ground`), the GPS altitude when the problem has one, else
+/// unknown. With `combo`, the places of a [`search_combo`] are extra starting poses.
+struct CtrlMethod {
+    name: &'static str,
+    ground: bool,
+    combo: bool,
+}
+
+impl Method for CtrlMethod {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let starts: Vec<Camera> = if self.combo && !p.skyline.is_empty() {
+            let input = altitude_input(p, terrain, &h);
+            let r = search_combo(&input, &combo_options(p, true, false)).map_err(|e| e.to_string())?;
+            r.places.iter().map(|q| q.camera.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let height = if self.ground {
+            HeightMode::Ground
+        } else if p.alt_known {
+            HeightMode::Prior
+        } else {
+            HeightMode::Unknown
+        };
+        let sigma = PoseSigma {
+            vertical_m: if p.alt_known { GPS_ALT_SIGMA_M } else { p.sigma.vertical_m },
+            ..p.sigma
+        };
+        let r = solve_ctrl(
+            &CtrlInput {
+                terrain,
+                prior: &p.prior,
+                sigma,
+                control: &p.control,
+                skyline: &p.skyline,
+                horizon: &h,
+                solve: &p.solve,
+                starts: &starts,
+            },
+            &CtrlOptions {
+                height,
+                radius_m: p.radius_m,
+                ..CtrlOptions::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        if std::env::var_os("CTRL_BENCH_DEBUG").is_some() {
+            eprintln!(
+                "ctrl: source {:?}, {} hypotheses, {} renders, score {:.2} px, data σ {:?}, priors {:?} + {} pos, conflict {}",
+                r.source,
+                r.hypotheses,
+                r.renders,
+                r.score_px,
+                r.data_sigma.map(|v| (v * 100.0).round() / 100.0),
+                r.priors_kept,
+                r.position_priors_kept,
+                r.prior_conflict
+            );
+        }
+        Ok(Estimate {
+            camera: r.solved.camera,
+            score_px: Some(r.score_px),
+            places: Vec::new(),
+            picked: None,
+        })
+    }
+}
+
+/// One solve from the prior ([`solve`]): `solve` with the position free (a cheap reference),
+/// `solve-auto` with it solved only with ≥ 3 inlier control points (the session default).
+struct PlainSolve {
+    name: &'static str,
+    position: PositionMode,
+}
 
 impl Method for PlainSolve {
     fn name(&self) -> &'static str {
-        "solve"
+        self.name
     }
     fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
         let cam = &p.prior;
@@ -386,13 +517,16 @@ impl Method for PlainSolve {
         let pano = Panorama::render(terrain, cam.position, cam.refraction_k, &opts);
         let input = SolveInput {
             prior: cam,
-            sigma: p.sigma,
+            sigma: PoseSigma {
+                vertical_m: if p.alt_known { GPS_ALT_SIGMA_M } else { p.sigma.vertical_m },
+                ..p.sigma
+            },
             control: &p.control,
             skyline: &p.skyline,
             panorama: Some(&pano),
         };
         let solve_opts = SolveOptions {
-            position: PositionMode::Free,
+            position: self.position,
             ..p.solve
         };
         let s = solve(&input, None, &solve_opts);
@@ -626,7 +760,7 @@ impl Method for Vote {
 /// Index into [`OFFSETS_M`] and the start direction (rad) of a case, from its id.
 pub fn offset_draw(id: &str) -> (usize, f64) {
     let mut r = SplitMix::new(&format!("{id}#offset"));
-    let bucket = (r.next_u64() % OFFSETS_M.len() as u64) as usize;
+    let bucket = (r.next_u64() % offsets().len() as u64) as usize;
     (bucket, r.unit() * std::f64::consts::TAU)
 }
 
@@ -729,7 +863,8 @@ fn gp_ground_cases(a: &Args, terrain: &Terrain, pool: &rayon::ThreadPool) -> Res
         picked
             .par_iter()
             .map(|d| {
-                gp_ground_case(d, terrain, a.radius, a.detector.then_some(&detect))
+                let k = if a.ctrl_place == CtrlPlace::Mixed { a.ctrl } else { 0 };
+                gp_ground_case(d, terrain, a.radius, a.detector.then_some(&detect), k)
                     .map_err(|e| e.to_string())
             })
             .collect()
@@ -749,6 +884,7 @@ fn gp_ground_case(
     terrain: &Terrain,
     radius_m: f64,
     detect: Option<&DetectOptions>,
+    ctrl: usize,
 ) -> Res<Case> {
     let s = Sample::load(dir)?;
     let (w, h) = (s.depth.width, s.depth.height);
@@ -764,9 +900,14 @@ fn gp_ground_case(
         ),
     };
     let (bucket, dir_rad) = offset_draw(&s.id);
-    let offset_m = OFFSETS_M[bucket];
+    let offset_m = offsets()[bucket];
     let pos = offset_point(terrain, gt.position, offset_m, dir_rad, PRIOR_AGL_M)
         .ok_or("no DEM at the prior")?;
+    let control = if ctrl > 0 {
+        mixed_control(depth_candidates(&s, &gt, terrain), ctrl, &s.id)
+    } else {
+        Vec::new()
+    };
     let p = perturbation(&s.id);
     let o = gt.orientation;
     let prior = gt.with_pose(
@@ -783,7 +924,8 @@ fn gp_ground_case(
         offset_m,
         problem: Problem {
             skyline,
-            control: Vec::new(),
+            control,
+            alt_known: false,
             prior,
             sigma: PoseSigma::default(),
             radius_m,
@@ -843,7 +985,7 @@ pub fn synth_case(
     let mut r = SplitMix::new(id);
     let f = SYNTH_W as f64 / 2.0 / (SYNTH_HFOV_DEG / 2.0).to_radians().tan();
     let intr = Intrinsics::pinhole(f, f, SYNTH_W as f64 / 2.0, SYNTH_H as f64 / 2.0);
-    let offset_m = OFFSETS_M[bucket];
+    let offset_m = offsets()[bucket];
     for _attempt in 0..30 {
         let (alon, alat) = anchors[(r.next_u64() % anchors.len() as u64) as usize];
         let d = SYNTH_SPREAD_M * r.unit().sqrt();
@@ -914,6 +1056,7 @@ pub fn synth_case(
             problem: Problem {
                 skyline,
                 control: Vec::new(),
+                alt_known: false,
                 prior,
                 sigma: PoseSigma::default(),
                 radius_m,
@@ -964,7 +1107,7 @@ pub fn anchor_positions(data: &Path, terrain_px_from: Option<&Path>) -> Res<Vec<
 fn synth_air_cases(a: &Args, terrain: &Terrain, pool: &rayon::ThreadPool) -> Res<Vec<Case>> {
     let anchors = anchors(a)?;
     let ids: Vec<(String, usize)> = (0..SYNTH_POOL)
-        .map(|k| (format!("air-{k:04}"), k % OFFSETS_M.len()))
+        .map(|k| (format!("air-{k:04}"), k % offsets().len()))
         .filter(|(id, _)| split_keep(a.split, id))
         .collect();
     let picked = stratified(ids, a.n.unwrap_or(DEFAULT_N), |(id, b)| (*b, fnv1a(id)));
@@ -1036,6 +1179,13 @@ impl Outcome {
             && self.horizontal_m < 30.0
             && self.height_m.abs() < (0.1 * truth_agl).max(5.0)
             && self.yaw_deg.abs() < 1.0
+    }
+
+    /// Horizontal < 30 m and |yaw| < 1°, with no height condition: on `gp-ground` the
+    /// control points' heights come from our DEM and the true altitude differs from our
+    /// ground by several metres, so the height test can fail a correct place.
+    pub fn success_hy(&self) -> bool {
+        !self.failed() && self.horizontal_m < 30.0 && self.yaw_deg.abs() < 1.0
     }
 }
 
@@ -1182,7 +1332,7 @@ fn run_method(
 const CSV_HEADER: &str =
     "suite,method,id,heldout,offset_m,true_agl_m,true_pitch_deg,skyline_points,\
 horizontal_err_m,height_err_m,height_rel_err,est_agl_m,yaw_err_deg,pitch_err_deg,roll_err_deg,\
-score_px,wall_ms,cpu_ms,renders,success,error,set_size,set_hit,w_correct,top0_success,pick_success,p_correct,place_errs";
+score_px,wall_ms,cpu_ms,renders,success,error,set_size,set_hit,w_correct,top0_success,pick_success,p_correct,place_errs,success_hy";
 
 fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
     let num = |v: f64, p: usize| {
@@ -1196,7 +1346,7 @@ fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
     let ok = !o.failed();
     let f = |v: f64, p: usize| if ok { num(v, p) } else { String::new() };
     format!(
-        "{suite},{method},{},{},{},{:.2},{:.3},{},{},{},{},{},{},{},{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{}",
+        "{suite},{method},{},{},{},{:.2},{:.3},{},{},{},{},{},{},{},{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{},{}",
         c.id.replace(',', ";"),
         c.heldout,
         c.offset_m,
@@ -1223,6 +1373,7 @@ fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
         o.pick_success.map_or(String::new(), |b| b.to_string()),
         opt(o.p_correct, 4),
         o.place_errs,
+        o.success_hy(),
     )
 }
 
@@ -1268,27 +1419,33 @@ fn table_row(label: &str, sel: &[(&Case, &Outcome)]) -> String {
             .filter_map(|(_, o)| o.renders.map(|r| r as f64))
             .collect(),
     );
-    let ok = sel.iter().filter(|(c, o)| o.success(c.truth.agl_m)).count();
-    let succ = if sel.is_empty() {
-        0.0
-    } else {
-        100.0 * ok as f64 / sel.len() as f64
+    let pct = |k: usize| {
+        if sel.is_empty() {
+            0.0
+        } else {
+            100.0 * k as f64 / sel.len() as f64
+        }
     };
+    let ok = sel.iter().filter(|(c, o)| o.success(c.truth.agl_m)).count();
+    let ok_hy = sel.iter().filter(|(_, o)| o.success_hy()).count();
     format!(
-        "| {label} | {} | {h50} / {h90} | {z50} / {z90} | {y50} / {y90} | {p50} / {p90} | {succ:.0}% ({}) | {t50} / {t90} | {r50} |\n",
+        "| {label} | {} | {h50} / {h90} | {z50} / {z90} | {y50} / {y90} | {p50} / {p90} | {:.0}% ({}) | {:.0}% ({}) | {t50} / {t90} | {r50} |\n",
         sel.len(),
-        wilson_str(ok, sel.len())
+        pct(ok),
+        wilson_str(ok, sel.len()),
+        pct(ok_hy),
+        wilson_str(ok_hy, sel.len()),
     )
 }
 
 /// Markdown summary: by start offset, and by true height above ground.
 pub fn summary(title: &str, cases: &[Case], outs: &[Outcome]) -> String {
     let pairs: Vec<(&Case, &Outcome)> = cases.iter().zip(outs).collect();
-    let head = "| {k} | n | horiz m (med / p90) | \\|Δh\\| m | \\|yaw\\| ° | \\|pitch\\| ° | success | time s | renders |\n\
-                |---|---|---|---|---|---|---|---|---|\n";
+    let head = "| {k} | n | horiz m (med / p90) | \\|Δh\\| m | \\|yaw\\| ° | \\|pitch\\| ° | success | horiz + yaw | time s | renders |\n\
+                |---|---|---|---|---|---|---|---|---|---|\n";
     let mut s = format!("### {title}\n\n");
     s += &head.replace("{k}", "offset");
-    for off in OFFSETS_M {
+    for &off in offsets() {
         let sel: Vec<_> = pairs
             .iter()
             .copied()
@@ -1316,7 +1473,7 @@ pub fn summary(title: &str, cases: &[Case], outs: &[Outcome]) -> String {
     let failed = outs.iter().filter(|o| o.failed()).count();
     let _ = writeln!(
         s,
-        "\nsuccess = horizontal < 30 m and |Δh| < max(5 m, 10% AGL) and |yaw| < 1°; {failed} method errors (counted as fail)."
+        "\nsuccess = horizontal < 30 m and |Δh| < max(5 m, 10% AGL) and |yaw| < 1°; \"horiz + yaw\" drops the height test; {failed} method errors (counted as fail)."
     );
     s += &set_summary(cases, outs);
     s
@@ -1327,6 +1484,14 @@ pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(a.gen_threads.max(1))
         .build()?;
+    if let Some(o) = &a.offsets {
+        if OFFSETS.get_or_init(|| o.clone()) != o {
+            return Err("--offsets differ from an earlier build_cases in this process".into());
+        }
+    }
+    if a.ctrl_place == CtrlPlace::Ridge && a.ctrl > 1 {
+        return Err("--ctrl-place ridge places one point; use --ctrl-place mixed".into());
+    }
     let t = Instant::now();
     let cases = match a.suite {
         Suite::GpGround => gp_ground_cases(a, terrain, &pool)?,
@@ -1345,13 +1510,39 @@ pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
     }
     if a.ctrl > 0 {
         let before = cases.len();
-        cases = cases
-            .into_iter()
-            .filter_map(|c| with_control(c, terrain))
-            .collect();
-        if cases.len() < before {
-            eprintln!("{} cases without a usable control point dropped", before - cases.len());
+        cases = match (a.ctrl_place, a.suite) {
+            (CtrlPlace::Ridge, _) => cases
+                .into_iter()
+                .filter_map(|c| with_control(c, terrain))
+                .collect(),
+            // gp-ground cases took theirs from the depth map.
+            (CtrlPlace::Mixed, Suite::GpGround) => cases,
+            (CtrlPlace::Mixed, Suite::SynthAir) => pool.install(|| {
+                cases
+                    .into_par_iter()
+                    .map(|mut c| {
+                        let cands = synth_candidates(&c.truth.camera, terrain);
+                        c.problem.control = mixed_control(cands, a.ctrl, &c.id);
+                        c
+                    })
+                    .collect()
+            }),
+        };
+        cases.retain(|c| c.problem.control.len() == a.ctrl);
+        if a.ctrl_outlier {
+            cases.retain_mut(|c| add_outlier(c, terrain).is_some());
         }
+        if cases.len() < before {
+            eprintln!("{} cases without {} usable control points dropped", before - cases.len(), a.ctrl);
+        }
+    }
+    if a.no_skyline {
+        for c in &mut cases {
+            c.problem.skyline.clear();
+        }
+    }
+    if a.prior_alt == PriorAlt::Gps {
+        cases.iter_mut().for_each(with_gps_altitude);
     }
     Ok(cases)
 }
@@ -1402,6 +1593,242 @@ fn with_control(mut case: Case, terrain: &Terrain) -> Option<Case> {
     Some(case)
 }
 
+/// Grid of candidate control-point pixels (columns × rows) for `--ctrl-place mixed`.
+const CTRL_GRID: (usize, usize) = (32, 20);
+/// Candidate control points nearer than this (m) are skipped.
+const CTRL_MIN_DIST_M: f64 = 100.0;
+/// A depth-map point whose height is further than this (m) from our DEM is skipped.
+const CTRL_DEM_TOL_M: f64 = 30.0;
+
+/// Candidate control points of a synthetic case: a pixel grid unprojected onto the DEM
+/// with the true camera, each with its exact projection.
+fn synth_candidates(truth: &Camera, terrain: &Terrain) -> Vec<([f64; 2], LonLatAlt)> {
+    let (gw, gh) = CTRL_GRID;
+    let ray = RayCastOptions::default();
+    let mut out = Vec::new();
+    for iy in 0..gh {
+        for ix in 0..gw {
+            let px = [
+                (ix as f64 + 0.5) * truth.width as f64 / gw as f64,
+                (iy as f64 + 0.5) * truth.height as f64 / gh as f64,
+            ];
+            let Some(world) = unproject(truth, terrain, px, &ray) else { continue };
+            if truth.frame().geodetic_to_enu(world).norm() < CTRL_MIN_DIST_M {
+                continue;
+            }
+            if let Some(px) = truth.project(world) {
+                out.push((px, world));
+            }
+        }
+    }
+    out
+}
+
+/// Candidate control points of a GeoPose3K sample: a pixel grid of its depth map, each
+/// pixel's point along the GT camera's ray at the depth, with the height of our DEM there
+/// (points where the two disagree by more than [`CTRL_DEM_TOL_M`] are skipped). The pixel
+/// is the photo's, so the DEM mismatch is part of the point's error.
+fn depth_candidates(s: &Sample, gt: &Camera, terrain: &Terrain) -> Vec<([f64; 2], LonLatAlt)> {
+    let (gw, gh) = CTRL_GRID;
+    let (w, h) = (s.depth.width, s.depth.height);
+    let mut out = Vec::new();
+    for iy in 0..gh {
+        for ix in 0..gw {
+            let (x, y) = ((2 * ix + 1) * w / (2 * gw), (2 * iy + 1) * h / (2 * gh));
+            let d = s.depth.at(x, y) as f64;
+            if !(d.is_finite() && d >= CTRL_MIN_DIST_M) {
+                continue;
+            }
+            let px = [x as f64 + 0.5, y as f64 + 0.5];
+            // The depth is the distance along the ray (checked: 58% of points within 10 m of
+            // our DEM, against 26% when read as a z-depth).
+            let q = gt.frame().enu_to_geodetic(&(gt.pixel_to_enu_dir(px) * d));
+            let Some(dem) = terrain.elevation(q.lon, q.lat) else { continue };
+            if (q.alt - dem).abs() <= CTRL_DEM_TOL_M {
+                out.push((px, LonLatAlt::new(q.lon, q.lat, dem)));
+            }
+        }
+    }
+    out
+}
+
+/// `k` control points spread over the image (greedy farthest-point in pixels from a
+/// random first one), each pixel with [`CTRL_NOISE_PX`] of noise per axis; empty when
+/// there are fewer than `k` candidates.
+fn mixed_control(cands: Vec<([f64; 2], LonLatAlt)>, k: usize, id: &str) -> Vec<ControlPoint> {
+    if cands.len() < k || k == 0 {
+        return Vec::new();
+    }
+    let mut r = SplitMix::new(&format!("ctrl-mixed-{id}"));
+    let mut picked = vec![(r.next_u64() % cands.len() as u64) as usize];
+    while picked.len() < k {
+        let far = (0..cands.len())
+            .filter(|i| !picked.contains(i))
+            .max_by(|&a, &b| {
+                let dmin = |i: usize| {
+                    picked
+                        .iter()
+                        .map(|&j| (cands[i].0[0] - cands[j].0[0]).hypot(cands[i].0[1] - cands[j].0[1]))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                dmin(a).total_cmp(&dmin(b))
+            })
+            .unwrap();
+        picked.push(far);
+    }
+    picked
+        .into_iter()
+        .map(|i| {
+            let (px, world) = cands[i];
+            ControlPoint {
+                px: [
+                    px[0] + CTRL_NOISE_PX * gauss(&mut r),
+                    px[1] + CTRL_NOISE_PX * gauss(&mut r),
+                ],
+                world,
+            }
+        })
+        .collect()
+}
+
+/// Moves the last control point's map point 300–1000 m (on the DEM): a wrong pick.
+fn add_outlier(case: &mut Case, terrain: &Terrain) -> Option<()> {
+    let mut r = SplitMix::new(&format!("ctrl-outlier-{}", case.id));
+    let (dist, dir) = (300.0 + 700.0 * r.unit(), r.unit() * std::f64::consts::TAU);
+    let c = case.problem.control.last_mut()?;
+    c.world = offset_point(terrain, c.world, dist, dir, 0.0)?;
+    Some(())
+}
+
+/// `--prior-alt gps`: the prior's altitude is the truth's plus 10 m of noise.
+const GPS_ALT_SIGMA_M: f64 = 10.0;
+
+fn with_gps_altitude(case: &mut Case) {
+    let mut r = SplitMix::new(&format!("gps-alt-{}", case.id));
+    let p = &case.problem.prior;
+    let pos = LonLatAlt::new(
+        p.position.lon,
+        p.position.lat,
+        case.truth.camera.position.alt + GPS_ALT_SIGMA_M * gauss(&mut r),
+    );
+    case.problem.prior = p.with_pose(pos, p.orientation);
+    case.problem.alt_known = true;
+}
+
+/// The output-file tag of the case options (`-ctrl3-mixed-out-nosky-gps`).
+fn run_tag(a: &Args) -> String {
+    let mut t = String::new();
+    if a.ctrl > 0 {
+        t += &format!("-ctrl{}", a.ctrl);
+        if a.ctrl_place == CtrlPlace::Mixed {
+            t += "-mixed";
+        }
+        if a.ctrl_outlier {
+            t += "-out";
+        }
+    }
+    if a.no_skyline {
+        t += "-nosky";
+    }
+    if a.prior_alt == PriorAlt::Gps {
+        t += "-gps";
+    }
+    if let Some(o) = &a.offsets {
+        t += &format!("-off{}", o.iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join("_"));
+    }
+    t
+}
+
+/// Per case and config: σ of `[yaw°, pitch°, roll°, horizontal m, up m]` and of the
+/// weakest position direction (m).
+type FisherRow = ([f64; 5], f64);
+
+/// Median σ at the true pose (Fisher information of the control points, skyline and
+/// ground constraint) for the first K points of each case: the constraint table measured.
+fn fisher_md(title: &str, cases: &[Case], terrain: &Terrain, pool: &rayon::ThreadPool) -> String {
+    const KS: [usize; 6] = [0, 1, 2, 3, 4, 6];
+    // Per case, per (K, sky, ground): σ [yaw, pitch, roll, horizontal, up], weakest σ.
+    let rows: Vec<Vec<FisherRow>> = pool.install(|| {
+        cases
+            .par_iter()
+            .map(|c| {
+                let truth = &c.truth.camera;
+                let opts = HorizonOptions::for_camera(truth).reach_for_height(c.truth.agl_m);
+                let pano = Panorama::render(terrain, truth.position, truth.refraction_k, &opts);
+                let mut v = Vec::new();
+                for k in KS {
+                    for sky in [false, true] {
+                        for ground in [false, true] {
+                            let ctl = &c.problem.control[..k.min(c.problem.control.len())];
+                            let info = information_at(
+                                truth,
+                                terrain,
+                                ctl,
+                                if sky { &c.problem.skyline } else { &[] },
+                                sky.then_some(&pano),
+                                if ground { HeightMode::Ground } else { HeightMode::Unknown },
+                                false,
+                                &c.problem.solve,
+                            );
+                            let (s, w) = observability(&info);
+                            v.push(([s[0], s[1], s[2], s[3].hypot(s[4]), s[5]], w.sigma_m));
+                        }
+                    }
+                }
+                v
+            })
+            .collect()
+    });
+    // σ this large means not determined (the ridge on the information keeps it finite).
+    let fmt = |x: f64, undetermined: f64| {
+        if x >= undetermined.min(UNOBSERVABLE) {
+            "∞".to_string()
+        } else if x >= 100.0 {
+            format!("{x:.0}")
+        } else if x >= 1.0 {
+            format!("{x:.1}")
+        } else {
+            format!("{x:.3}")
+        }
+    };
+    let mut s = format!(
+        "### {title}\n\nMedian σ at the true pose over {} cases (2 px points, 3 px skyline, ground ±3 m); ∞ = not determined (σ ≥ 100° or ≥ 1000 m). \"pos ≤ 30 m\" = cases whose weakest position direction has σ ≤ 30 m.\n\n\
+         | K | skyline | ground | yaw ° | pitch ° | roll ° | horiz m | up m | weakest m | pos ≤ 30 m |\n|---|---|---|---|---|---|---|---|---|---|\n",
+        cases.len()
+    );
+    let mut j = 0;
+    for k in KS {
+        for sky in [false, true] {
+            for ground in [false, true] {
+                let col = |f: &dyn Fn(&FisherRow) -> f64| {
+                    let mut v: Vec<f64> = rows.iter().map(|r| f(&r[j])).collect();
+                    v.sort_by(f64::total_cmp);
+                    percentile(&v, 0.5)
+                };
+                if k > 0 || sky {
+                    let good = rows.iter().filter(|r| r[j].1 <= 30.0).count();
+                    let _ = writeln!(
+                        s,
+                        "| {k} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} |",
+                        if sky { "yes" } else { "no" },
+                        if ground { "yes" } else { "no" },
+                        fmt(col(&|r| r.0[0]), 100.0),
+                        fmt(col(&|r| r.0[1]), 100.0),
+                        fmt(col(&|r| r.0[2]), 100.0),
+                        fmt(col(&|r| r.0[3]), 1000.0),
+                        fmt(col(&|r| r.0[4]), 1000.0),
+                        fmt(col(&|r| r.1), 1000.0),
+                        good,
+                        rows.len()
+                    );
+                }
+                j += 1;
+            }
+        }
+    }
+    s
+}
+
 pub fn suite_name(a: &Args) -> &'static str {
     match (a.suite, a.detector) {
         (Suite::GpGround, true) => "gp-ground-detector",
@@ -1430,8 +1857,16 @@ pub fn run(a: Args) -> Res<()> {
         .build()?;
     let cases = build_cases(&a, &terrain)?;
     let suite = suite_name(&a);
-    let tag = if a.ctrl > 0 { format!("-ctrl{}", a.ctrl) } else { String::new() };
+    let tag = run_tag(&a);
     std::fs::create_dir_all(&a.out_dir)?;
+    if a.fisher {
+        let title = format!("{suite}{tag} (n {}, split {:?})", cases.len(), a.split);
+        let md = fisher_md(&title, &cases, &terrain, &pool);
+        let path = a.out_dir.join(format!("{suite}{tag}-fisher.md"));
+        std::fs::write(&path, &md).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("{md}\nwrote {}", path.display());
+        return Ok(());
+    }
     for m in &methods {
         let outs = run_method(&cases, m.as_ref(), &terrain, a.threads, a.inner_threads)?;
         let mut csv = format!("{CSV_HEADER}\n");

@@ -5,6 +5,7 @@ pub mod altitude;
 pub mod anneal;
 pub mod camera;
 pub mod combo;
+pub mod ctrl;
 pub mod dense;
 pub mod fingerprint;
 pub mod horizon;
