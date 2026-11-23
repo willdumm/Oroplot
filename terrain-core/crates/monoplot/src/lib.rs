@@ -6,6 +6,8 @@ pub mod camera;
 pub mod horizon;
 pub mod lm;
 pub mod location;
+pub mod pose_profile;
+pub mod profile;
 mod par;
 pub mod project;
 pub mod session;

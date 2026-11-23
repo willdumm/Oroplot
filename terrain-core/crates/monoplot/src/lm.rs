@@ -113,6 +113,76 @@ pub fn minimize(
     }
 }
 
+/// Minimises ½‖r(x)‖² where `f` returns the residuals and their Jacobian together
+/// (an analytic Jacobian, so no finite differences). Same damping schedule as [`minimize`].
+pub fn minimize_with_jacobian(
+    f: impl Fn(&DVector<f64>) -> (DVector<f64>, DMatrix<f64>),
+    x0: DVector<f64>,
+    opts: &LmOptions,
+) -> LmOutcome {
+    let mut x = x0;
+    let (mut r, mut j) = f(&x);
+    let mut c = cost(&r);
+    let mut lambda = opts.lambda0;
+    let mut converged = false;
+    let mut iterations = 0;
+    while iterations < opts.max_iters {
+        iterations += 1;
+        let jtj = j.transpose() * &j;
+        let g = j.transpose() * &r;
+        let mut improved = false;
+        for _ in 0..12 {
+            let mut a = jtj.clone();
+            for i in 0..a.nrows() {
+                a[(i, i)] += lambda * jtj[(i, i)].max(1e-12);
+            }
+            let Some(delta) = a.cholesky().map(|ch| ch.solve(&-&g)) else {
+                lambda *= 10.0;
+                continue;
+            };
+            let xn = &x + &delta;
+            let (rn, jn) = f(&xn);
+            let cn = cost(&rn);
+            if cn < c {
+                let rel = (c - cn) / c.max(1e-300);
+                (x, r, j) = (xn, rn, jn);
+                c = cn;
+                lambda = (lambda / 3.0).max(1e-12);
+                improved = true;
+                converged = rel < opts.rel_tol;
+                break;
+            }
+            lambda *= 4.0;
+        }
+        if !improved {
+            converged = true;
+        }
+        if converged {
+            break;
+        }
+    }
+    LmOutcome {
+        x,
+        cost: c,
+        iterations,
+        converged,
+        jacobian: j,
+    }
+}
+
+/// Cauchy-robustified residual with scale `c`: returns (r', dr'/dr) with r'²/2 equal to
+/// the Cauchy loss (c²/2) ln(1 + (r/c)²).
+pub fn cauchy(r: f64, c: f64) -> (f64, f64) {
+    let u = r / c;
+    let u2 = u * u;
+    if u2 < 1e-8 {
+        return (r, 1.0);
+    }
+    let l = u2.ln_1p();
+    let s = l.sqrt();
+    (r.signum() * c * s, u.abs() / ((1.0 + u2) * s))
+}
+
 /// Huber-robustified residual: returns r' with r'²/2 equal to the Huber loss of r.
 pub fn huber(r: f64, k: f64) -> f64 {
     let a = r.abs();

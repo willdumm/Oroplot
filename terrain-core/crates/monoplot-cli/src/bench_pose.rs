@@ -21,6 +21,7 @@ use geo_util::{EnuFrame, LonLatAlt};
 use monoplot::altitude::{search_altitude, AltitudeInput, AltitudeOptions};
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
 use monoplot::location::{search_location, LocationOptions};
+use monoplot::pose_profile::{search_profile, ProfileSearchOptions};
 use monoplot::solve::{solve, SolveInput};
 use monoplot::{
     Camera, ControlPoint, Intrinsics, Orientation, PoseSigma, PositionMode, SolveOptions,
@@ -161,11 +162,13 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         "ladder" => Box::new(Ladder),
         "location" => Box::new(Location),
         "solve" => Box::new(PlainSolve),
+        "profile" => Box::new(ProfileMethod { ring_sites: 6 }),
+        "profile1" => Box::new(ProfileMethod { ring_sites: 0 }),
         _ => return None,
     })
 }
 
-pub const METHOD_NAMES: [&str; 3] = ["ladder", "location", "solve"];
+pub const METHOD_NAMES: [&str; 5] = ["ladder", "location", "solve", "profile", "profile1"];
 
 /// The search input every baseline shares.
 fn altitude_input<'a>(
@@ -256,6 +259,59 @@ impl Method for PlainSolve {
         Ok(Estimate {
             score_px: s.quality.skyline_rms_px,
             camera: s.camera,
+        })
+    }
+}
+
+/// Continuous position/height/orientation LM on stored terrain profiles
+/// ([`search_profile`]): `profile` starts from the prior and a ring of sites at half the
+/// radius, `profile1` from the prior only; four heights each.
+struct ProfileMethod {
+    ring_sites: usize,
+}
+
+impl Method for ProfileMethod {
+    fn name(&self) -> &'static str {
+        if self.ring_sites == 0 {
+            "profile1"
+        } else {
+            "profile"
+        }
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let opts = ProfileSearchOptions {
+            radius_m: p.radius_m,
+            ring_sites: self.ring_sites,
+            valid_radius_m: 0.5 * p.radius_m,
+            ..ProfileSearchOptions::default()
+        };
+        let r = search_profile(&altitude_input(p, terrain, &h), &opts).map_err(|e| e.to_string())?;
+        if std::env::var_os("PROFILE_TRACE").is_some() {
+            eprintln!(
+                "profile: {} stores, build {:.0} ms, max store {:.1} MB, {} evals, score {:.2} px",
+                r.stores,
+                r.build_ms,
+                r.max_store_bytes as f64 / 1e6,
+                r.evals,
+                r.score_px
+            );
+            for t in &r.trials {
+                eprintln!(
+                    "  start ({:6.0},{:6.0}) {:6.1} m -> ({:6.0},{:6.0}) {:7.1} m  {:5.2} px",
+                    t.start_en_m[0],
+                    t.start_en_m[1],
+                    t.start_agl_m,
+                    t.en_m[0],
+                    t.en_m[1],
+                    t.agl_m,
+                    t.score_px
+                );
+            }
+        }
+        Ok(Estimate {
+            camera: r.camera,
+            score_px: Some(r.score_px),
         })
     }
 }

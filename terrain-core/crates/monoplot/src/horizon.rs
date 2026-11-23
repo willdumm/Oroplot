@@ -22,6 +22,12 @@ pub fn render_count() -> u64 {
     RENDERS.load(Ordering::Relaxed)
 }
 
+/// Counts a render-equivalent terrain march done elsewhere (building a
+/// [`crate::profile::ProfileStore`]), so benchmarks see it in [`render_count`].
+pub(crate) fn count_render() {
+    RENDERS.fetch_add(1, Ordering::Relaxed);
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct HorizonOptions {
     /// Azimuth bins over 360°.
