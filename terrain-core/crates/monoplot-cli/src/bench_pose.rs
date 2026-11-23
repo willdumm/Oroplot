@@ -20,6 +20,7 @@ use clap::Args as ClapArgs;
 use geo_util::{EnuFrame, LonLatAlt};
 use monoplot::altitude::{search_altitude, AltitudeInput, AltitudeOptions};
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
+use monoplot::dense::{screen_at, search_dense, solve_at, DenseOptions};
 use monoplot::location::{search_location, LocationOptions};
 use monoplot::solve::{solve, SolveInput};
 use monoplot::{
@@ -153,11 +154,17 @@ pub struct Estimate {
 pub trait Method: Sync {
     fn name(&self) -> &'static str;
     fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String>;
+    /// A diagnostic line about the truth (e.g. the method's score there), printed with
+    /// `BENCH_DIAG=1`; never part of the estimate.
+    fn diagnose(&self, _p: &Problem, _truth: &Truth, _terrain: &Terrain) -> Option<String> {
+        None
+    }
 }
 
 /// Registered methods: add new ones here.
 pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     Some(match name {
+        "dense" => Box::new(Dense),
         "ladder" => Box::new(Ladder),
         "location" => Box::new(Location),
         "solve" => Box::new(PlainSolve),
@@ -165,7 +172,7 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 3] = ["ladder", "location", "solve"];
+pub const METHOD_NAMES: [&str; 4] = ["dense", "ladder", "location", "solve"];
 
 /// The search input every baseline shares.
 fn altitude_input<'a>(
@@ -224,6 +231,82 @@ impl Method for Location {
             camera: r.solved.camera,
             score_px: Some(r.score_px),
         })
+    }
+}
+
+/// The `dense` method's options for a problem; `DENSE_*` environment variables override
+/// some of them for experiments (`DENSE_SPACING`, `DENSE_BINS`, `DENSE_STEP`,
+/// `DENSE_SEEDS`, `DENSE_FINALISTS`).
+fn dense_options(p: &Problem) -> DenseOptions {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    let d = DenseOptions::default();
+    DenseOptions {
+        radius_m: p.radius_m,
+        spacing_m: env("DENSE_SPACING").unwrap_or(d.spacing_m),
+        screen_bins_coarse: env("DENSE_BINS").unwrap_or(d.screen_bins_coarse),
+        screen_step_coarse: env("DENSE_STEP").unwrap_or(d.screen_step_coarse),
+        lm_screen: env("DENSE_LM").map_or(d.lm_screen, |v| v as usize),
+        refine_seeds: env("DENSE_SEEDS").map_or(d.refine_seeds, |v| v as usize),
+        finalists: env("DENSE_FINALISTS").map_or(d.finalists, |v| v as usize),
+        ..d
+    }
+}
+
+/// Dense skyline-only screening of positions × heights, then LM on the best
+/// ([`search_dense`]), within the case radius.
+struct Dense;
+
+impl Method for Dense {
+    fn name(&self) -> &'static str {
+        "dense"
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        let h = HorizonOptions::default();
+        let r = search_dense(
+            &altitude_input(p, terrain, &h),
+            &dense_options(p),
+        )
+        .map_err(|e| e.to_string())?;
+        if std::env::var_os("DENSE_DEBUG").is_some() {
+            let best = r.screened.iter().map(|s| s.score_px).fold(f64::INFINITY, f64::min);
+            eprintln!(
+                "dense: {} screened in {} marches (best {best:.2} px), {} polish solves, final {:.2} px at {:.0} m AGL, moved {:.0} m",
+                r.screened.len(),
+                r.marches,
+                r.polish_solves,
+                r.score_px,
+                r.agl_m,
+                r.moved_m
+            );
+        }
+        Ok(Estimate {
+            camera: r.solved.camera,
+            score_px: Some(r.score_px),
+        })
+    }
+    fn diagnose(&self, p: &Problem, truth: &Truth, terrain: &Terrain) -> Option<String> {
+        let h = HorizonOptions::default();
+        let input = altitude_input(p, terrain, &h);
+        let opts = dense_options(p);
+        let v = EnuFrame::new(p.prior.position).geodetic_to_enu(truth.camera.position);
+        let mut screens = String::new();
+        for (bins, step) in [(1.0, 1.0), (2.0, 2.0), (2.0, 5.0), (5.0, 5.0)] {
+            let o = DenseOptions {
+                screen_bins_coarse: bins,
+                screen_step_coarse: step,
+                ..opts.clone()
+            };
+            let s = screen_at(&input, &o, v.x, v.y, &[truth.agl_m]);
+            let _ = write!(
+                screens,
+                " {bins}/{step}: {:.2}",
+                s.first().map_or(f64::NAN, |s| s.score_px)
+            );
+        }
+        let (_, score) = solve_at(&input, &opts, &truth.camera);
+        Some(format!(
+            "at truth: screen (bins/step coarse){screens} px, solve {score:.2} px"
+        ))
     }
 }
 
@@ -570,13 +653,15 @@ pub fn synth_case(
 
 /// GeoPose3K GT positions (lon, lat) where our DEM fits (terrain_px < 5 when known).
 fn anchors(a: &Args) -> Res<Vec<(f64, f64)>> {
-    let tpx = a
-        .terrain_px_from
-        .as_deref()
-        .map(read_terrain_px)
-        .transpose()?;
+    anchor_positions(&a.data, a.terrain_px_from.as_deref())
+}
+
+/// GeoPose3K GT positions (lon, lat) under `data`, only those with terrain_px < 5 when a
+/// terrain-px CSV is given.
+pub fn anchor_positions(data: &Path, terrain_px_from: Option<&Path>) -> Res<Vec<(f64, f64)>> {
+    let tpx = terrain_px_from.map(read_terrain_px).transpose()?;
     let mut out = Vec::new();
-    for d in sample_dirs(&a.data, None, Split::All)? {
+    for d in sample_dirs(data, None, Split::All)? {
         let id = d.file_name().unwrap().to_string_lossy().into_owned();
         if tpx.as_ref().is_some_and(|m| {
             !m.get(&id)
@@ -720,6 +805,19 @@ fn run_method(
                     },
                 };
                 o.wall_ms = wall_ms;
+                if std::env::var_os("BENCH_DIAG").is_some() {
+                    if let Some(d) = m.diagnose(&case.problem, &case.truth, terrain) {
+                        eprintln!(
+                            "{} {} (offset {} m, {:.0} m AGL): est score {:.2} px, horiz {:.0} m; {d}",
+                            m.name(),
+                            case.id,
+                            case.offset_m,
+                            case.truth.agl_m,
+                            o.score_px.unwrap_or(f64::NAN),
+                            o.horizontal_m
+                        );
+                    }
+                }
                 if serial {
                     o.renders = Some(r1 - r0);
                     o.cpu_ms = c0.zip(c1).map(|(a, b)| b - a);

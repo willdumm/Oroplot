@@ -108,6 +108,28 @@ impl Panorama {
         }
     }
 
+    /// A skyline-only panorama (see [`crate::skyline_fast`]): one step per bin, its skyline
+    /// point, and that point as its only ridge. [`Self::max_el_before`] and
+    /// [`Self::is_occluded`] therefore see only the skyline; skyline queries are exact.
+    pub fn from_skyline(
+        sphere: LocalSphere,
+        sector: Option<(f64, f64)>,
+        skyline: Vec<Option<HorizonStep>>,
+    ) -> Self {
+        RENDERS.fetch_add(1, Ordering::Relaxed);
+        let profiles: Vec<Vec<HorizonStep>> = skyline
+            .into_iter()
+            .map(|s| s.into_iter().collect())
+            .collect();
+        Self {
+            sphere,
+            bins: profiles.len(),
+            sector,
+            ridges: profiles.clone(),
+            profiles,
+        }
+    }
+
     /// Whether this panorama's sector contains all of `sector`.
     pub fn covers(&self, sector: Option<(f64, f64)>) -> bool {
         match (self.sector, sector) {
