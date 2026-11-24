@@ -8,6 +8,7 @@ mod elevation;
 mod geopose3k;
 mod overlay;
 mod panorama;
+mod peaks_apex;
 mod peaks_probe;
 mod render;
 mod solve;
@@ -54,6 +55,8 @@ enum Cmd {
     VoteProbe(vote_probe::Args),
     /// Oracle experiments E1/E2 of peak triangulation on the bench-pose cases (uses the truth).
     PeaksProbe(peaks_probe::Args),
+    /// Round 2 of peak triangulation: apex location, control points, sliding and basins (uses the truth).
+    PeaksApex(peaks_apex::Args),
 }
 
 fn main() {
@@ -71,6 +74,7 @@ fn main() {
         Cmd::BenchSkyline(a) => bench_skyline::run(a),
         Cmd::VoteProbe(a) => vote_probe::run(a),
         Cmd::PeaksProbe(a) => peaks_probe::run(a),
+        Cmd::PeaksApex(a) => peaks_apex::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

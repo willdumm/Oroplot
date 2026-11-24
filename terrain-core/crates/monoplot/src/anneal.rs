@@ -56,6 +56,8 @@ const POLISH_CANDIDATES: usize = 3;
 /// a pixel σ of [`CONTROL_SIGMA_PX`] (or the blur scale, if larger).
 const CONTROL_WEIGHT: f64 = 4.0;
 const CONTROL_SIGMA_PX: f64 = 2.0;
+/// Cauchy scale (in σ) of [`PolishPoint`] residuals.
+const POLISH_POINT_ROBUST: f64 = 3.0;
 /// With [`AnnealOptions::polish_all_full`], candidates within this ratio (plus margin) of
 /// the best coarse-polished score are polished at full resolution.
 const FULL_POLISH_RATIO: f64 = 1.5;
@@ -769,7 +771,32 @@ struct Level<'a> {
     /// A control point used as a residual (with [`AnnealOptions::use_control`]), and the
     /// camera (intrinsics) to project it with.
     control: Option<&'a ControlPoint>,
+    /// Points with their own pixel covariance ([`polish_from`]; empty in the search).
+    points: &'a [PolishPoint],
     camera: &'a Camera,
+}
+
+/// A control point for [`polish_from`]: the residual is `white` × (projection − `px`), so
+/// `whiteᵀ·white` is the inverse pixel covariance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PolishPoint {
+    pub point: ControlPoint,
+    pub white: [[f64; 2]; 2],
+}
+
+impl PolishPoint {
+    /// A point with the same σ (px) along both axes.
+    pub fn isotropic(point: ControlPoint, sigma_px: f64) -> Self {
+        let w = 1.0 / sigma_px;
+        Self { point, white: [[w, 0.0], [0.0, w]] }
+    }
+
+    /// Whitened residual of a projection (a point behind the camera is a 100σ miss).
+    pub fn residual(&self, projection: Option<[f64; 2]>) -> [f64; 2] {
+        let Some(p) = projection else { return [100.0; 2] };
+        let e = [p[0] - self.point.px[0], p[1] - self.point.px[1]];
+        self.white.map(|w| w[0] * e[0] + w[1] * e[1])
+    }
 }
 
 impl Level<'_> {
@@ -959,6 +986,17 @@ impl Level<'_> {
             if let Some(c) = self.control_residuals(&p, z, sigma_px) {
                 r.extend(c);
             }
+            if !self.points.is_empty() {
+                let q = self.hp.frame.enu_to_geodetic(&Vector3::new(p.en[0], p.en[1], 0.0));
+                let cam = self.camera.with_pose(
+                    LonLatAlt::new(q.lon, q.lat, z),
+                    Orientation::new(p.yaw, p.pitch, p.roll),
+                );
+                for c in self.points {
+                    let e = c.residual(cam.project(c.point.world));
+                    r.extend(e.map(|v| cauchy(v, POLISH_POINT_ROBUST)));
+                }
+            }
             DVector::from_vec(r)
         };
         let out = lm::minimize(
@@ -1053,6 +1091,92 @@ fn band(agl: f64) -> usize {
     }
 }
 
+/// Continues the full-resolution polish of [`search_anneal`] from `start` (with the fast
+/// renderer, as combo), with `points` as extra residuals: up to `rounds` times, render where
+/// the camera is and anneal the finer levels. Every round is kept (no score gate), so with
+/// no points this is "more solve rounds". The prior terms are the search's.
+pub fn polish_from(
+    input: &AltitudeInput<'_>,
+    opts: &AnnealOptions,
+    start: &Camera,
+    points: &[PolishPoint],
+    rounds: usize,
+) -> Option<Camera> {
+    let obs = Observed::new(input.prior, input.skyline, input.solve.skyline_max_points);
+    let sigmas: Vec<f64> =
+        opts.sigmas_deg.iter().copied().filter(|&s| s <= POLISH_FROM_SIGMA_DEG).collect();
+    let (o, s) = (input.prior.orientation, input.sigma);
+    let mut cam = start.clone();
+    for _ in 0..rounds {
+        let q = cam.position;
+        let ground = input.terrain.elevation(q.lon, q.lat)?;
+        let agl = (q.alt - ground).max(MIN_AGL_M + 0.01);
+        let top = (1.5 * agl).max(agl + 150.0);
+        let search = input.solve.yaw_search_deg + 3.0;
+        let h = HorizonOptions {
+            sector: (search < 180.0)
+                .then(|| horizon::camera_sector(&cam, search.to_radians()))
+                .flatten(),
+            ..*input.horizon
+        };
+        let hp = HeightPanorama::render_fast(
+            input.terrain,
+            q.lon,
+            q.lat,
+            ground,
+            &polish_stack(agl, top, opts.polish_stack),
+            input.prior.refraction_k,
+            &h,
+        );
+        if hp.is_empty() {
+            return None;
+        }
+        let prior_pos = input.prior.position;
+        let pe = hp.frame.geodetic_to_enu(LonLatAlt::new(prior_pos.lon, prior_pos.lat, 0.0));
+        let lv = Level {
+            hp: &hp,
+            obs: &obs,
+            terrain: input.terrain,
+            prior: (o.yaw, o.pitch, o.roll),
+            prior_sigma: (
+                s.yaw_deg.max(input.solve.yaw_search_deg.min(180.0)),
+                s.pitch_deg,
+                s.roll_deg,
+            ),
+            prior_en: [pe.x, pe.y],
+            radius_m: opts.radius_m,
+            trust_m: 500.0,
+            top_agl_m: top,
+            normal: opts.normal,
+            blur: opts.blur,
+            control: None,
+            points,
+            camera: input.prior,
+        };
+        let pose = lv.run(
+            Pose {
+                yaw: cam.orientation.yaw,
+                pitch: cam.orientation.pitch,
+                roll: cam.orientation.roll,
+                en: [0.0, 0.0],
+                l: l_of(agl),
+            },
+            &sigmas,
+        );
+        let p = hp.frame.enu_to_geodetic(&Vector3::new(pose.en[0], pose.en[1], 0.0));
+        cam = input.prior.with_pose(
+            LonLatAlt::new(p.lon, p.lat, lv.z(&pose)),
+            Orientation::new(pose.yaw, pose.pitch, pose.roll),
+        );
+        let d = lv.mean_inv_d(&pose);
+        let settle = if d > 0.0 { (0.005 / d).clamp(5.0, 100.0) } else { 5.0 };
+        if pose.en[0].hypot(pose.en[1]) < settle {
+            break;
+        }
+    }
+    Some(cam)
+}
+
 /// Searches position, height and orientation (see the module docs).
 pub fn search_anneal(
     input: &AltitudeInput<'_>,
@@ -1138,6 +1262,7 @@ pub fn search_anneal(
                 normal: opts.normal,
                 blur: opts.blur,
                 control: if opts.use_control { input.control.first() } else { None },
+                points: &[],
                 camera: input.prior,
             }
         }};
@@ -1493,5 +1618,17 @@ mod tests {
         assert!(blurred(&b, &v).iter().all(|x| (x - 2.5).abs() < 1e-12));
         // About 2√π σ / spacing ≈ 8.9 points share a kernel.
         assert!((1.0 / b.scale[25].powi(2) - 8.86).abs() < 0.2, "{}", b.scale[25]);
+    }
+
+    #[test]
+    fn polish_point_residual_is_whitened() {
+        let point = ControlPoint { px: [100.0, 50.0], world: LonLatAlt::new(8.0, 46.0, 1000.0) };
+        let p = PolishPoint::isotropic(point, 2.0);
+        assert_eq!(p.residual(Some([104.0, 49.0])), [2.0, -0.5]);
+        // A correlated covariance: rᵀr is the Mahalanobis distance.
+        let white = [[0.5, 0.0], [-0.3, 2.0]];
+        let r = PolishPoint { point, white }.residual(Some([102.0, 51.0]));
+        assert!((r[0] - 1.0).abs() < 1e-12 && (r[1] - 1.4).abs() < 1e-12, "{r:?}");
+        assert!(p.residual(None)[0] > 10.0);
     }
 }

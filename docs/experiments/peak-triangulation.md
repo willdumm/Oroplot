@@ -1,6 +1,7 @@
 # Experiment plan: peak identification and triangulation
 
-Status: E1–E3 run 2026-11-23 (see Results at the end); E4–E6 not started. Background and citations:
+Status: E1–E3 run 2026-11-23, summit apexes as control points (peaks2) run 2026-11-24 (see both
+Results sections); E4–E6 not started. Background and citations:
 [autocp-literature.md](autocp-literature.md). Closest prior work in this repo:
 [vote.md](vote.md) (skyline fingerprint voting) and [combo.md](combo.md) (the current best
 search).
@@ -365,3 +366,236 @@ Recommended next steps, cheapest first:
 How to test the short-range hypothesis further (if wanted): repeat E3 from wrong priors
 (bearing offsets of 1–20°) to see whether the patch misfit has a single basin, and compare
 fixed summits with sliding shoulders as patch centres.
+
+## Results (peaks2): summit apexes as control points, 2026-11-24
+
+This section covers step 1 of the list above: locate the summit apexes on the observed skyline
+and give them to the polish as control points. Workspace `peaks`, jj change `wszyptrm`. Raw outputs and scripts:
+`/tank/data/scratch/round2/peaks2/` (`held/`, `dev/`, `tools/`, `PREDICTIONS.md`). Held-out
+results are run once, n 80 for apex and polish, n 40 for slide and basin. Square brackets are
+95% bootstrap intervals, paired by case, or resampling whole cases where a case has several rows.
+GeoPose3K: aggregates only.
+
+**Verdict.** No gain was shown for `fit`, the shape-fitted apexes, over either control on
+either suite. The pre-registered condition for step 4 (automatic summit detection and
+matching) is not met, so step 4 was not built.
+
+### What was built
+
+- `peaks.rs`: `apex_fit` (a rendered silhouette is shifted in the image until it fits the
+  observed skyline; the summit's pixel is its projection plus the shift, with a covariance)
+  and `apex_local_max`.
+- `anneal.rs`: `polish_from`, combo's last polish rounds from a given camera, with control
+  points carrying their own pixel covariance.
+- `monoplot-cli peaks-apex` (`peaks_apex.rs`), steps `apex`, `polish`, `slide` and `basin`. All
+  are oracle probes; there is no `bench-pose` method.
+
+### What each row takes from the truth
+
+| row | summit list | bump location | pixel | other |
+|---|---|---|---|---|
+| combo, rounds | none | none | none | none |
+| fit | survey at truth | truth + 4 px jitter per axis | measured on the skyline | template from the current pose |
+| fit15 | survey at truth | truth + 15 px jitter | measured | template from the current pose |
+| fitest | survey at truth | projection in the current pose (no oracle) | measured | template from the current pose |
+| fitT | survey at truth | truth + 4 px jitter | measured | template rendered from the truth |
+| bare | survey at truth | truth + 4 px jitter | skyline local maximum within 16 px | |
+| true05, true15 | survey at truth | | **truth + 0.5 / 1.5 px noise** | oracle references |
+| slide, basin | survey at truth | | | true orientation; basin also takes its column mask, and its height when fixed, from the truth |
+
+`rounds` is the same two outer iterations of polishing without points. With no point found, `fit` is
+identical to `rounds` (checked: 21 of 21 and 19 of 19 cases).
+
+### Apex precision (held-out)
+
+Shape fit, half-width 4°, template from the truth, bump location truth + 4 px:
+
+| suite | detected | per-axis median px | \|dx\| median / p90 | \|dx\| > 6 px | \|dy\| median / p90 | median \|z\| in x (0.67 expected) |
+|---|---|---|---|---|---|---|
+| synth-air | 0.60 of 822 | 0.46 [0.39,0.52] | 1.06 / 7.00 | 12% | 0.28 / 0.67 | 1.38 |
+| gp-ground | 0.74 of 739 | 0.84 [0.68,1.04] | 1.22 / 3.66 | 4% | 0.63 / 1.64 | 3.13 |
+
+The jittered start is 2.7 px and the bare maximum 2.7–3.0 px per axis, so the fit does measure
+something. The template from a camera 100 m away is as good (0.52 and 0.85). The
+stop rule (> 1.5 px on synth-air) was not met, so the polish was run.
+
+**The per-axis median flatters the method.** It pools dx and dy, and dx, the axis that fixes
+the bearing, is 2–4× worse. The dx core is σ ≈ 1.6 px (1.48 × median), E1's 1.5 px case, which
+E1 already found no better than combo, not its 0.5 px case. **The fit covariance is overconfident**:
+about 2× on synth-air and 4–5× on gp-ground in x. The polish therefore needs a σ scale.
+
+### Polish (held-out; primary σ scale ×4)
+
+×4 was fixed in `PREDICTIONS.md` before any held-out polish run, from an interim dev look
+(synth-air, 35 of 60 cases). Both suites have 80 cases, 17 arm rows per case, no missing,
+duplicate or non-finite rows, and every comparison uses the same 80 cases. Success is the
+bench's; the ratio is of horizontal errors (geometric mean, floor 1 m; < 1 is better).
+
+synth-air:
+
+| arm (oracle inputs: see above) | points | success | horiz med m | Δ success vs rounds | ratio vs rounds | Δ success vs combo | ratio vs combo |
+|---|---|---|---|---|---|---|---|
+| combo (no oracle) | – | 0.388 | 44.0 | +0.025 [−0.037,+0.087] | 1.00 [0.87,1.15] | | |
+| rounds (no oracle) | – | 0.362 | 43.6 | | | −0.025 [−0.087,+0.037] | 1.00 [0.87,1.15] |
+| **fit ×4 (primary)** | 6.0 | 0.400 | 32.2 | **+0.037 [−0.013,+0.100]** | **0.92 [0.75,1.11]** | **+0.013 [−0.037,+0.075]** | **0.92 [0.73,1.12]** |
+| fit ×1 | 6.0 | 0.375 | 40.5 | +0.013 [−0.062,+0.100] | 1.00 [0.77,1.25] | −0.013 [−0.100,+0.062] | 1.00 [0.77,1.26] |
+| fit15 ×4 | 6.4 | 0.400 | 31.7 | +0.037 [−0.037,+0.113] | 0.92 [0.77,1.09] | +0.013 [−0.050,+0.075] | 0.92 [0.75,1.10] |
+| fitest ×4 | 6.4 | 0.388 | 56.1 | +0.025 [−0.037,+0.100] | 1.06 [0.88,1.30] | +0.000 [−0.062,+0.062] | 1.06 [0.87,1.31] |
+| fitT ×4 | 6.2 | 0.375 | 36.3 | +0.013 [−0.062,+0.087] | 0.88 [0.74,1.03] | −0.013 [−0.075,+0.050] | 0.88 [0.74,1.04] |
+| bare ×1 | 5.7 | 0.312 | 48.7 | −0.050 [−0.125,+0.025] | 1.29 [1.03,1.61] | −0.075 [−0.163,+0.000] | 1.29 [1.05,1.59] |
+| bare ×4 | 5.7 | 0.425 | 30.2 | +0.062 [+0.013,+0.125] | 0.87 [0.77,0.98] | +0.037 [−0.025,+0.100] | 0.87 [0.75,1.01] |
+| true15 ×4 (oracle pixels) | 10.3 | 0.463 | 26.4 | +0.100 [+0.037,+0.175] | 0.70 [0.56,0.83] | +0.075 [+0.013,+0.150] | 0.70 [0.55,0.86] |
+| true05 ×4 (oracle pixels) | 10.3 | 0.625 | 13.7 | +0.263 [+0.175,+0.362] | 0.43 [0.33,0.54] | +0.237 [+0.150,+0.338] | 0.43 [0.33,0.56] |
+| true05 ×1 (oracle pixels) | 10.3 | 0.575 | 18.1 | +0.212 [+0.113,+0.312] | 0.52 [0.40,0.66] | +0.188 [+0.087,+0.287] | 0.52 [0.39,0.67] |
+
+gp-ground (success is at its floor: read the ratio):
+
+| arm | points | success | horiz med m | Δ success vs rounds | ratio vs rounds | Δ success vs combo | ratio vs combo |
+|---|---|---|---|---|---|---|---|
+| combo (no oracle) | – | 0.037 | 45.0 | −0.013 [−0.037,+0.000] | 0.99 [0.91,1.07] | | |
+| rounds (no oracle) | – | 0.050 | 49.5 | | | +0.013 [+0.000,+0.037] | 1.01 [0.93,1.09] |
+| **fit ×4 (primary)** | 6.6 | 0.037 | 46.6 | **−0.013 [−0.050,+0.025]** | **0.96 [0.90,1.03]** | **+0.000 [−0.037,+0.037]** | **0.97 [0.90,1.04]** |
+| fit ×1 | 6.6 | 0.062 | 51.5 | +0.013 [−0.025,+0.062] | 1.05 [0.92,1.18] | +0.025 [−0.025,+0.075] | 1.06 [0.94,1.18] |
+| fit15 ×4 | 6.8 | 0.062 | 47.8 | +0.013 [+0.000,+0.037] | 1.00 [0.92,1.08] | +0.025 [+0.000,+0.062] | 1.01 [0.94,1.08] |
+| fitest ×4 | 6.7 | 0.037 | 47.8 | −0.013 [−0.050,+0.025] | 1.02 [0.96,1.07] | +0.000 [−0.037,+0.037] | 1.03 [0.95,1.12] |
+| fitT ×4 | 6.9 | 0.050 | 46.1 | +0.000 [−0.037,+0.037] | 0.92 [0.83,1.00] | +0.013 [+0.000,+0.037] | 0.93 [0.86,1.01] |
+| bare ×1 | 4.5 | 0.025 | 49.5 | −0.025 [−0.075,+0.025] | 1.07 [0.96,1.20] | −0.013 [−0.050,+0.025] | 1.08 [0.94,1.24] |
+| bare ×4 | 4.5 | 0.050 | 47.7 | +0.000 [+0.000,+0.000] | 0.95 [0.86,1.01] | +0.013 [+0.000,+0.037] | 0.96 [0.88,1.04] |
+| true15 ×4 (oracle pixels) | 9.2 | 0.075 | 37.1 | +0.025 [−0.025,+0.075] | 0.77 [0.66,0.88] | +0.037 [−0.013,+0.100] | 0.78 [0.67,0.90] |
+| true05 ×4 (oracle pixels) | 9.2 | 0.113 | 29.7 | +0.062 [+0.013,+0.125] | 0.59 [0.48,0.70] | +0.075 [+0.025,+0.138] | 0.59 [0.48,0.71] |
+| true05 ×1 (oracle pixels) | 9.2 | 0.212 | 23.7 | +0.163 [+0.087,+0.250] | 0.47 [0.36,0.60] | +0.175 [+0.100,+0.263] | 0.47 [0.37,0.62] |
+
+Splits by combo's error (< 100 m, n 53 and 61; ≥ 100 m, n 27 and 19) and by summit count
+(≥ 3, n 47 and 49) show no `fit` ×4 interval excluding no gain either. An interval with an
+end printed as ±0.000 is degenerate (few discordant cases), not evidence.
+
+What this shows: even when told which summits are in view and roughly where, the measured
+apexes do not help beyond what the intervals allow. What it does not show: that there is no gain. Success
+differences up to about +0.10 (synth-air) and error reductions up to 25% (synth-air) or 10% (gp-ground) fit
+the data. Nor does it test automatic matching, which was never run and could only
+take information away from these oracle arms. A different localiser (e.g. from image pixels, not the extracted skyline) is
+untested.
+
+### Where the gap between `fit` and `true05` comes from
+
+Horizontal-error ratios, ×4, paired, n 80:
+
+| comparison | isolates | synth-air | gp-ground |
+|---|---|---|---|
+| fit / true05 | the whole gap | 2.13 [1.65,2.88] | 1.64 [1.36,1.98] |
+| true15 / true05 | pixel noise 0.5 → 1.5 px, same points, unbiased | 1.62 [1.40,1.89] | 1.32 [1.17,1.50] |
+| fit / true15 | the rest: lost points, tails, bias, shared skyline noise | 1.32 [1.04,1.69] | 1.25 [1.10,1.44] |
+| fitT / fit | template rendered from the wrong pose | 0.96 [0.81,1.12] | 0.96 [0.91,1.01] |
+| fit15 / fit | coarser oracle bump location | 1.00 [0.89,1.14] | 1.04 [0.98,1.13] |
+| fitest / fit | no oracle bump location | 1.16 [0.95,1.42] | 1.06 [1.00,1.14] |
+
+1. **Apex pixel noise is the largest identified part**: on a log scale, 64% of the gap on synth-air and
+   56% on gp-ground is already there when true pixels get 1.5 px noise, about the dx core of the fit. This is
+   attribution by matching noise levels, not a direct measurement.
+2. **Template bias differs by suite.** Summits of one photo share little error on synth-air: the case-common
+   part of the variance (clipped at 3 px, cases with ≥ 4 summits) is 6% in both axes, and the median signed error is 0.0 px. There
+   the observed skyline and the template share a DEM and renderer, so this is optimistic by construction. On
+   gp-ground it is 45% (dx) and 71% (dy), with median dx −0.6 and dy +0.6 px: a systematic offset from DEM,
+   depth-map or GT-pose error. More pixels do not average it out. Rendering the template from the
+   true pose (`fitT`) does not remove it or improve `fit` significantly, so wrong-pose templates are not
+   the problem.
+3. **Correspondence was only partly tested.** Dropping the oracle bump location costs little
+   (fit15 nothing; fitest 1.16 and 1.06, intervals including or touching 1), and it is no help either, so `fit` was not being
+   rescued by that oracle. But 23% (synth-air) and 12% (gp-ground) of detected apexes are more
+   than 3 px off in x *with* the oracle location, a heavy tail that looks like the
+   silhouette locking to the wrong part of a ridge, or sliding along it; I did not inspect these. Which DEM summit a bump is, the real matching
+   problem, is given in every arm.
+4. **Missing points.** `fit` has 478 of true05's 822 points (synth-air) and 531 of 739 (gp-ground). No arm used
+   true pixels for just the detected summits, so this is not separated from tails and shared noise. The
+   post-hoc subset with ≥ 75% of points detected has a `fit` ×4 ratio of 0.53 [0.36,0.76] vs rounds on synth-air
+   (n 20) and 1.02 [0.92,1.11] on gp-ground (n 30). It is selected on a count taken at the *final*
+   pose, so good answers select themselves: it is not evidence of a gain.
+5. **true05 is not an attainable ceiling.** Its noise is independent of the skyline's, so it adds
+   information that a skyline measurement (already in the polish) cannot. On gp-ground it is also
+   projected from the GT pose, and that pose fits the observed skyline worse than the polished one
+   (median misfit 2.04 vs 0.84; `rounds` is below the truth in 91% of cases), so those points pull the answer to the GT,
+   whatever the photo's skyline says. On synth-air the same check is the other way round (truth 3.03, rounds 3.09; below the truth in 19%),
+   so search failures remain there.
+
+Surprising: `bare` ×4 beats `rounds` on synth-air (0.87 [0.77,0.98]), though its apexes are
+poor. It is not better than combo (0.87 [0.75,1.01]), is one of 13 secondary rows per suite, and does
+not repeat on gp-ground (0.95 [0.86,1.01]). Its window is centred on the truth, so at σ 16 px a "bare" point is
+mostly the oracle location, a weak prior towards the truth: likely a leak, but
+the control (the window centre alone as a point) was not run.
+
+### Fixed and sliding bumps (held-out, n 40)
+
+Where a skyline bump is re-found after moving the camera, as the distance from the projection of its original
+3-D point: summits (within max(150 m, 1.5% of distance) of a DEM summit) vs other bumps. Cases with usable bumps: 36 and 40. Median px (summit / other), ratio of medians other/summit:
+
+| move sideways | synth-air | gp-ground |
+|---|---|---|
+| 100 m | 0.12 / 0.16, 1.32 [0.99,1.81] | 0.17 / 0.22, 1.28 [1.05,1.47] |
+| 300 m | 0.19 / 0.22, 1.16 [0.88,2.05] | 0.29 / 0.43, 1.48 [1.15,1.88] |
+| 1000 m | 0.36 / 0.25, 0.70 [0.50,1.35] | 0.59 / 0.54, 0.92 [0.68,1.30] |
+
+Split at 10 km the ratio is 0.9–1.7 near and 0.5–1.4 far, so the pooled gp-ground difference is distance (others are nearer), not
+kind. The predicted 3–10× is excluded at 100 and 300 m. Caveats: "towards" moves give 0.35–0.41 px (synth-air) at 100, 300 and
+1000 m alike, so much of the metric is a floor (0.025° template bins), not motion; "other" includes real summits below 50 m prominence; taking the nearest bump biases slides down;
+hidden bumps (18–28% at 1000 m sideways) and lost ones are excluded, which also biases down.
+
+E3 again with non-summit bumps as patch centres: σ of the bearing (m at the camera, < 10 km) is not worse than for
+summits: r 2 km, 33 [13,198] summit vs 13 [8,34] other on synth-air, 39 [22,78] vs 29 [13,47] on gp-ground. Others are nearer (median 4.9 vs 6.0 km
+and 5.9 vs 8.2 km), so this does not rank the two.
+
+### Patch basin from wrong positions (held-out synth-air, n 40, 31 cases with usable summits)
+
+One summit's patch fitted from a start 0–1000 m away (50 m height error too, except where the height is
+fixed). Oracle: true orientation as start, true column mask, true height when fixed. Only r 2 and 5 km were run. "Returns" = within 50 m of the fit started at the truth:
+
+| patch, summit distance (height fixed at truth) | n | fit from truth: horiz med | returns from 100 / 300 / 1000 m |
+|---|---|---|---|
+| r 2 km, < 10 km | 31 | 45 m | 0.39 [0.22,0.54] / 0.26 [0.11,0.45] / 0.10 [0.00,0.23] |
+| r 5 km, < 10 km | 14 | 26 m | 0.50 [0.20,0.79] / 0.21 [0.06,0.45] / 0.00 of 14 |
+| r 2 km, ≥ 10 km | 46 | 772 m | 0.04 / 0.07 / 0.02 |
+| r 5 km, ≥ 10 km | 46 | 281 m | 0.28 [0.15,0.46] / 0.13 [0.04,0.23] / 0.07 [0.00,0.15] |
+
+With free height the pattern is the same (r 2 km, < 10 km: 0.45 / 0.16 / 0.03). From 100 m, the r 2 km, < 10 km
+fit ends closer to the truth than it started in only 42% of cases. Beyond 10 km even the fit from the
+truth drifts hundreds of metres, so a single patch does not fix the position there. Below 10 km it is
+partly multiple basins (cost > 5% above the truth-start fit in 23 / 39 / 71% at 100 / 300 / 1000 m, r 2 km) and partly flat valleys; the LM
+on a discretely sampled silhouette with forward differences may also stall, which I cannot separate from
+the landscape. One fit takes 0.3–5 s.
+
+### Predictions and outcomes
+
+| prediction (written first) | outcome |
+|---|---|
+| synth-air \|dy\| ≈ 0.4, \|dx\| ≈ 1.2 px; bare < 80% detected | right (0.28, 1.06; 0.52) |
+| bare \|dx\| ≈ 4 px | worse: 5.7 |
+| gp-ground 1–3 px | 0.84 per axis; \|dx\| 1.22, \|dy\| 0.63: in range in x only |
+| sharp summits < 1 px in x, rounded several | partly: 0.67 px in the sharpest third, but 1.2–1.35 px elsewhere, and no trend on gp-ground (1.1–1.3 px) |
+| exact pixels gain a lot, shape fit a little at most, extra rounds 0 | right |
+| fit ×4 vs rounds within ±0.05 with the interval spanning 0; true05 > +0.1; fitest ≤ 0 | fit right on both; true05 right on synth-air, wrong at ×4 on gp-ground (+0.062); fitest +0.025 and −0.013, not different from 0 |
+| fit15 loses half of fit's gain on gross failures | untestable: `fit` has no shown gain |
+| bare hurts | right at ×1 on synth-air, wrong at ×4 (see above) |
+| non-summit bumps slide 3–10× more | wrong, about 1× |
+| basin of a few hundred m for r ≥ 2 km | wrong: half or fewer return from 100 m |
+| r 0.5–1 km useless | untested (not run) |
+
+### Failures of reasoning
+
+- The step-1 stop rule used a per-axis median that pools dx and dy. The good dy let it
+  pass, though dx sat at E1's "no better than combo" level. A rule on dx alone would have predicted the null polish result.
+- true05 was called the ceiling. It carries independent information (point 5 above), so the dev gap
+  overstated what a better skyline localiser could recover. No arm with true pixels at only the detected summits was
+  planned, so missing points cannot be separated.
+- The polish CSV stores only the final point count, not the points, so apex errors inside the polish cannot be
+  inspected, and subsets by that count are selected on the outcome.
+- ×4 and the 4° half-width came from partial synth-air dev data, before gp-ground dev was run.
+- The slide step has no zero-move control, so its floor is inferred.
+- `apex_fit`'s covariance assumes independent residuals; the neighbouring columns are not, hence the overconfidence.
+
+### Next steps
+
+1. Do not build automatic summit matching for skyline-only problems: its oracle version shows no gain.
+2. Summit apexes may still help from evidence that is *not* the skyline polish's own: labelled
+   peaks clicked by the user, or summits below the skyline found in the image (E1's "visible" row). That is
+   what true15 stands for (0.70 [0.56,0.83] vs rounds on synth-air, 0.77 [0.66,0.88] on gp-ground), but the
+   click precision and the gp-ground GT issue must be checked first.
+3. If this is reopened: an arm with true pixels at the detected summits only, a `bare` window-centre control, and the residuals of the > 3 px apexes.

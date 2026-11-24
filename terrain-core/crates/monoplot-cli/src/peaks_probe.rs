@@ -72,25 +72,25 @@ pub struct Args {
 }
 
 /// One visible summit in a case.
-struct Seen {
-    summit: Summit,
-    px: [f64; 2],
-    on_skyline: bool,
-    dist_m: f64,
+pub(crate) struct Seen {
+    pub summit: Summit,
+    pub px: [f64; 2],
+    pub on_skyline: bool,
+    pub dist_m: f64,
 }
 
-struct CaseInfo {
-    id: String,
-    offset: f64,
-    agl: f64,
-    in_frame: usize,
-    seen: Vec<Seen>,
-    extract_ms: f64,
-    vis_ms: f64,
+pub(crate) struct CaseInfo {
+    pub id: String,
+    pub offset: f64,
+    pub agl: f64,
+    pub in_frame: usize,
+    pub seen: Vec<Seen>,
+    pub extract_ms: f64,
+    pub vis_ms: f64,
 }
 
 /// Median observed skyline row within ±`dx` px of column `x`.
-fn observed_row(sky: &[[f64; 2]], x: f64, dx: f64) -> Option<f64> {
+pub(crate) fn observed_row(sky: &[[f64; 2]], x: f64, dx: f64) -> Option<f64> {
     let mut ys: Vec<f64> = sky.iter().filter(|p| (p[0] - x).abs() <= dx).map(|p| p[1]).collect();
     if ys.is_empty() {
         return None;
@@ -99,7 +99,7 @@ fn observed_row(sky: &[[f64; 2]], x: f64, dx: f64) -> Option<f64> {
     Some(ys[ys.len() / 2])
 }
 
-fn survey(a: &Args, case: &Case, terrain: &terrain::Terrain) -> CaseInfo {
+pub(crate) fn survey(a: &Args, case: &Case, terrain: &terrain::Terrain) -> CaseInfo {
     let truth = &case.truth.camera;
     let t = Instant::now();
     let summits = dem_summits(
@@ -235,7 +235,7 @@ fn e1(a: &Args, case: &Case, info: &CaseInfo) -> Vec<Trial> {
     out
 }
 
-fn quant(mut v: Vec<f64>, q: f64) -> f64 {
+pub(crate) fn quant(mut v: Vec<f64>, q: f64) -> f64 {
     if v.is_empty() {
         return f64::NAN;
     }
@@ -475,7 +475,7 @@ pub fn run(a: Args) -> Res<()> {
 /// E3 result for one summit and patch radius: the 1σ (Δχ² = 1) perturbation of the camera's
 /// bearing from the summit (deg), its distance (%) and its height (m), each with the image
 /// shift and a constant elevation offset fitted away (yaw and pitch are unknown).
-struct ShapeInfo {
+pub(crate) struct ShapeInfo {
     id: String,
     agl: f64,
     dist_km: f64,
@@ -558,7 +558,7 @@ fn crossing(deltas: &[f64], mut chi2: impl FnMut(f64) -> f64) -> f64 {
     f64::INFINITY
 }
 
-fn e3(a: &Args, case: &Case, info: &CaseInfo, terrain: &terrain::Terrain) -> Vec<ShapeInfo> {
+pub(crate) fn e3(a: &Args, case: &Case, info: &CaseInfo, terrain: &terrain::Terrain) -> Vec<ShapeInfo> {
     let truth = &case.truth.camera;
     let k = truth.refraction_k;
     let px = 1.0 / truth.intrinsics.fx;
@@ -685,7 +685,7 @@ fn e3_summary(a: &Args, rows: &[ShapeInfo]) -> String {
     md
 }
 
-fn e3_csv(rows: &[ShapeInfo]) -> String {
+pub(crate) fn e3_csv(rows: &[ShapeInfo]) -> String {
     let mut csv = String::from("id,agl_m,dist_km,prominence_m,radius_km,n_obs,bearing_deg,dist_pct,height_m\n");
     for r in rows {
         writeln!(

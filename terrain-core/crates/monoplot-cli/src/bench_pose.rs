@@ -229,7 +229,7 @@ pub const METHOD_NAMES: [&str; 20] = [
 ];
 
 /// The search input every baseline shares.
-fn altitude_input<'a>(
+pub(crate) fn altitude_input<'a>(
     p: &'a Problem,
     terrain: &'a Terrain,
     horizon: &'a HorizonOptions,
@@ -478,7 +478,7 @@ struct ComboMethod {
 /// The `combo` method's options; `COMBO_*` environment variables override some of them
 /// for experiments (`COMBO_SITES`, `COMBO_BAND`, `COMBO_POLISH`, `COMBO_STACK`,
 /// `COMBO_DELTA`, `COMBO_TEMP`, `COMBO_FAST_SITES`).
-fn combo_options(p: &Problem, fast: bool, ctrl_search: bool) -> ComboOptions {
+pub(crate) fn combo_options(p: &Problem, fast: bool, ctrl_search: bool) -> ComboOptions {
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
     let d = ComboOptions::default();
     ComboOptions {
@@ -1082,7 +1082,7 @@ fn score(case: &Case, est: &Estimate, terrain: &Terrain) -> Outcome {
 }
 
 /// Errors of one camera against the truth.
-fn score_camera(case: &Case, e: &Camera, terrain: &Terrain) -> Outcome {
+pub(crate) fn score_camera(case: &Case, e: &Camera, terrain: &Terrain) -> Outcome {
     let g = &case.truth.camera;
     let d = EnuFrame::new(g.position).geodetic_to_enu(e.position);
     let ground = terrain

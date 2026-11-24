@@ -9,7 +9,8 @@
 //!   (a horizontal-angle resection around the prior, a linear height/pitch fit, then a 6-DOF
 //!   Levenberg–Marquardt on the pixel residuals).
 
-use crate::camera::{Camera, Orientation};
+use crate::camera::{az_el_to_enu, Camera, Orientation};
+use crate::horizon::Panorama;
 use crate::lm::{minimize, LmOptions};
 use crate::solve::ControlPoint;
 use geo_util::{EnuFrame, LocalSphere, LonLatAlt};
@@ -541,6 +542,193 @@ pub fn resect(prior: &Camera, obs: &[ControlPoint], opts: &ResectOptions) -> Opt
     best
 }
 
+// ---------------------------------------------------------------------------------------
+// Locating a summit's apex on an observed skyline
+
+/// One point of a rendered skyline projected into an image: column, row, terrain distance (m).
+pub type SkyPoint = [f64; 3];
+
+/// The skyline `pano` (rendered at the camera's position) projected through `cam`, for the
+/// bins within `half_rad` of azimuth `az`, sorted by column. Not clipped to the image.
+pub fn project_skyline(cam: &Camera, pano: &Panorama, az: f64, half_rad: f64) -> Vec<SkyPoint> {
+    let mut out: Vec<SkyPoint> = pano
+        .skyline()
+        .iter()
+        .filter(|p| wrap_pi(p.az - az).abs() <= half_rad)
+        .filter_map(|p| {
+            let q = cam.enu_dir_to_pixel(&az_el_to_enu(p.az, p.el))?;
+            Some([q[0], q[1], p.d])
+        })
+        .collect();
+    out.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    out
+}
+
+/// (row, slope, distance) of a projected skyline at column `x`.
+fn sky_at(t: &[SkyPoint], x: f64) -> Option<(f64, f64, f64)> {
+    let i = t.partition_point(|p| p[0] <= x);
+    let (a, b) = (t.get(i.checked_sub(1)?)?, t.get(i)?);
+    let slope = (b[1] - a[1]) / (b[0] - a[0]);
+    let near = if x - a[0] < b[0] - x { a } else { b };
+    Some((a[1] + slope * (x - a[0]), slope, near[2]))
+}
+
+/// Median-of-5 rows of skyline points sorted by column (rejects isolated outliers).
+fn median5(obs: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    (0..obs.len())
+        .map(|i| {
+            let window = &obs[i.saturating_sub(2)..(i + 3).min(obs.len())];
+            [obs[i][0], median(window.iter().map(|p| p[1]).collect())]
+        })
+        .collect()
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Bare local maximum of the observed skyline (sorted by column, median-filtered) along the
+/// image direction `up`, within `half_px` columns of `near`. `None` when the highest point is
+/// at the end of the window: no bump there. Column resolution is the skyline's.
+pub fn apex_local_max(obs: &[[f64; 2]], up: [f64; 2], near: [f64; 2], half_px: f64) -> Option<[f64; 2]> {
+    let win: Vec<[f64; 2]> =
+        median5(obs).into_iter().filter(|p| (p[0] - near[0]).abs() <= half_px).collect();
+    let h = |p: &[f64; 2]| p[0] * up[0] + p[1] * up[1];
+    let k = (0..win.len()).max_by(|&a, &b| h(&win[a]).total_cmp(&h(&win[b])))?;
+    (k > 0 && k + 1 < win.len()).then(|| win[k])
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ApexFitOptions {
+    /// Half-width (px) of the silhouette fitted around the apex.
+    pub half_px: f64,
+    /// Largest shift (px, per axis) from the start.
+    pub search_px: f64,
+    /// Template columns whose terrain distance differs from the summit's by more than this
+    /// fraction are left out (they move differently when the camera moves).
+    pub dist_frac: f64,
+    /// Least pixel noise of a skyline point assumed.
+    pub min_sigma_px: f64,
+    /// σ floor (px) of the result, per axis.
+    pub floor_px: f64,
+}
+
+impl Default for ApexFitOptions {
+    fn default() -> Self {
+        Self { half_px: 32.0, search_px: 16.0, dist_frac: 0.3, min_sigma_px: 0.5, floor_px: 0.3 }
+    }
+}
+
+/// A fitted apex.
+#[derive(Debug, Clone, Copy)]
+pub struct ApexFit {
+    /// Pixel of the summit on the observed image.
+    pub px: [f64; 2],
+    /// Pixel covariance.
+    pub cov: [[f64; 2]; 2],
+    /// Robust residual σ (px) and the points used.
+    pub sigma_px: f64,
+    pub n: usize,
+}
+
+impl ApexFit {
+    /// W with WᵀW = cov⁻¹ (the inverse of cov's lower Cholesky factor).
+    pub fn white(&self) -> [[f64; 2]; 2] {
+        let [[a, b], [_, d]] = self.cov;
+        let l11 = a.sqrt();
+        let l21 = b / l11;
+        let l22 = (d - l21 * l21).sqrt();
+        [[1.0 / l11, 0.0], [-l21 / (l11 * l22), 1.0 / l22]]
+    }
+}
+
+/// Fits the rendered silhouette `template` (a projected skyline around the summit, whose own
+/// projection is `apex0` at `dist_m`) to the observed skyline by an image shift, starting with
+/// the apex at `near`; the summit's pixel is `apex0` plus the shift. `None` without enough
+/// points, or when the best shift is at the edge of the search.
+pub fn apex_fit(
+    obs: &[[f64; 2]],
+    template: &[SkyPoint],
+    apex0: [f64; 2],
+    dist_m: f64,
+    near: [f64; 2],
+    o: &ApexFitOptions,
+) -> Option<ApexFit> {
+    const MIN_POINTS: usize = 5;
+    /// Robust scale (px) of the normal residuals.
+    const C: f64 = 2.0;
+    const STEP: f64 = 0.25;
+    let s0 = [near[0] - apex0[0], near[1] - apex0[1]];
+    let win: Vec<[f64; 2]> =
+        obs.iter().copied().filter(|p| (p[0] - near[0]).abs() <= o.half_px).collect();
+    // At column shift dx: cost, row shift, and (row offset, template slope) per point.
+    let eval = |dx: f64| -> Option<(f64, f64, Vec<(f64, f64)>)> {
+        let r: Vec<(f64, f64)> = win
+            .iter()
+            .filter_map(|p| {
+                let (y, s, d) = sky_at(template, p[0] - s0[0] - dx)?;
+                ((d / dist_m - 1.0).abs() <= o.dist_frac).then_some((p[1] - s0[1] - y, s))
+            })
+            .collect();
+        // A shift may not win by pushing points off the template.
+        if r.len() < MIN_POINTS || 2 * r.len() < win.len() {
+            return None;
+        }
+        // Normal residuals, as the pose fit, so that steep columns do not dominate.
+        let g = |s: f64| 1.0 / (1.0 + s * s);
+        let mut dy = median(r.iter().map(|v| v.0).collect());
+        for _ in 0..8 {
+            let (mut sw, mut sy) = (0.0, 0.0);
+            for &(e, s) in &r {
+                let w = g(s) / (1.0 + (e - dy).powi(2) * g(s) / (C * C));
+                sw += w;
+                sy += w * e;
+            }
+            dy = sy / sw;
+        }
+        let cost = r.iter().map(|&(e, s)| ((e - dy).powi(2) * g(s) / (C * C)).ln_1p()).sum::<f64>()
+            / r.len() as f64;
+        Some((cost, dy, r))
+    };
+    let n = (o.search_px / STEP).round() as i64;
+    let costs: Vec<Option<f64>> =
+        (-n..=n).map(|k| eval(k as f64 * STEP).map(|v| v.0)).collect();
+    let k = (0..costs.len())
+        .filter(|&k| costs[k].is_some())
+        .min_by(|&a, &b| costs[a].unwrap().total_cmp(&costs[b].unwrap()))?;
+    if k == 0 || k + 1 == costs.len() {
+        return None;
+    }
+    let (a, b, c) = (costs[k - 1]?, costs[k]?, costs[k + 1]?);
+    let curve = a - 2.0 * b + c;
+    let sub = if curve > 0.0 { (0.5 * (a - c) / curve).clamp(-0.5, 0.5) } else { 0.0 };
+    let dx = (k as f64 - n as f64 + sub) * STEP;
+    let (_, dy, r) = eval(dx)?;
+    if dy.abs() > o.search_px {
+        return None;
+    }
+    let sigma = (1.4826 * median(r.iter().map(|v| (v.0 - dy).abs()).collect())).max(o.min_sigma_px);
+    // Normal matrix in (dx, dy) of the residuals e − dy, where ∂e/∂dx = slope; the search
+    // window is a weak prior that keeps a featureless silhouette's covariance finite.
+    let w = 1.0 / (sigma * sigma);
+    let p0 = 1.0 / (o.search_px * o.search_px);
+    let (mut sxx, mut sxy, mut syy) = (p0, 0.0, p0);
+    for &(_, s) in r.iter().filter(|v| (v.0 - dy).abs() <= 3.0 * sigma) {
+        sxx += w * s * s;
+        sxy -= w * s;
+        syy += w;
+    }
+    let det = sxx * syy - sxy * sxy;
+    let f2 = o.floor_px * o.floor_px;
+    Some(ApexFit {
+        px: [near[0] + dx, near[1] + dy],
+        cov: [[syy / det + f2, -sxy / det], [-sxy / det, sxx / det + f2]],
+        sigma_px: sigma,
+        n: r.len(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,6 +745,89 @@ mod tests {
             }
         }
         Grid { w, h, data }
+    }
+
+    /// A triangular silhouette (slopes 0.4 left, 0.25 right) with its apex at column `x0`,
+    /// row `y0`; terrain 10 km away.
+    fn tent(x0: f64, y0: f64, step: f64, n: i64) -> Vec<SkyPoint> {
+        (-n..=n)
+            .map(|k| {
+                let dx = k as f64 * step;
+                let y = y0 + if dx < 0.0 { -0.4 * dx } else { 0.25 * dx };
+                [x0 + dx, y, 10_000.0]
+            })
+            .collect()
+    }
+
+    /// The tent observed every 4th column with the apex at (`x0`, `y0`) and noise `sigma`.
+    fn observed_tent(x0: f64, y0: f64, sigma: f64) -> Vec<[f64; 2]> {
+        let t = tent(x0, y0, 0.5, 300);
+        let mut s = 1u64;
+        let mut unit = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) as f64 / (1u64 << 31) as f64
+        };
+        (0..60)
+            .map(|k| {
+                let x = 140.5 + 4.0 * k as f64;
+                let g: f64 = (0..12).map(|_| unit()).sum::<f64>() - 6.0;
+                [x, sky_at(&t, x).unwrap().0 + sigma * g]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn apex_fit_is_subpixel_and_rejects_outliers() {
+        let template = tent(500.0, 300.0, 1.0, 120);
+        let mut obs = observed_tent(258.3, 190.7, 0.0);
+        let o = ApexFitOptions::default();
+        let near = [262.0, 187.0];
+        let f = apex_fit(&obs, &template, [500.0, 300.0], 10_000.0, near, &o).unwrap();
+        assert!((f.px[0] - 258.3).abs() < 0.15 && (f.px[1] - 190.7).abs() < 0.1, "{f:?}");
+        // The bare maximum only knows the 4 px columns, and the median filter flattens the top.
+        let b = apex_local_max(&obs, [0.0, -1.0], near, 16.0).unwrap();
+        assert!((b[0] - 258.3).abs() <= 8.0);
+        // Two outlier columns near the apex.
+        for p in obs.iter_mut().filter(|p| (p[0] - 250.0).abs() < 3.0) {
+            p[1] += 60.0;
+        }
+        let f = apex_fit(&obs, &template, [500.0, 300.0], 10_000.0, near, &o).unwrap();
+        assert!((f.px[0] - 258.3).abs() < 0.4 && (f.px[1] - 190.7).abs() < 0.3, "{f:?}");
+    }
+
+    #[test]
+    fn apex_fit_covariance_matches_the_noise() {
+        let template = tent(500.0, 300.0, 1.0, 120);
+        let obs = observed_tent(258.3, 190.7, 1.5);
+        let o = ApexFitOptions { floor_px: 0.0, ..Default::default() };
+        let f = apex_fit(&obs, &template, [500.0, 300.0], 10_000.0, [260.0, 190.0], &o).unwrap();
+        // 16 columns of 1.5 px with slopes of about 0.33: σ ≈ 1.1 px in x, 0.4 px in y.
+        let (sx, sy) = (f.cov[0][0].sqrt(), f.cov[1][1].sqrt());
+        assert!((0.4..2.5).contains(&sx) && (0.15..0.9).contains(&sy), "{sx} {sy}");
+        assert!((f.px[0] - 258.3).abs() < 3.5 * sx && (f.px[1] - 190.7).abs() < 3.5 * sy, "{f:?}");
+        // whiteᵀ·white·cov = 1.
+        let w = f.white();
+        for i in 0..2 {
+            for j in 0..2 {
+                let p: f64 = (0..2)
+                    .map(|k| (w[0][i] * w[0][k] + w[1][i] * w[1][k]) * f.cov[k][j])
+                    .sum();
+                assert!((p - f64::from(u8::from(i == j))).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn no_apex_on_a_slope_or_out_of_reach() {
+        let slope: Vec<[f64; 2]> = (0..40).map(|k| [4.0 * k as f64, 300.0 - k as f64]).collect();
+        assert_eq!(apex_local_max(&slope, [0.0, -1.0], [80.0, 280.0], 16.0), None);
+        // The bump is 40 px from the start: the best shift is at the edge of the search.
+        let template = tent(500.0, 300.0, 1.0, 120);
+        let obs = observed_tent(258.3, 190.7, 0.0);
+        let o = ApexFitOptions::default();
+        assert!(apex_fit(&obs, &template, [500.0, 300.0], 10_000.0, [298.0, 190.0], &o).is_none());
+        // Terrain at another distance than the summit's is not its silhouette.
+        assert!(apex_fit(&obs, &template, [500.0, 300.0], 40_000.0, [258.0, 190.0], &o).is_none());
     }
 
     #[test]
