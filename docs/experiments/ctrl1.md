@@ -127,8 +127,7 @@ fitted to 15 renders, which is smooth by construction. No bench method uses it y
 | `--gp-points truth` | | | 55% (40–69) | −5 (−20..+10) |
 
 - Placement makes no measurable difference: the predicted +20 for near points (P10) is wrong.
-- **A point that is 30 m off on the map is worse than no point** (K = 0: 45% and 40%, not paired
-  here). The point's cost allows 2 px and 3 m of height, and has no term for a horizontal map error.
+- **A point that is 30 m off on the map is worse than no point** (K = 0 minus shifted, paired: synth-air +22 (+2..+40), gp-ground +25 (+10..+40)). The point's cost allows 2 px and 3 m of height, and has no term for a horizontal map error.
 - Denser search (121 sites, 400 solves): search failures 3 → 1 (synth-air) and 5 → 4 (gp-ground),
   success unchanged at 22/40 and 20/40. P11 (about half of the search failures) is right in the count and
   irrelevant to success.
