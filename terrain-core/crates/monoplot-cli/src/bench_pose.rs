@@ -24,7 +24,9 @@ use monoplot::combo::{rerank_with_control, search_combo, ComboOptions, CONTROL_S
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
 use monoplot::dense::{screen_at, search_dense, solve_at, DenseOptions};
 use monoplot::location::{search_location, LocationOptions};
-use monoplot::ctrl1::{compare_joint, search_ctrl1, Ctrl1Input, Ctrl1Options};
+use monoplot::ctrl1::{
+    compare_joint, polish_exact, polish_surrogate, search_ctrl1, Ctrl1Input, Ctrl1Options, ExactOptions,
+};
 use monoplot::ctrl::{information_at, observability, solve_ctrl, CtrlInput, CtrlOptions, HeightMode, UNOBSERVABLE};
 use monoplot::project::unproject;
 use monoplot::solve::{solve, SolveInput};
@@ -105,6 +107,10 @@ pub struct Args {
     /// compared by the joint cost (skyline, control point, priors; not timed, oracle).
     #[arg(long)]
     pub joint: bool,
+    /// Only write `<suite>-polish.csv`: the true camera polished with variations of the ctrl1
+    /// cost and data (an oracle audit; needs `--ctrl 1`).
+    #[arg(long)]
+    pub polish_audit: bool,
     /// Move the last control point's map point this far (m) in a random direction.
     #[arg(long, default_value_t = 0.0)]
     pub ctrl_shift: f64,
@@ -605,6 +611,185 @@ impl Method for Ctrl1Method {
             })
         })
     }
+}
+
+/// The exact cost along 25 m of a line from the truth (rotation re-solved), for a few render
+/// resolutions: how bumpy it is. Rows `id,grid,t_m,cost` in a polish-audit file.
+fn cost_profile(c: &Case, terrain: &Terrain) -> String {
+    let mut s = String::new();
+    let mut p = c.problem.clone();
+    p.solve.skyline_max_points = 100_000;
+    let truth = &c.truth.camera;
+    let th = SplitMix::new(&format!("polish-disp-{}", c.id)).unit() * std::f64::consts::TAU;
+    for (name, bins, step) in [("std", 1, 1.0), ("bins4", 4, 1.0), ("step3", 1, 3.0), ("both", 4, 3.0)] {
+        let d = HorizonOptions::default();
+        let horizon = HorizonOptions { bins: d.bins * bins, rel_step: d.rel_step / step, ..d };
+        let input = Ctrl1Input {
+            terrain,
+            prior: &p.prior,
+            sigma: p.sigma,
+            point: p.control.first().copied(),
+            skyline: &p.skyline,
+            horizon: &horizon,
+            solve: &p.solve,
+        };
+        let opts = Ctrl1Options { radius_m: p.radius_m, ..Ctrl1Options::default() };
+        for k in 0..=25 {
+            let t = k as f64 + 0.37 * (k > 0) as u8 as f64;
+            let mut q = truth.frame().enu_to_geodetic(&Vector3::new(t * th.cos(), t * th.sin(), 0.0));
+            q.alt = truth.position.alt;
+            let po = ExactOptions { sky_sigma: Some(2.0), neff: 1.0, max_iters: 8, fixed_position: true, rounds: 1 };
+            if let Some(q) = polish_exact(&input, &opts, &truth.with_pose(q, truth.orientation), &po) {
+                let _ = writeln!(s, "{},{name},{t:.2},{:.3}", c.id, q.cost);
+            }
+        }
+    }
+    s
+}
+
+/// `--polish-audit`: polishes the *true* camera (an oracle start) with variations of the
+/// ctrl1 polish and of the data, one row per case and variant (docs/experiments/ctrl1.md).
+/// `POLISH_VARIANTS` (e.g. `obs:base,sim:x-est`) limits the variants.
+fn polish_audit(a: &Args, cases: &[Case], terrain: &Terrain, path: &Path) -> Res<()> {
+    let only = std::env::var("POLISH_VARIANTS").ok();
+    let mut s = String::from(
+        "id,offset_m,true_agl_m,gap_m,point_m,n_sky,data,solver,horiz,east,north,dh,yaw,truth_cost,cost,sig_h,sig_z,maha2_en,maha2_enz,sigma_px,neff,conv,ms\n",
+    );
+    for c in cases {
+        // gp-ground: how far the camera that rendered the skyline is above the scored truth.
+        let gap = if a.suite == Suite::GpGround {
+            let t = std::fs::read_to_string(a.data.join(&c.id).join("info.txt"))?;
+            parse_info(&t)?.pose.elevation - c.truth.camera.position.alt
+        } else {
+            0.0
+        };
+        let truth = &c.truth.camera;
+        let k = c.problem.control.first().copied();
+        let point_m = k.map_or(f64::NAN, |k| truth.frame().geodetic_to_enu(k.world).norm());
+        let agl = c.truth.agl_m;
+        let pano = Panorama::render(
+            terrain, truth.position, truth.refraction_k, &HorizonOptions::for_camera(truth).reach_for_height(agl),
+        );
+        let clean_sky: Vec<[f64; 2]> =
+            c.problem.skyline.iter().filter_map(|p| Some([p[0], skyline_row(truth, &pano, p[0])?])).collect();
+        if only.as_deref() == Some("profile") {
+            s += &cost_profile(c, terrain);
+            std::fs::write(path, &s)?;
+            continue;
+        }
+        for data in ["obs", "clean", "sim"] {
+            let mut p = c.problem.clone();
+            let mut r = SplitMix::new(&format!("polish-audit-{}", c.id));
+            if data != "obs" {
+                p.skyline = clean_sky.clone();
+                if let Some(px) = k.and_then(|k| truth.project(k.world)) {
+                    p.control[0].px = px;
+                }
+            }
+            if data == "sim" {
+                p.skyline.iter_mut().for_each(|q| q[1] += SYNTH_NOISE_PX * gauss(&mut r));
+                p.control[0].px[0] += CTRL_NOISE_PX * gauss(&mut r);
+                p.control[0].px[1] += CTRL_NOISE_PX * gauss(&mut r);
+            }
+            if p.skyline.len() < 10 {
+                continue;
+            }
+            let solvers: &[&str] = if data == "obs" {
+                &["base", "base-all", "base-all-hi", "x", "x-all", "x-all-hi", "x-est", "x-est-dem0", "x-est-alt", "x-est-k0", "base-disp", "x-est-disp", "x-est-fb", "x-est-fb-k0", "sur-est", "sur-est-disp", "sur-est-fb", "sur-est-k0", "sur-est-hi", "sur-est-fb-k0"]
+            } else {
+                &["base", "base-all", "x", "x-est", "x-est-dem0", "x-est-alt", "x-est-k0", "base-disp", "x-est-disp", "x-est-fb", "sur-est", "sur-est-disp", "sur-est-fb", "sur-est-k0", "sur-est-hi"]
+            };
+            for &v in solvers {
+                if only.as_ref().is_some_and(|o| !o.split(',').any(|q| q == format!("{data}:{v}"))) {
+                    continue;
+                }
+                let t0 = Instant::now();
+                let mut p = p.clone();
+                let alt = truth.position.alt + if data == "obs" { gap } else { 0.0 };
+                let has = |w: &str| v.split('-').any(|q| q == w);
+                if has("all") || has("est") {
+                    p.solve.skyline_max_points = 100_000;
+                }
+                let horizon = HorizonOptions {
+                    bins: if has("hi") { 14400 } else { HorizonOptions::default().bins },
+                    ..HorizonOptions::default()
+                };
+                if has("alt") {
+                    p.prior.position.alt = alt;
+                }
+                let input = Ctrl1Input {
+                    terrain,
+                    prior: &p.prior,
+                    sigma: p.sigma,
+                    point: if has("k0") { None } else { p.control.first().copied() },
+                    skyline: &p.skyline,
+                    horizon: &horizon,
+                    solve: &p.solve,
+                };
+                let d = Ctrl1Options::default();
+                let opts = Ctrl1Options {
+                    radius_m: p.radius_m,
+                    height: if has("alt") { HeightMode::Prior } else { HeightMode::Unknown },
+                    alt_sigma_m: 1.0,
+                    dem_sigma_m: if has("dem0") { 0.3 } else { d.dem_sigma_m },
+                    ..d
+                };
+                let po = |sky, neff, it| ExactOptions { sky_sigma: sky, neff, max_iters: it, rounds: 2, fixed_position: false };
+                // Starts: the truth, 25 m off it (not an oracle of the place, only of the
+                // basin), or where the frozen polish from the truth ends.
+                let base = |c: &Camera| compare_joint(&input, &opts, std::slice::from_ref(c)).into_iter().next().flatten();
+                let start = if has("disp") {
+                    let th = SplitMix::new(&format!("polish-disp-{}", c.id)).unit() * std::f64::consts::TAU;
+                    let mut q = truth.frame().enu_to_geodetic(&Vector3::new(25.0 * th.cos(), 25.0 * th.sin(), 0.0));
+                    q.alt = terrain.elevation(q.lon, q.lat).unwrap_or(q.alt) + agl;
+                    truth.with_pose(q, truth.orientation)
+                } else if has("fb") {
+                    base(truth).map_or(truth.clone(), |b| b.camera)
+                } else {
+                    truth.clone()
+                };
+                let q = if has("base") {
+                    base(&start)
+                        .and_then(|b| polish_exact(&input, &opts, &b.camera, &po(Some(1.5), 1.0, 0)))
+                } else {
+                    if has("sur") {
+                        let mut q = polish_surrogate(&input, &opts, &start, 20.0, 6);
+                        // Report the exact cost at the end, not the surrogate's.
+                        if let Some(q) = &mut q {
+                            if let Some(x) = polish_exact(&input, &opts, &q.camera, &po(Some(q.sigma_px), q.neff, 0)) {
+                                q.cost = x.start_cost;
+                            }
+                        }
+                        q
+                    } else {
+                    let sky = if has("est") { None } else { Some(3.0) };
+                    polish_exact(&input, &opts, &start, &po(sky, 1.0, 12))
+                    }
+                };
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let Some(q) = q else { continue };
+                // The cost of the truth under the same weights.
+                let tc = polish_exact(&input, &opts, truth, &po(Some(q.sigma_px), q.neff, 0));
+                let e = score_camera(c, &q.camera, terrain);
+                let w = EnuFrame::new(truth.position).geodetic_to_enu(q.camera.position);
+                let m2 = q.cov.fixed_view::<2, 2>(0, 0).try_inverse().map_or(f64::NAN, |i| {
+                    let u = nalgebra::Vector2::new(w.x, w.y);
+                    (u.transpose() * i * u)[0]
+                });
+                let m3 = q.cov.try_inverse().map_or(f64::NAN, |i| (w.transpose() * i * w)[0]);
+                let _ = writeln!(
+                    s,
+                    "{},{},{:.1},{:.1},{:.0},{},{data},{v},{:.2},{:.2},{:.2},{:.2},{:.4},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.3},{},{:.0}",
+                    c.id, c.offset_m, agl, gap, point_m, p.skyline.len(), e.horizontal_m, w.x, w.y, e.height_m, e.yaw_deg,
+                    tc.map_or(f64::NAN, |t| t.start_cost), q.cost,
+                    (q.cov[(0, 0)] + q.cov[(1, 1)]).sqrt(), q.cov[(2, 2)].sqrt(), m2, m3, q.sigma_px, q.neff, q.converged, ms
+                );
+            }
+        }
+        // After every case: a run takes hours.
+        std::fs::write(path, &s)?;
+    }
+    Ok(())
 }
 
 /// `--joint`: per case, the method's estimate and the true camera (an oracle), each
@@ -2062,6 +2247,15 @@ pub fn run(a: Args) -> Res<()> {
         let path = a.out_dir.join(format!("{suite}{tag}-fisher.md"));
         std::fs::write(&path, &md).map_err(|e| format!("{}: {e}", path.display()))?;
         println!("{md}\nwrote {}", path.display());
+        return Ok(());
+    }
+    if a.polish_audit {
+        if a.ctrl != 1 {
+            return Err("--polish-audit needs --ctrl 1".into());
+        }
+        let path = a.out_dir.join(format!("{suite}{tag}-polish.csv"));
+        polish_audit(&a, &cases, &terrain, &path)?;
+        println!("wrote {}", path.display());
         return Ok(());
     }
     for m in &methods {

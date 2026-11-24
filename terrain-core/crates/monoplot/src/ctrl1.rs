@@ -879,6 +879,405 @@ pub fn compare_joint(input: &Ctrl1Input<'_>, opts: &Ctrl1Options, cams: &[Camera
         .collect()
 }
 
+/// How [`polish_exact`] weighs the data.
+#[derive(Debug, Clone, Copy)]
+pub struct ExactOptions {
+    /// Skyline σ (px); `None` measures it (and the autocorrelation) at the starting pose.
+    pub sky_sigma: Option<f64>,
+    /// Effective-sample factor that goes with a given `sky_sigma`.
+    pub neff: f64,
+    pub max_iters: usize,
+    /// Keep the position; solve the rotation only (for profiles of the cost).
+    pub fixed_position: bool,
+    /// Rounds of re-measuring σ (with `sky_sigma: None`).
+    pub rounds: usize,
+}
+
+/// A pose polished by [`polish_exact`].
+#[derive(Debug, Clone)]
+pub struct Polished {
+    pub camera: Camera,
+    pub agl_m: f64,
+    /// Cost (Σ r²) of the starting and the final pose, with the final round's weights.
+    pub start_cost: f64,
+    pub cost: f64,
+    /// Gauss-Newton covariance of (east, north, up) in m², all other unknowns marginalised.
+    pub cov: nalgebra::Matrix3<f64>,
+    pub sigma_px: f64,
+    pub neff: f64,
+    pub converged: bool,
+}
+
+/// Minimises the joint cost from `cam` with the skyline re-rendered at full resolution at
+/// every position tried: no height stack and no parallax approximation, so the only
+/// discretisation left is the renderer's own. The rotation stays slaved to the point.
+pub fn polish_exact(input: &Ctrl1Input<'_>, opts: &Ctrl1Options, cam: &Camera, po: &ExactOptions) -> Option<Polished> {
+    let obs = Observed::new(input.prior, input.skyline, input.solve.skyline_max_points);
+    let p = input.prior.position;
+    let cx = Ctx { input, opts, obs: &obs, prior_frame: EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0)) };
+    let mut cam = cam.clone();
+    let anchor = match input.point {
+        Some(c) => Anchor { px: c.px, world: c.world, real: true },
+        None => virtual_anchor(&cam, obs.px[obs.px.len() / 2]),
+    };
+    let (mut sigma, mut neff) = match po.sky_sigma {
+        Some(s) => (s, po.neff),
+        None => (0.0, 1.0),
+    };
+    let mut out: Option<Polished> = None;
+    for _ in 0..po.rounds.max(1) {
+        let agl0 = cam.position.alt - input.terrain.elevation(cam.position.lon, cam.position.lat)?;
+        if po.sky_sigma.is_none() {
+            let e = exact_camera(&cx, cam.clone(), agl0.max(0.0))?;
+            sigma = residual_sigma(&e.r).max(FLOOR_SIGMA_PX);
+            neff = neff_factor(&e.r, sigma);
+        }
+        let first = polish_round(&cx, &anchor, &cam, agl0, sigma, neff, po)?;
+        cam = first.camera.clone();
+        out = Some(match out {
+            Some(o) => Polished { start_cost: o.start_cost, ..first },
+            None => first,
+        });
+        if po.sky_sigma.is_some() {
+            break;
+        }
+    }
+    out
+}
+
+fn polish_round(
+    cx: &Ctx<'_>,
+    anchor: &Anchor,
+    cam: &Camera,
+    agl0: f64,
+    sigma: f64,
+    neff: f64,
+    po: &ExactOptions,
+) -> Option<Polished> {
+    let (i, opts, obs) = (cx.input, cx.opts, cx.obs);
+    let frame = EnuFrame::new(LonLatAlt::new(cam.position.lon, cam.position.lat, 0.0));
+    let geo = |en: [f64; 2]| frame.enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
+    let sector = horizon::camera_sector(cam, 10f64.to_radians());
+    type Key = [u64; 3];
+    let cache: std::cell::RefCell<Vec<(Key, std::rc::Rc<HeightPanorama>)>> = Default::default();
+    let render = |q: LonLatAlt, agl: f64| {
+        let key = [q.lon.to_bits(), q.lat.to_bits(), q.alt.to_bits()];
+        if let Some((_, h)) = cache.borrow().iter().find(|(k, _)| *k == key) {
+            return h.clone();
+        }
+        let h = HorizonOptions { sector, ..i.horizon.reach_for_height(agl) };
+        let pano = crate::skyline_fast::render_skyline(i.terrain, q, i.prior.refraction_k, &h);
+        let hp = std::rc::Rc::new(HeightPanorama::from_skylines(std::slice::from_ref(&pano)));
+        let mut c = cache.borrow_mut();
+        if c.len() > 12 {
+            c.remove(0);
+        }
+        c.push((key, hp.clone()));
+        hp
+    };
+    let xs: Vec<f64> = obs.px.iter().map(|p| p[0]).collect();
+    let n_out = xs.len() + 3 + 2 + 3;
+    // Student-t as in the joint cost: √((ν+1) ln(1 + r²/(ν σ²))).
+    let nu = crate::combo::STUDENT_NU;
+    let gain = (neff * (nu + 1.0) / nu).sqrt();
+    let t = |r: f64| gain * cauchy(r, nu.sqrt());
+    let pose = |x: &DVector<f64>| -> Option<(LonLatAlt, f64, Orientation)> {
+        let mut q = geo([x[3], x[4]]);
+        let g = i.terrain.elevation(q.lon, q.lat)?;
+        let agl = (x[5] - g).max(MIN_AGL_M);
+        q.alt = g + agl;
+        let mut w = EnuFrame::new(LonLatAlt::new(q.lon, q.lat, 0.0)).geodetic_to_enu(anchor.world);
+        w.z -= q.alt;
+        let d = w.x.hypot(w.y);
+        w.z += refraction_lift(d, azimuth_radius(q.lat.to_radians(), w.x.atan2(w.y)), i.prior.refraction_k);
+        let (bx, by) = i.prior.intrinsics.from_pixel([anchor.px[0] + x[0], anchor.px[1] + x[1]]);
+        let b = Vector3::new(bx, by, 1.0).normalize();
+        Some((q, agl, slaved(&b, &w.normalize(), x[2])?))
+    };
+    let residuals = |x: &DVector<f64>| -> DVector<f64> {
+        let mut y = x.clone();
+        if po.fixed_position {
+            y[3] = 0.0;
+            y[4] = 0.0;
+            y[5] = cam.position.alt;
+        }
+        let x = &y;
+        let Some((q, agl, o)) = pose(x) else { return DVector::from_element(n_out, 100.0) };
+        let hp = render(q, agl);
+        let lv = Lv::new(cx, &hp, obs, *anchor, 1.0);
+        let (r, sg) = lv.normal(&o, [0.0; 2], q.alt);
+        let mut v: Vec<f64> = r
+            .iter()
+            .zip(&sg)
+            .map(|(r, s)| t(if r.is_finite() { r / sigma.hypot(*s) } else { SCORE_CAP_PX / sigma }))
+            .collect();
+        v.extend(orientation_prior(i, &o));
+        if anchor.real {
+            let d = lv.to_anchor([0.0; 2], q.alt).norm();
+            let sv = opts.click_px.hypot(opts.dem_sigma_m * obs.f / d.max(10.0));
+            v.extend([cauchy(x[0] / opts.click_px, 3.0), cauchy(x[1] / sv, 3.0)]);
+        } else {
+            v.extend([x[0] / 1e4, x[1] / 1e4]);
+        }
+        let dn = lv.prior_en.x.hypot(lv.prior_en.y);
+        let h = match opts.height {
+            HeightMode::Unknown => 0.0,
+            HeightMode::Ground => (agl - opts.eye_height_m) / opts.ground_sigma_m,
+            HeightMode::Prior => (q.alt - i.prior.position.alt) / opts.alt_sigma_m,
+        };
+        let under = (q.alt - x[5]).max(0.0);
+        v.extend([(dn - opts.radius_m).max(0.0) / (0.02 * opts.radius_m), h, under]);
+        DVector::from_vec(v)
+    };
+    let uv0 = match i.point {
+        Some(c) => cam.project(c.world).map_or([0.0; 2], |p| [p[0] - c.px[0], p[1] - c.px[1]]),
+        None => [0.0; 2],
+    };
+    let x0 = DVector::from_vec(vec![uv0[0], uv0[1], cam.orientation.roll, 0.0, 0.0, cam.position.alt]);
+    let start_cost = residuals(&x0).norm_squared();
+    // Finite-difference steps well above the render's sampling noise.
+    let step = (0.01 * agl0).clamp(1.0, 10.0);
+    let out = lm::minimize(
+        residuals,
+        x0,
+        &[0.05, 0.05, 2e-3, step, step, 0.5 * step],
+        &LmOptions { max_iters: po.max_iters, rel_tol: 1e-5, ..LmOptions::default() },
+    );
+    let (q, agl, o) = pose(&out.x)?;
+    let mut a = out.jacobian.transpose() * &out.jacobian;
+    for k in 0..6 {
+        a[(k, k)] += 1e-12;
+    }
+    let c = a.try_inverse()?;
+    Some(Polished {
+        camera: i.prior.with_pose(q, Orientation::new(o.yaw.rem_euclid(360.0), o.pitch, o.roll)),
+        agl_m: agl,
+        start_cost,
+        cost: 2.0 * out.cost,
+        cov: c.fixed_view::<3, 3>(3, 3).into_owned(),
+        sigma_px: sigma,
+        neff,
+        converged: out.converged,
+    })
+}
+
+/// Quadratic design row of the surrogate in scaled (east, north, up).
+fn quad(u: [f64; 3]) -> [f64; 10] {
+    let [a, b, c] = u;
+    [1.0, a, b, c, a * a, b * b, c * c, a * b, a * c, b * c]
+}
+
+/// Polishes on a smooth surrogate of the skyline instead of on renders: the skyline of every
+/// azimuth bin as a quadratic in (east, north, up), least-squares fitted to 15 full renders
+/// around the pose (a central composite design of half-width `radius_m`), recentred where
+/// the solve ends. A render's sampling noise moves with the position and gives the exact cost
+/// many small local minima; the fit averages it.
+pub fn polish_surrogate(
+    input: &Ctrl1Input<'_>,
+    opts: &Ctrl1Options,
+    cam: &Camera,
+    radius_m: f64,
+    rounds: usize,
+) -> Option<Polished> {
+    let obs = Observed::new(input.prior, input.skyline, input.solve.skyline_max_points);
+    let p = input.prior.position;
+    let cx = Ctx { input, opts, obs: &obs, prior_frame: EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0)) };
+    let mut cam = cam.clone();
+    let mut radius = radius_m;
+    let mut out = None;
+    for _ in 0..rounds {
+        let (q, moved) = surrogate_round(&cx, &cam, radius)?;
+        cam = q.camera.clone();
+        out = Some(q);
+        if moved < 0.3 * radius {
+            if radius <= 0.3 * radius_m {
+                break;
+            }
+            radius *= 0.5;
+        }
+    }
+    out
+}
+
+fn surrogate_round(cx: &Ctx<'_>, cam: &Camera, radius: f64) -> Option<(Polished, f64)> {
+    let (i, opts, obs) = (cx.input, cx.opts, cx.obs);
+    let c0 = cam.position;
+    let frame = EnuFrame::new(LonLatAlt::new(c0.lon, c0.lat, 0.0));
+    let at = |u: [f64; 3]| {
+        let mut q = frame.enu_to_geodetic(&Vector3::new(u[0], u[1], 0.0));
+        q.alt = c0.alt + u[2];
+        q
+    };
+    let ground = |q: &LonLatAlt| i.terrain.elevation(q.lon, q.lat);
+    let agl0 = (c0.alt - ground(&c0)?).max(MIN_AGL_M);
+    // Low cameras: a narrower height span, so that most of the design is above the ground.
+    let rz = (0.5 * radius).min((0.7 * agl0).max(1.5));
+    let sector = horizon::camera_sector(cam, 10f64.to_radians());
+    let h = HorizonOptions { sector, ..i.horizon.reach_for_height(agl0 + rz) };
+    let bins = h.bins;
+    let mut design = vec![[0.0; 3]];
+    for k in 0..3 {
+        for s in [-1.0, 1.0] {
+            let mut u = [0.0; 3];
+            u[k] = s;
+            design.push(u);
+        }
+    }
+    for k in 0..8 {
+        let s = |b: usize| if k >> b & 1 == 1 { 0.7 } else { -0.7 };
+        design.push([s(0), s(1), s(2)]);
+    }
+    // tan(el) and 1/d of every bin for every design point that is above the ground.
+    let mut rows: Vec<[f64; 10]> = Vec::new();
+    let mut skies: Vec<Vec<Option<(f64, f64)>>> = Vec::new();
+    for u in &design {
+        let q = at([u[0] * radius, u[1] * radius, u[2] * rz]);
+        let Some(g) = ground(&q) else { continue };
+        // Below the ground: the eye is lifted to it (and the design row says so).
+        let alt = q.alt.max(g + MIN_AGL_M);
+        let q = LonLatAlt::new(q.lon, q.lat, alt);
+        let pano = crate::skyline_fast::render_skyline(i.terrain, q, i.prior.refraction_k, &h);
+        let hp = HeightPanorama::from_skylines(std::slice::from_ref(&pano));
+        let sky = (0..bins)
+            .map(|b| hp.sky((b as f64) * std::f64::consts::TAU / bins as f64, alt, [0.0; 2]).map(|(el, d)| (el.tan(), 1.0 / d)))
+            .collect();
+        rows.push(quad([u[0], u[1], (alt - c0.alt) / rz]));
+        skies.push(sky);
+    }
+    let a = nalgebra::DMatrix::from_fn(rows.len(), 10, |r, c| rows[r][c]);
+    // A whisker of ridge keeps the fit defined when lifted rows leave it nearly rank-deficient.
+    let mut ata = a.transpose() * &a;
+    for k in 1..10 {
+        ata[(k, k)] += 1e-3;
+    }
+    let solve = ata.cholesky()?.solve(&a.transpose());
+    let first: &Vec<Option<(f64, f64)>> = skies.first()?;
+    let coef: Vec<Option<([f64; 10], f64)>> = (0..bins)
+        .map(|b| {
+            let d0 = first[b]?.1;
+            let mut y = DVector::zeros(skies.len());
+            for (k, s) in skies.iter().enumerate() {
+                y[k] = s[b]?.0;
+            }
+            let c = &solve * y;
+            Some((std::array::from_fn(|k| c[k]), d0))
+        })
+        .collect();
+
+    let pose = |x: &DVector<f64>| -> Option<(LonLatAlt, f64, Orientation, f64)> {
+        let q = at([x[3], x[4], x[5]]);
+        let agl = q.alt - ground(&q)?;
+        let anchor = match i.point {
+            Some(c) => Anchor { px: c.px, world: c.world, real: true },
+            None => virtual_anchor(cam, obs.px[obs.px.len() / 2]),
+        };
+        let mut w = EnuFrame::new(LonLatAlt::new(q.lon, q.lat, 0.0)).geodetic_to_enu(anchor.world);
+        w.z -= q.alt;
+        let d = w.x.hypot(w.y);
+        w.z += refraction_lift(d, azimuth_radius(q.lat.to_radians(), w.x.atan2(w.y)), i.prior.refraction_k);
+        let (bx, by) = i.prior.intrinsics.from_pixel([anchor.px[0] + x[0], anchor.px[1] + x[1]]);
+        let b = Vector3::new(bx, by, 1.0).normalize();
+        Some((q, agl, slaved(&b, &w.normalize(), x[2])?, w.norm()))
+    };
+    let xs: Vec<f64> = obs.px.iter().map(|p| p[0]).collect();
+    // Normal residuals (px) and their DEM σ on the surrogate.
+    let normal = |o: &Orientation, u: [f64; 3]| -> (Vec<f64>, Vec<f64>) {
+        let r = o.enu_from_cam();
+        let z = quad([u[0] / radius, u[1] / radius, u[2] / rz]);
+        let bin = |b: usize| {
+            coef[b % bins].as_ref().map(|(c, d)| (c.iter().zip(&z).map(|(a, b)| a * b).sum::<f64>(), *d))
+        };
+        let (mut e, mut rows, mut sg) = (Vec::new(), Vec::new(), Vec::new());
+        for (b, p) in obs.bearings.iter().zip(&obs.px) {
+            let (az, el) = az_el(&(r * b));
+            let f = az.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * bins as f64;
+            let t = f - f.floor();
+            let k = f.floor() as usize;
+            let s = match (bin(k), bin(k + 1)) {
+                (Some(a), Some(b)) => Some((a.0 * (1.0 - t) + b.0 * t, a.1 * (1.0 - t) + b.1 * t)),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                _ => None,
+            };
+            let v = s.map_or(f64::NAN, |s| (el - s.0.atan()) * obs.f);
+            e.push(v);
+            rows.push(p[1] + v);
+            sg.push(s.map_or(0.0, |s| opts.dem_sigma_m * obs.f * s.1.min(0.1)));
+        }
+        let sl = slopes(&xs, &rows);
+        (e.iter().zip(&sl).map(|(e, s)| e / (1.0 + s * s).sqrt()).collect(), sg)
+    };
+    let uv0 = match i.point {
+        Some(c) => cam.project(c.world).map_or([0.0; 2], |p| [p[0] - c.px[0], p[1] - c.px[1]]),
+        None => [0.0; 2],
+    };
+    let x0 = DVector::from_vec(vec![uv0[0], uv0[1], cam.orientation.roll, 0.0, 0.0, 0.0]);
+    let (_, _, o, _) = pose(&x0)?;
+    let r0 = normal(&o, [0.0; 3]).0;
+    let sigma = residual_sigma(&r0).max(FLOOR_SIGMA_PX);
+    let neff = neff_factor(&r0, sigma);
+    let nu = crate::combo::STUDENT_NU;
+    let gain = (neff * (nu + 1.0) / nu).sqrt();
+    let n_out = xs.len() + 3 + 2 + 5;
+    let residuals = |x: &DVector<f64>| -> DVector<f64> {
+        let Some((q, agl, o, d)) = pose(x) else { return DVector::from_element(n_out, 100.0) };
+        let (r, sg) = normal(&o, [x[3], x[4], x[5]]);
+        let mut v: Vec<f64> = r
+            .iter()
+            .zip(&sg)
+            .map(|(r, s)| gain * cauchy(if r.is_finite() { r / sigma.hypot(*s) } else { SCORE_CAP_PX / sigma }, nu.sqrt()))
+            .collect();
+        v.extend(orientation_prior(i, &o));
+        if i.point.is_some() {
+            let sv = opts.click_px.hypot(opts.dem_sigma_m * obs.f / d.max(10.0));
+            v.extend([cauchy(x[0] / opts.click_px, 3.0), cauchy(x[1] / sv, 3.0)]);
+        } else {
+            v.extend([x[0] / 1e4, x[1] / 1e4]);
+        }
+        let pe = EnuFrame::new(LonLatAlt::new(q.lon, q.lat, 0.0)).geodetic_to_enu(LonLatAlt::new(i.prior.position.lon, i.prior.position.lat, 0.0));
+        let height = match opts.height {
+            HeightMode::Unknown => 0.0,
+            HeightMode::Ground => (agl - opts.eye_height_m) / opts.ground_sigma_m,
+            HeightMode::Prior => (q.alt - i.prior.position.alt) / opts.alt_sigma_m,
+        };
+        v.extend([
+            (pe.x.hypot(pe.y) - opts.radius_m).max(0.0) / (0.02 * opts.radius_m),
+            height,
+            (MIN_AGL_M - agl).max(0.0) / 0.3,
+            // Inside the design, where the surrogate holds.
+            (x[3].hypot(x[4]) - 1.2 * radius).max(0.0) / (0.05 * radius),
+            (x[5].abs() - 1.2 * rz).max(0.0) / (0.05 * rz),
+        ]);
+        DVector::from_vec(v)
+    };
+    let start_cost = residuals(&x0).norm_squared();
+    let out = lm::minimize(
+        residuals,
+        x0,
+        &[0.02, 0.02, 1e-3, 0.02 * radius, 0.02 * radius, 0.02 * rz],
+        &LmOptions { max_iters: 40, rel_tol: 1e-7, ..LmOptions::default() },
+    );
+    let (q, agl, o, _) = pose(&out.x)?;
+    let mut a = out.jacobian.transpose() * &out.jacobian;
+    for k in 0..6 {
+        a[(k, k)] += 1e-12;
+    }
+    let cov = a.try_inverse()?.fixed_view::<3, 3>(3, 3).into_owned();
+    let moved = out.x[3].hypot(out.x[4]).max(out.x[5].abs());
+    Some((
+        Polished {
+            camera: i.prior.with_pose(q, Orientation::new(o.yaw.rem_euclid(360.0), o.pitch, o.roll)),
+            agl_m: agl,
+            start_cost,
+            cost: 2.0 * out.cost,
+            cov,
+            sigma_px: sigma,
+            neff,
+            converged: out.converged,
+        },
+        moved,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
