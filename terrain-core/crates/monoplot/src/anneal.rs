@@ -523,10 +523,10 @@ pub fn chamfer(cam: &Camera, sky: &[(f64, f64)], px: &[[f64; 2]]) -> f64 {
 /// blurred levels: isolated outlier columns do not smear into their neighbours) and the
 /// intrinsics' vertical focal length.
 pub struct Observed {
-    px: Vec<[f64; 2]>,
-    bearings: Vec<Vector3<f64>>,
-    bearings_med: Vec<Vector3<f64>>,
-    f: f64,
+    pub(crate) px: Vec<[f64; 2]>,
+    pub(crate) bearings: Vec<Vector3<f64>>,
+    pub(crate) bearings_med: Vec<Vector3<f64>>,
+    pub(crate) f: f64,
 }
 
 impl Observed {
@@ -576,13 +576,13 @@ impl Observed {
 /// Gaussian blur along the image columns: for each point, the band of neighbours and
 /// their weights, and the factor 1/√k_eff that keeps the blurred residuals (correlated over
 /// about k_eff points) from counting k_eff times.
-struct Blur {
-    band: Vec<(usize, Vec<f64>)>,
-    scale: Vec<f64>,
+pub(crate) struct Blur {
+    pub(crate) band: Vec<(usize, Vec<f64>)>,
+    pub(crate) scale: Vec<f64>,
 }
 
 impl Blur {
-    fn new(xs: &[f64], sigma_px: f64) -> Option<Self> {
+    pub(crate) fn new(xs: &[f64], sigma_px: f64) -> Option<Self> {
         if sigma_px <= 0.0 {
             return None;
         }
@@ -651,7 +651,7 @@ fn misfits(
 }
 
 /// Image-plane slope (dy/dx) of the rendered rows at each point, from its neighbours.
-fn slopes(xs: &[f64], rows: &[f64]) -> Vec<f64> {
+pub(crate) fn slopes(xs: &[f64], rows: &[f64]) -> Vec<f64> {
     let n = xs.len();
     (0..n)
         .map(|i| {
@@ -667,7 +667,7 @@ fn slopes(xs: &[f64], rows: &[f64]) -> Vec<f64> {
 }
 
 /// Blurs `v` (NaN = missing) with `blur`; a point with no valid neighbour stays NaN.
-fn blurred(blur: &Blur, v: &[f64]) -> Vec<f64> {
+pub(crate) fn blurred(blur: &Blur, v: &[f64]) -> Vec<f64> {
     blur.band
         .iter()
         .map(|(lo, w)| {
@@ -742,7 +742,7 @@ pub fn blurred_misfits(
 }
 
 /// Cauchy-robustified residual: r' with r'²/2 = (c²/2)·ln(1 + (r/c)²).
-fn cauchy(r: f64, c: f64) -> f64 {
+pub(crate) fn cauchy(r: f64, c: f64) -> f64 {
     r.signum() * c * (r / c).powi(2).ln_1p().sqrt()
 }
 
@@ -1022,7 +1022,7 @@ fn geometric(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 /// Heights (m) of a polish stack for a candidate at `agl` rendered up to `top`: `n` heights
 /// from a third of `agl` through `agl` itself (so the envelope is exact where the candidate
 /// starts) to `top`.
-fn polish_stack(agl: f64, top: f64, n: usize) -> Vec<f64> {
+pub(crate) fn polish_stack(agl: f64, top: f64, n: usize) -> Vec<f64> {
     let agl = agl.clamp(MIN_AGL_M, top);
     let below = (n / 2).max(2);
     let mut h = geometric((agl / 3.0).max(MIN_AGL_M), agl, below);

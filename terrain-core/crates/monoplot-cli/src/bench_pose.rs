@@ -24,6 +24,7 @@ use monoplot::combo::{rerank_with_control, search_combo, ComboOptions, CONTROL_S
 use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions, Panorama};
 use monoplot::dense::{screen_at, search_dense, solve_at, DenseOptions};
 use monoplot::location::{search_location, LocationOptions};
+use monoplot::ctrl1::{compare_joint, search_ctrl1, Ctrl1Input, Ctrl1Options};
 use monoplot::ctrl::{information_at, observability, solve_ctrl, CtrlInput, CtrlOptions, HeightMode, UNOBSERVABLE};
 use monoplot::project::unproject;
 use monoplot::solve::{solve, SolveInput};
@@ -100,6 +101,19 @@ pub struct Args {
     /// Make one control point (the last) a gross outlier: its map point moved 300–1000 m.
     #[arg(long)]
     pub ctrl_outlier: bool,
+    /// Also write `<suite>-<method>-joint.csv`: the estimate and the truth, both polished,
+    /// compared by the joint cost (skyline, control point, priors; not timed, oracle).
+    #[arg(long)]
+    pub joint: bool,
+    /// Move the last control point's map point this far (m) in a random direction.
+    #[arg(long, default_value_t = 0.0)]
+    pub ctrl_shift: f64,
+    /// gp-ground control points: `gt` keeps the photo's pixels, i.e. the camera that also
+    /// rendered the observed skyline, whose height differs from the scored truth by metres
+    /// (as a real click would); `truth` reprojects them through the scored truth camera
+    /// (exact by construction; the skyline still comes from the other one).
+    #[arg(long, value_enum, default_value_t = GpPoints::Gt)]
+    pub gp_points: GpPoints,
     /// Drop the observed skyline (control points only).
     #[arg(long)]
     pub no_skyline: bool,
@@ -121,6 +135,17 @@ pub struct Args {
 pub enum CtrlPlace {
     Ridge,
     Mixed,
+    /// One random point of the true view among the nearest fifth, the middle fifth or the
+    /// farthest fifth of the candidates of `mixed`.
+    Near,
+    Mid,
+    Far,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpPoints {
+    Truth,
+    Gt,
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +273,11 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         "ctrl" => Box::new(CtrlMethod { name: "ctrl", ground: false, combo: false }),
         "ctrl-ground" => Box::new(CtrlMethod { name: "ctrl-ground", ground: true, combo: false }),
         "ctrl-combo" => Box::new(CtrlMethod { name: "ctrl-combo", ground: false, combo: true }),
+        "ctrl1" => Box::new(Ctrl1Method { name: "ctrl1", ground: false, k0: false, rank_only: false }),
+        "ctrl1-k0" => Box::new(Ctrl1Method { name: "ctrl1-k0", ground: false, k0: true, rank_only: false }),
+        "ctrl1-rank" => Box::new(Ctrl1Method { name: "ctrl1-rank", ground: false, k0: false, rank_only: true }),
+        "ctrl1-ground" => Box::new(Ctrl1Method { name: "ctrl1-ground", ground: true, k0: false, rank_only: false }),
+        "ctrl1-ground-k0" => Box::new(Ctrl1Method { name: "ctrl1-ground-k0", ground: true, k0: true, rank_only: false }),
         "vote" => Box::new(Vote { name: "vote", verify: 4, refine: true }),
         "vote-norefine" => Box::new(Vote { name: "vote-norefine", verify: 6, refine: false }),
         "vote-k8" => Box::new(Vote { name: "vote-k8", verify: 8, refine: true }),
@@ -255,7 +285,12 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 24] = [
+pub const METHOD_NAMES: [&str; 29] = [
+    "ctrl1",
+    "ctrl1-k0",
+    "ctrl1-rank",
+    "ctrl1-ground",
+    "ctrl1-ground-k0",
     "solve-auto",
     "ctrl",
     "ctrl-ground",
@@ -495,6 +530,111 @@ impl Method for CtrlMethod {
             picked: None,
         })
     }
+}
+
+/// Position/height search with the rotation slaved to the first control point
+/// ([`search_ctrl1`]; docs/experiments/ctrl1.md). `k0` hides the point; `rank_only` uses it
+/// only in the final ranking.
+struct Ctrl1Method {
+    name: &'static str,
+    ground: bool,
+    k0: bool,
+    rank_only: bool,
+}
+
+/// Runs `f` on `p` as a ctrl1 problem; `CTRL1_*` environment variables override options.
+fn with_ctrl1<T>(
+    p: &Problem,
+    terrain: &Terrain,
+    (ground, k0): (bool, bool),
+    f: impl FnOnce(&Ctrl1Input<'_>, Ctrl1Options) -> T,
+) -> T {
+    let h = HorizonOptions::default();
+    let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let d = Ctrl1Options::default();
+    let input = Ctrl1Input {
+        terrain,
+        prior: &p.prior,
+        sigma: p.sigma,
+        point: if k0 { None } else { p.control.first().copied() },
+        skyline: &p.skyline,
+        horizon: &h,
+        solve: &p.solve,
+    };
+    let opts = Ctrl1Options {
+        radius_m: p.radius_m,
+        height: match (ground, p.alt_known) {
+            (true, _) => HeightMode::Ground,
+            (_, true) => HeightMode::Prior,
+            _ => HeightMode::Unknown,
+        },
+        alt_sigma_m: GPS_ALT_SIGMA_M,
+        sites: env("CTRL1_SITES", d.sites),
+        sub: env("CTRL1_SUB", d.sub),
+        keep_per_site: env("CTRL1_KEEP", d.keep_per_site),
+        solves: env("CTRL1_SOLVES", d.solves),
+        coarse: env("CTRL1_COARSE", d.coarse),
+        full: env("CTRL1_FULL", d.full),
+        ..d
+    };
+    f(&input, opts)
+}
+
+impl Method for Ctrl1Method {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        with_ctrl1(p, terrain, (self.ground, self.k0), |i, o| {
+            let r = search_ctrl1(i, &Ctrl1Options { rank_only: self.rank_only, ..o })
+                .map_err(|e| e.to_string())?;
+            if std::env::var_os("CTRL1_DEBUG").is_some() {
+                eprintln!("ctrl1: {} renders, {} nodes, {} seeds", r.renders, r.nodes, r.seeds);
+                for q in &r.places {
+                    eprintln!("  {:.0} m AGL, score {:.2}, delta {:.1}, {:?}", q.agl_m, q.score_px, q.delta, q.cost);
+                }
+            }
+            let b = &r.places[0];
+            Ok(Estimate {
+                camera: b.camera.clone(),
+                score_px: Some(b.score_px),
+                places: r.places.iter().map(|q| (q.camera.clone(), q.weight, q.weight)).collect(),
+                picked: None,
+            })
+        })
+    }
+}
+
+/// `--joint`: per case, the method's estimate and the true camera (an oracle), each
+/// polished to its local optimum of the joint cost (skyline, first control point, priors,
+/// line of sight) and ranked together, with their errors.
+fn joint_csv(m: &str, cases: &[Case], outs: &[Outcome], terrain: &Terrain, ground: bool) -> String {
+    let mut s = String::from(
+        "method,id,offset_m,true_agl_m,success,success_hy,horiz_m,est_total,est_sky,est_point,est_ori,est_height,est_sight,est_px,est_horiz,est_dh,est_yaw,gt_total,gt_sky,gt_point,gt_ori,gt_height,gt_sight,gt_px,gt_horiz,gt_dh,gt_yaw,gt_success,gt_hy\n",
+    );
+    for (c, o) in cases.iter().zip(outs) {
+        let Some(est) = &o.est else { continue };
+        let q = with_ctrl1(&c.problem, terrain, (ground, false), |i, opts| {
+            compare_joint(i, &opts, &[est.clone(), c.truth.camera.clone()])
+        });
+        let (Some(a), Some(b)) = (&q[0], &q[1]) else { continue };
+        let (ea, eb) = (score_camera(c, &a.camera, terrain), score_camera(c, &b.camera, terrain));
+        let cols = |p: &monoplot::ctrl1::Place, e: &Outcome| {
+            let j = p.cost;
+            format!(
+                "{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.1},{:.1},{:.3}",
+                j.total(), j.skyline, j.point, j.orientation, j.height, j.sight, j.point_px,
+                e.horizontal_m, e.height_m, e.yaw_deg
+            )
+        };
+        let _ = writeln!(
+            s,
+            "{m},{},{},{:.1},{},{},{:.1},{},{},{},{}",
+            c.id, c.offset_m, c.truth.agl_m, o.success(c.truth.agl_m), o.success_hy(), o.horizontal_m,
+            cols(a, &ea), cols(b, &eb), eb.success(c.truth.agl_m), eb.success_hy()
+        );
+    }
+    s
 }
 
 /// One solve from the prior ([`solve`]): `solve` with the position free (a cheap reference),
@@ -863,8 +1003,8 @@ fn gp_ground_cases(a: &Args, terrain: &Terrain, pool: &rayon::ThreadPool) -> Res
         picked
             .par_iter()
             .map(|d| {
-                let k = if a.ctrl_place == CtrlPlace::Mixed { a.ctrl } else { 0 };
-                gp_ground_case(d, terrain, a.radius, a.detector.then_some(&detect), k)
+                let k = if a.ctrl_place == CtrlPlace::Ridge { 0 } else { a.ctrl };
+                gp_ground_case(d, terrain, a.radius, a.detector.then_some(&detect), k, (a.gp_points, a.ctrl_place))
                     .map_err(|e| e.to_string())
             })
             .collect()
@@ -885,6 +1025,7 @@ fn gp_ground_case(
     radius_m: f64,
     detect: Option<&DetectOptions>,
     ctrl: usize,
+    (points, place): (GpPoints, CtrlPlace),
 ) -> Res<Case> {
     let s = Sample::load(dir)?;
     let (w, h) = (s.depth.width, s.depth.height);
@@ -904,7 +1045,24 @@ fn gp_ground_case(
     let pos = offset_point(terrain, gt.position, offset_m, dir_rad, PRIOR_AGL_M)
         .ok_or("no DEM at the prior")?;
     let control = if ctrl > 0 {
-        mixed_control(depth_candidates(&s, &gt, terrain), ctrl, &s.id)
+        let mut cands = depth_candidates(&s, &gt, terrain);
+        if points == GpPoints::Truth {
+            let p = gt.position;
+            let truth = gt.with_pose(
+                LonLatAlt::new(p.lon, p.lat, ground + GEOPOSE3K.eye_height),
+                gt.orientation,
+            );
+            cands = cands
+                .into_iter()
+                .filter_map(|(_, w)| Some((truth.project(w)?, w)))
+                .filter(|(px, w)| {
+                    // Still inside the image and in sight from the truth camera.
+                    truth.in_frame(*px)
+                        && monoplot::ctrl1::occlusion_px(terrain, &truth, *w, 2.0) < 2.0
+                })
+                .collect();
+        }
+        mixed_control(distance_band(cands, &gt, place), ctrl, &s.id)
     } else {
         Vec::new()
     };
@@ -1516,12 +1674,13 @@ pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
                 .filter_map(|c| with_control(c, terrain))
                 .collect(),
             // gp-ground cases took theirs from the depth map.
-            (CtrlPlace::Mixed, Suite::GpGround) => cases,
-            (CtrlPlace::Mixed, Suite::SynthAir) => pool.install(|| {
+            (_, Suite::GpGround) => cases,
+            (_, Suite::SynthAir) => pool.install(|| {
                 cases
                     .into_par_iter()
                     .map(|mut c| {
                         let cands = synth_candidates(&c.truth.camera, terrain);
+                        let cands = distance_band(cands, &c.truth.camera, a.ctrl_place);
                         c.problem.control = mixed_control(cands, a.ctrl, &c.id);
                         c
                     })
@@ -1529,6 +1688,17 @@ pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
             }),
         };
         cases.retain(|c| c.problem.control.len() == a.ctrl);
+        if a.ctrl_shift > 0.0 {
+            for c in &mut cases {
+                let mut r = SplitMix::new(&format!("ctrl-shift-{}", c.id));
+                let dir = r.unit() * std::f64::consts::TAU;
+                if let Some(q) = c.problem.control.last_mut() {
+                    if let Some(w) = offset_point(terrain, q.world, a.ctrl_shift, dir, 0.0) {
+                        q.world = w;
+                    }
+                }
+            }
+        }
         if a.ctrl_outlier {
             cases.retain_mut(|c| add_outlier(c, terrain).is_some());
         }
@@ -1652,6 +1822,21 @@ fn depth_candidates(s: &Sample, gt: &Camera, terrain: &Terrain) -> Vec<([f64; 2]
     out
 }
 
+/// The candidates at a `--ctrl-place` distance band from `cam` (all of them for `mixed`).
+fn distance_band(mut c: Vec<([f64; 2], LonLatAlt)>, cam: &Camera, place: CtrlPlace) -> Vec<([f64; 2], LonLatAlt)> {
+    let (lo, hi) = match place {
+        CtrlPlace::Near => (0.0, 0.2),
+        CtrlPlace::Mid => (0.4, 0.6),
+        CtrlPlace::Far => (0.8, 1.0),
+        _ => return c,
+    };
+    let d = |p: &LonLatAlt| cam.frame().geodetic_to_enu(*p).norm();
+    c.sort_by(|a, b| d(&a.1).total_cmp(&d(&b.1)));
+    let n = c.len() as f64;
+    let (lo, hi) = ((lo * n) as usize, ((hi * n).ceil() as usize).min(c.len()));
+    c[lo..hi].to_vec()
+}
+
 /// `k` control points spread over the image (greedy farthest-point in pixels from a
 /// random first one), each pixel with [`CTRL_NOISE_PX`] of noise per axis; empty when
 /// there are fewer than `k` candidates.
@@ -1720,8 +1905,18 @@ fn run_tag(a: &Args) -> String {
     let mut t = String::new();
     if a.ctrl > 0 {
         t += &format!("-ctrl{}", a.ctrl);
-        if a.ctrl_place == CtrlPlace::Mixed {
-            t += "-mixed";
+        t += match a.ctrl_place {
+            CtrlPlace::Ridge => "",
+            CtrlPlace::Mixed => "-mixed",
+            CtrlPlace::Near => "-near",
+            CtrlPlace::Mid => "-mid",
+            CtrlPlace::Far => "-far",
+        };
+        if a.ctrl_shift > 0.0 {
+            t += &format!("-shift{:.0}", a.ctrl_shift);
+        }
+        if a.gp_points == GpPoints::Truth && a.suite == Suite::GpGround {
+            t += "-truthpts";
         }
         if a.ctrl_outlier {
             t += "-out";
@@ -1893,6 +2088,12 @@ pub fn run(a: Args) -> Res<()> {
             csv_path.display(),
             md_path.display()
         );
+        if a.joint {
+            let path = a.out_dir.join(format!("{suite}{tag}-{}-joint.csv", m.name()));
+            let csv = joint_csv(m.name(), &cases, &outs, &terrain, m.name().contains("ground"));
+            std::fs::write(&path, csv).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("wrote {}\n", path.display());
+        }
         if a.diag {
             let path = a.out_dir.join(format!("{suite}{tag}-{}-diag.csv", m.name()));
             std::fs::write(&path, diag_csv(&cases, &outs, &terrain, &pool))

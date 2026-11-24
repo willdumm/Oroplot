@@ -154,7 +154,7 @@ pub fn found_probability(places: &[Place]) -> f64 {
 }
 
 /// Student-t deviance of one residual.
-fn deviance(r: f64, sigma: f64) -> f64 {
+pub(crate) fn deviance(r: f64, sigma: f64) -> f64 {
     let r = if r.is_finite() {
         r
     } else {

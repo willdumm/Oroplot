@@ -6,6 +6,7 @@ pub mod anneal;
 pub mod camera;
 pub mod combo;
 pub mod ctrl;
+pub mod ctrl1;
 pub mod dense;
 pub mod fingerprint;
 pub mod horizon;
