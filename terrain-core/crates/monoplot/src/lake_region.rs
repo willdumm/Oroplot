@@ -38,8 +38,8 @@ pub struct LakeMapOptions {
 impl Default for LakeMapOptions {
     fn default() -> Self {
         Self {
-            half_m: 12_000.0,
-            step_m: 20.0,
+            half_m: 25_000.0,
+            step_m: 25.0,
             flat_tol_m: 0.25,
             min_area_m2: 15_000.0,
         }
@@ -171,17 +171,22 @@ pub fn render_mask_ranges(
             if k == p.len() {
                 continue;
             }
-            if k == 0 {
-                range[r * cols + c] = 0.0;
-                continue;
-            }
-            let (a, z) = (p[k - 1], p[k]);
-            let t = ((el - a.el as f64) / (z.el - a.el).max(1e-9) as f64).clamp(0.0, 1.0);
-            // A jump between steps is an occlusion: the ray hits the far side of it.
-            let gap = (z.d - a.d) > (0.01 * a.d).max(5.0);
-            let d = if gap { z.d as f64 } else { a.d as f64 + t * (z.d - a.d) as f64 };
+            let d = if k == 0 {
+                // Nearer than the panorama starts: level ground from its first step inwards.
+                if p[0].el >= 0.0 {
+                    range[r * cols + c] = 0.0;
+                    continue;
+                }
+                p[0].d as f64 * (p[0].el as f64).tan() / el.tan()
+            } else {
+                let (a, z) = (p[k - 1], p[k]);
+                let t = ((el - a.el as f64) / (z.el - a.el).max(1e-9) as f64).clamp(0.0, 1.0);
+                // A jump between steps is an occlusion: the ray hits the far side of it.
+                let gap = (z.d - a.d) > (0.01 * a.d).max(5.0);
+                if gap { z.d as f64 } else { a.d as f64 + t * (z.d - a.d) as f64 }
+            };
             range[r * cols + c] = d as f32;
-            // Flat-earth position: within the map's 12 km the error is under a cell.
+            // Flat-earth position: within the map's 25 km the error is under a cell.
             let i = ((o.x + d * az.sin() + lakes.half_m) / lakes.step_m).round();
             let j = ((o.y + d * az.cos() + lakes.half_m) / lakes.step_m).round();
             if i >= 0.0 && j >= 0.0 && i < n && j < n {
@@ -483,7 +488,7 @@ mod tests {
     fn deviance_is_the_chi2_of_a_shore_shift_and_has_a_gradient_without_overlap() {
         let (c, r) = (128, 96); // 8 px cells
         let obs = Observed::new(band(c, r, 40, 70), c, r);
-        let s = LakeSigma { shore_px: 4.0, corr_px: 32.0, cap_px: 1e9 };
+        let s = LakeSigma { shore_px: 4.0, corr_px: 32.0, cap_px: 1e9, height_m: 0.0 };
         assert_eq!(region_deviance(&obs, &obs.mask, &s), 0.0);
         // Top shore lowered by 3 cells = 24 px over 1024 px of shore: 32 samples of (24/4)².
         // The discrete distances 1 + 2 + 3 cells stand for ½·3².

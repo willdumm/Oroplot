@@ -8,7 +8,7 @@
 //! `lab` = GeoPose3K's label map (rendered from its DEM and true pose: circular), `labN` =
 //! the same warped by smooth random displacements of N px sd (1024 px width), `seg` =
 //! predicted from the photo (`--seg-dir`, no truth). A `m:` prefix drops the skyline term,
-//! a `+h` suffix frees the height.
+//! a `+h` suffix frees the height, `+l` the lake level (a nuisance offset of the lake term).
 
 use crate::autocp_probe::perturbed_start;
 use crate::bench_pose::{self, gp_ground_case, score_camera, Case};
@@ -24,6 +24,7 @@ use monoplot::lake_region::{
 };
 use monoplot::{Camera, PoseSigma};
 use nalgebra::Vector3;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -73,6 +74,10 @@ pub struct Args {
     /// re-fitted; best of three heights for `+h`). The model is only usable if the truth wins.
     #[arg(long)]
     pub ring: bool,
+    /// The lake panorama ignores terrain nearer than this (m): the DEM's foreground is
+    /// unreliable and can hide a whole lake.
+    #[arg(long, default_value_t = 150.0)]
+    pub lake_min_dist: f64,
     /// Instead of searching: cost against height near the true position, position free.
     #[arg(long)]
     pub height_scan: bool,
@@ -85,6 +90,10 @@ const LATTICE_M: f64 = 5.0;
 const STEPS: [i32; 4] = [8, 4, 2, 1];
 /// Heights above ground (m) of the `+h` variants.
 const AGLS: [f64; 11] = [1.6, 3.0, 6.0, 10.0, 16.0, 25.0, 40.0, 60.0, 90.0, 140.0, 200.0];
+/// Lake-level offsets (m, applied to the lake term's panorama) of the `+l` variants, and
+/// their prior standard deviation.
+const LEVELS: [f64; 4] = [0.0, -5.0, 5.0, 10.0];
+const LEVEL_SD: f64 = 5.5;
 /// Less water than this fraction of the image: the lake term is off.
 const MIN_WATER: f64 = 0.002;
 
@@ -147,6 +156,7 @@ struct Variant<'a> {
     name: &'a str,
     sky: bool,
     free_h: bool,
+    free_l: bool,
     mask: Option<Rc<Masks>>,
     sigma: LakeSigma,
     /// Bound of the lake term (`~B`): J = B d / (B + d), so it can never outvote the skyline by more than B.
@@ -170,18 +180,45 @@ fn bounded(d: f64, bound: f64) -> f64 {
     if bound.is_finite() { bound * d / (bound + d) } else { d }
 }
 
+/// The panoramas of a place: the skyline's, and the lake term's at each level offset (the
+/// first is zero).
+struct View {
+    pos: LonLatAlt,
+    sky: Panorama,
+    lake: Vec<(f64, Panorama)>,
+    /// Level in use (index into `lake`); `None`: the best one.
+    level: Cell<Option<usize>>,
+}
+
+impl View {
+    fn at(terrain: &Terrain, cam: &Camera, o: HorizonOptions, levels: &[f64], lake_min_dist: f64) -> Self {
+        let pos = cam.position;
+        let lake = levels
+            .iter()
+            .map(|dz| {
+                let q = LonLatAlt::new(pos.lon, pos.lat, pos.alt + dz);
+                let o = HorizonOptions { min_dist: lake_min_dist, max_dist: 30_000.0, bins: 1800, rel_step: 0.005, ..o };
+                (*dz, Panorama::render(terrain, q, cam.refraction_k, &o))
+            })
+            .collect();
+        View { pos, sky: Panorama::render(terrain, pos, cam.refraction_k, &o), lake, level: Cell::new(None) }
+    }
+}
+
 struct Ctx<'a> {
+    levels: &'a [f64],
+    lake_min_dist: f64,
     c: &'a Case,
     terrain: &'a Terrain,
     lakes: LakeMap,
     start: Camera,
     frame: EnuFrame,
-    cache: HashMap<(i32, i32, usize), Option<Rc<(LonLatAlt, Panorama)>>>,
+    cache: HashMap<(i32, i32, usize), Option<Rc<View>>>,
     renders: usize,
 }
 
 impl Ctx<'_> {
-    fn pano(&mut self, k: (i32, i32, usize)) -> Option<Rc<(LonLatAlt, Panorama)>> {
+    fn pano(&mut self, k: (i32, i32, usize)) -> Option<Rc<View>> {
         if let Some(p) = self.cache.get(&k) {
             return p.clone();
         }
@@ -196,27 +233,34 @@ impl Ctx<'_> {
             let pos = LonLatAlt::new(q.lon, q.lat, g + AGLS[k.2]);
             let cam = self.start.with_pose(pos, self.start.orientation);
             let o = HorizonOptions { sector: camera_sector(&cam, 10f64.to_radians()), ..HorizonOptions::default() };
-            Rc::new((pos, Panorama::render(self.terrain, pos, cam.refraction_k, &o)))
+            Rc::new(View::at(self.terrain, &cam, o, self.levels, self.lake_min_dist))
         });
         self.cache.insert(k, p.clone());
         p
     }
 
     /// The variant's cost of a camera (plus weak orientation priors around the start).
-    fn cost(&self, cam: &Camera, pano: &Panorama, v: &Variant, fine: bool) -> f64 {
+    fn cost(&self, cam: &Camera, view: &View, v: &Variant, fine: bool) -> f64 {
         let s = PoseSigma::default();
         let (o, p) = (cam.orientation, self.start.orientation);
         let dy = monoplot_wrap(o.yaw - p.yaw) / s.yaw_deg;
         let mut j = dy * dy + ((o.pitch - p.pitch) / s.pitch_deg).powi(2) + ((o.roll - p.roll) / s.roll_deg).powi(2);
         if v.sky {
-            j += sky_deviance(cam, pano, &self.c.problem.skyline, &SkySigma::default());
+            j += sky_deviance(cam, &view.sky, &self.c.problem.skyline, &SkySigma::default());
         }
         if let Some(m) = &v.mask {
             let m = if fine { &m.fine } else { &m.coarse };
-            let (r, ranges) = render_mask_ranges(cam, pano, &self.lakes, m.cols, m.rows);
             let f = cam.intrinsics.fy * REF_WIDTH / cam.width as f64;
-            let d = ranged_deviance(m, &r, Some((&ranges, f)), &v.sigma);
-            j += bounded(d, v.bound);
+            let levels = match view.level.get() {
+                _ if !v.free_l => &view.lake[..1],
+                Some(k) => &view.lake[k..=k],
+                None => &view.lake[..],
+            };
+            let d = levels.iter().map(|(dz, p)| {
+                let (r, ranges) = render_mask_ranges(cam, p, &self.lakes, m.cols, m.rows);
+                ranged_deviance(m, &r, Some((&ranges, f)), &v.sigma) + (dz / LEVEL_SD).powi(2)
+            });
+            j += bounded(d.fold(f64::INFINITY, f64::min), v.bound);
         }
         j
     }
@@ -225,24 +269,48 @@ impl Ctx<'_> {
     /// (`None`: the start, scanning yaw).
     fn fit(&mut self, k: (i32, i32, usize), v: &Variant, from: Option<&Camera>, fine: bool) -> Option<(Camera, f64)> {
         let p = self.pano(k)?;
-        let cam = self.start.with_pose(p.0, from.unwrap_or(&self.start).orientation);
+        let cam = self.start.with_pose(p.pos, from.unwrap_or(&self.start).orientation);
         let scan: Vec<f64> = if from.is_none() { (-16..=16).map(|i| i as f64 * 0.5).collect() } else { vec![0.0] };
-        let sky = Variant { name: "sky", sky: true, free_h: false, mask: None, sigma: v.sigma, bound: f64::INFINITY };
+        let sky = Variant { name: "sky", sky: true, free_h: false, free_l: false, mask: None, sigma: v.sigma, bound: f64::INFINITY };
         let (cam, step, iters) = if v.sky {
             // The skyline is cheap: fit it first, then the joint cost from there.
-            let (q, j) = fit_orientation(&cam, &scan, [0.5, 0.3, 0.3], 60, &|q| self.cost(q, &p.1, &sky, false));
+            let (q, j) = fit_orientation(&cam, &scan, [0.5, 0.3, 0.3], 60, &|q| self.cost(q, &p, &sky, false));
             if v.mask.is_none() {
                 return Some((q, j));
             }
             (q, [0.15, 0.1, 0.1], if fine { 30 } else { 15 })
         } else if from.is_none() {
             let yaws: Vec<f64> = (-8..=8).map(|i| i as f64).collect();
-            let (q, _) = fit_orientation(&cam, &yaws, [0.5, 0.4, 0.4], 25, &|q| self.cost(q, &p.1, v, false));
+            let (q, _) = fit_orientation(&cam, &yaws, [0.5, 0.4, 0.4], 25, &|q| self.cost(q, &p, v, false));
             (q, [0.3, 0.2, 0.2], 10)
         } else {
             (cam, [0.4, 0.2, 0.2], 35)
         };
-        Some(fit_orientation(&cam, &[0.0], step, iters, &|q| self.cost(q, &p.1, v, fine)))
+        Some(self.fit_at(&cam, &p, v, step, iters, fine))
+    }
+
+    /// Orientation fit at a place; a free lake level is picked before it and once more after.
+    fn fit_at(&self, cam: &Camera, view: &View, v: &Variant, step: [f64; 3], iters: usize, fine: bool) -> (Camera, f64) {
+        let cost = |q: &Camera| self.cost(q, view, v, fine);
+        if !v.free_l {
+            return fit_orientation(cam, &[0.0], step, iters, &cost);
+        }
+        let mut best = (cam.clone(), f64::INFINITY);
+        for n in [iters, iters / 2] {
+            let pick = (0..view.lake.len())
+                .min_by(|a, b| {
+                    let j = |k: usize| {
+                        view.level.set(Some(k));
+                        cost(&best.0)
+                    };
+                    j(*a).total_cmp(&j(*b))
+                })
+                .unwrap();
+            view.level.set(Some(pick));
+            best = fit_orientation(&best.0, &[0.0], step, n, &cost);
+        }
+        view.level.set(None);
+        best
     }
 
     fn search(&mut self, v: &Variant, grid: &[((i32, i32), f64, Camera)], seeds: usize) -> Option<(Camera, f64)> {
@@ -390,7 +458,7 @@ fn diagnose(a: &Args, terrain: &Terrain, ids: &str) -> Res<()> {
             let depth: Vec<bool> = (0..w * h)
                 .map(|k| {
                     let d = s.depth.at(k % w, k / w);
-                    d.is_finite() && d > 0.0 && d < 11_900.0 && {
+                    d.is_finite() && d > 0.0 && d < 24_900.0 && {
                         let dir = gp.pixel_to_enu_dir([(k % w) as f64 + 0.5, (k / w) as f64 + 0.5]);
                         let p = gp.frame().enu_to_geodetic(&(dir * d as f64));
                         map.is_lake(p.lon, p.lat)
@@ -486,20 +554,26 @@ pub fn run(a: Args) -> Res<()> {
         let mut variants = Vec::new();
         for name in &a.variants {
             let free_h = name.ends_with("+h");
-            let base = name.trim_end_matches("+h");
+            let free_l = name.ends_with("+l");
+            let base = name.trim_end_matches("+h").trim_end_matches("+l");
             let sky = !base.starts_with("m:");
             let dflt = LakeSigma { shore_px: a.shore_px, corr_px: a.corr_px, height_m: a.height_m, ..LakeSigma::default() };
             let (kind, sigma, bound) = parse_kind(base.trim_start_matches("m:"), dflt)?;
+            // A free level leaves only the DEM's own error (1 m).
+            let sigma = if free_l { LakeSigma { height_m: 1.0, ..sigma } } else { sigma };
             let mask = if kind == "sky" { None } else { Some(mask_of(kind)?) };
             // No water: the lake term is off; a mask-only variant has nothing to score.
             let off = mask.as_ref().is_some_and(|m: &Rc<Masks>| m.fine.fraction() < MIN_WATER);
             if off && !sky {
                 continue;
             }
-            variants.push(Variant { name, sky, free_h, mask, sigma, bound });
+            variants.push(Variant { name, sky, free_h, free_l, mask, sigma, bound });
         }
+        let levels = if variants.iter().any(|v| v.free_l) { &LEVELS[..] } else { &LEVELS[..1] };
         let t = &c.truth.camera;
         let mut x = Ctx {
+            levels,
+            lake_min_dist: a.lake_min_dist,
             frame: EnuFrame::new(LonLatAlt::new(start.position.lon, start.position.lat, 0.0)),
             c: &c,
             terrain: &terrain,
@@ -508,20 +582,20 @@ pub fn run(a: Args) -> Res<()> {
             cache: HashMap::new(),
             renders: 0,
         };
-        let tp = Panorama::render(&terrain, t.position, t.refraction_k, &HorizonOptions::for_camera(t));
+        let tp = View::at(&terrain, t, HorizonOptions::for_camera(t), levels, a.lake_min_dist);
         let at_truth: Vec<(f64, f64)> = variants
             .iter()
             .map(|v| {
-                let (q, j) = fit_orientation(t, &[0.0], [0.1, 0.1, 0.1], 60, &|q| x.cost(q, &tp, v, true));
+                let (q, j) = x.fit_at(t, &tp, v, [0.1, 0.1, 0.1], 60, true);
                 let i = v.mask.as_ref().map_or(f64::NAN, |m| {
-                    iou(&m.fine.mask, &render_mask(&q, &tp, &x.lakes, COLS, rows))
+                    iou(&m.fine.mask, &render_mask(&q, &tp.lake[0].1, &x.lakes, COLS, rows))
                 });
                 (j, i)
             })
             .collect();
         if a.ring {
             let e = x.frame.geodetic_to_enu(LonLatAlt::new(t.position.lon, t.position.lat, 0.0));
-            for v in &variants {
+            for (v, at) in variants.iter().zip(&at_truth) {
                 let zs: &[usize] = if v.free_h { &[0, 2, 4] } else { &[0] };
                 for (r, n) in [(0.0, 1), (30.0, 6), (100.0, 6), (300.0, 6)] {
                     for d in 0..n {
@@ -535,7 +609,7 @@ pub fn run(a: Args) -> Res<()> {
                             continue;
                         };
                         let w = v.mask.as_ref().map_or(0.0, |m| m.fine.fraction());
-                        writeln!(text, "{id},{},{},{w:.5},{r},{d},{j:.2},{}", c.heldout, v.name, AGLS[z])?;
+                        writeln!(text, "{id},{},{},{w:.5},{r},{d},{j:.2},{},{:.3}", c.heldout, v.name, AGLS[z], at.1)?;
                     }
                 }
             }
@@ -559,7 +633,7 @@ pub fn run(a: Args) -> Res<()> {
                 let lab = mask_of("lab")?;
                 let m = v.mask.as_ref().map_or(f64::NAN, |m| iou(&m.fine.mask, &lab.fine.mask));
                 let raw = v.mask.as_ref().map_or((f64::NAN, f64::NAN), |m| {
-                    let r = render_mask(t, &tp, &x.lakes, COLS, rows);
+                    let r = render_mask(t, &tp.lake[0].1, &x.lakes, COLS, rows);
                     (iou(&m.fine.mask, &r), region_deviance(&m.fine, &r, &v.sigma))
                 });
                 writeln!(text, "{},,,,,,{:.2},{:.2},{m:.3},{:.3},,", head(v, &x), raw.1, jt.0, raw.0)?;
@@ -629,7 +703,7 @@ pub fn run(a: Args) -> Res<()> {
             for ((v, g), jt) in variants.iter().zip(&grids).zip(&at_truth) {
                 let (t1, r0) = (Instant::now(), x.renders);
                 let off = v.mask.as_ref().is_some_and(|m| m.fine.fraction() < MIN_WATER);
-                let plain = Variant { name: v.name, sky: true, free_h: v.free_h, mask: None, sigma: v.sigma, bound: v.bound };
+                let plain = Variant { name: v.name, sky: true, free_h: v.free_h, free_l: false, mask: None, sigma: v.sigma, bound: v.bound };
                 let (v, g) = if off { (&plain, &grids[0]) } else { (v, g) };
                 let Some((q, j)) = x.search(v, g, a.seeds) else { continue };
                 let r = score_camera(&c, &q, &terrain);

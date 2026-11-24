@@ -6,6 +6,13 @@ within 5 px of the truth) but not with any photo edge map (16–20%). This arm t
 that gap with edge detectors fine-tuned on GeoPose3K occlusion-edge labels, screens other
 small zero-shot edge sources, and tests a different photo cue: lake shorelines.
 
+**Correction (autocp3, November 2026).** The fine-tunes below ran 600 iterations (about one
+pass over the 1900 photos at batch 4; 200 more for MatchED). They were undertrained, and
+the labels had a median photo offset of about 3 px (measured later). They say what that
+little training does, not what fine-tuned detectors can do. Longer training, the larger
+PiDiNet sizes and a properly trained MatchED head were untested here;
+[autocp3](autocp3.md) continues them.
+
 Code: Python tools in `tools/occlusion-edges/` (`occlabels.py` labels, `split_ids.py`
 split, `train_occ.py` training, `matched.py` MatchED re-implementation, `infer_occ.py` and
 `zoo.py` inference, `screen.sh` / `stage.sh` screening, `capped.sh` resource cap,
@@ -55,7 +62,9 @@ Same measures and cases as autocp's learned-edge table: edge agreement with the 
 (`autocp-probe --edges-only`, recall / precision within 2 px) and the CP inlier rate
 (share of detected CPs within 5 px of their projection at the true camera; perturbed
 start, consistent detection, `--no-refine --photo-only`). About 6 CPs per case, so about
-240 CPs per row: the 95% interval on an inlier rate near 20% is about ±5 points.
+240 CPs per row: the 95% interval on an inlier rate near 20% is about ±5 points if CPs are
+independent, but about ±10 when whole photos are resampled (corrected in autocp3; a paired
+difference between two maps has about ±4–6).
 Screening script: `tools/occlusion-edges/screen.sh`.
 
 Fine-tuning: 600 iterations, batch 4, 256 px crops, Adam 5e-4 with cosine decay, RCF
@@ -90,26 +99,26 @@ Reading:
 
 - **Every source lands at 15–22% inliers**, inside one confidence interval of the
   luma-gradient baseline (16–20%) and far from the oracle's 45%.
-- **Fine-tuning does what it is trained for, and the inlier rate does not follow.** On
+- **After 600 iterations precision has risen, and the inlier rate has not followed.** On
   held-out-from-training dev photos it raises precision against the oracle from 0.24 to
   0.40 (PiDiNet-tiny with floor) and from 0.12–0.18 to 0.40 (TEED), at equal recall. The
   inlier rate moves from 20% to 19% (PiDiNet-tiny) and from 11–15% to 20% (TEED, which
   only catches up with PiDiNet). SegFormer's sky/water boundaries reach precision 0.56
   and still 22%.
-- **MatchED adds nothing here**: same recall, slightly lower precision, same inliers, and
+- **MatchED added nothing in 200 iterations**: same recall, slightly lower precision, same inliers, and
   0.6 s more per photo. With 200 joint iterations its target (crisp one-to-one matches)
-  had little time to act, but the plain runs show that sharper or cleaner maps are not
-  what limits the inliers.
-- **Why precision does not convert.** Recall stays at 0.34–0.36 for every source that has
-  a clean background: about two thirds of the oracle's occlusion edges (far ridges against
+  had little time to act, so this is not evidence about MatchED at convergence.
+- **Why precision did not convert (a hypothesis).** Recall stays at 0.34–0.36 for every source that has
+  a clean background (as trained here): about two thirds of the oracle's occlusion edges (far ridges against
   slightly farther slopes, at low contrast) are not found by any detector, zero-shot or
-  fine-tuned on 1900 photos. The matcher needs those, since the near-vs-far parallax lives
-  in them; extra precision on the edges that are already found (mostly the skyline and
-  high-contrast near ridges) does not add correct CPs.
+  after 600 iterations. The matcher needs those, since the near-vs-far parallax lives
+  in them; on this reading extra precision on the edges that are already found (mostly the skyline and
+  high-contrast near ridges) would not add correct CPs.
 
 Skipped steps (training order rule: next size only if the previous gains materially):
 PiDiNet-mini and full fine-tunes, with and without MatchED, were not run because
-tiny gained nothing (16–19% vs 20% zero-shot). Of the non-PiDiNet sources only TEED was
+tiny gained nothing in its 600 iterations (16–19% vs 20% zero-shot). That rule was too
+strong for an undertrained tiny run, so the larger sizes are untested, not excluded. Of the non-PiDiNet sources only TEED was
 fine-tuned: it is MIT, 0.24 MB and trainable in this environment; SegFormer screened best
 zero-shot but we have it only as ONNX, and its licence rules out product use; the depth
 discontinuity rule screened worst (6%). LDC was dropped (no licence).
@@ -184,13 +193,14 @@ is worse than skyline-only on the probe.
 
 ## Verdict and next steps
 
-**Negative for learned edges, mixed for lakes.** Fine-tuning small edge detectors
+**No gain from edges at 600 iterations (undertrained; longer training untested), mixed for
+lakes.** Fine-tuning small edge detectors
 (PiDiNet-tiny, TEED; with and without a MatchED head) on 1900 GeoPose3K occlusion-edge
 labels raises their precision against the oracle from 0.12–0.24 to about 0.40 but leaves
 the CP inlier rate at 19–20%, inside the noise of the luma-gradient and zero-shot
 baselines. No zero-shot source does better (best 22%: PiDiNet-mini, SegFormer-B0). Larger
-PiDiNet fine-tunes were skipped by the training-order rule. The missing piece is recall
-on low-contrast far ridges, which none of these models reaches. A lake shoreline with
+PiDiNet fine-tunes were skipped by the training-order rule. In these runs the missing piece
+is recall on low-contrast far ridges; whether longer training reaches them was not tested. A lake shoreline with
 known correspondences pins the horizontal position, but ICP pairing from a 40–400 m
 start does not find those correspondences.
 
@@ -200,11 +210,11 @@ Next steps, in order of value:
    term for the overlap between the photo's water mask and the rendered lake (a region
    score, insensitive to pairing), then use shoreline CPs only once the overlap has
    aligned the shore to within a few pixels. Test it with the oracle labels first, on the
-   13 dev lake cases, then with SegFormer's water classes.
+   13 dev lake cases, then with SegFormer's water classes. (Done in autocp3.)
 2. **For edges, target recall, not precision.** Train with the far-ridge positives
    up-weighted by depth (or on log-depth regression instead of edge classification), and
-   measure the recall on oracle edges beyond 2 km. The probe shows that precision is not
-   the bottleneck.
+   measure the recall on oracle edges beyond 2 km. The probe suggests that precision alone
+   is not the bottleneck.
 3. The pixel-level ceiling stays: even the oracle edges reach 45–54% inliers, and even
    true shoreline correspondences leave about 11 m of height error, from the DEM /
    GeoPose3K mismatch.
