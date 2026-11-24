@@ -33,45 +33,46 @@ data.
 The Fisher information at the true pose measures these counts on the bench cases
 (`bench-pose --fisher`; median σ, 2 px CPs, 3 px skyline, ground ±3 m):
 
-gp-ground, n 20, dev split (`try/gp-ground-ctrl6-mixed-fisher.md`). "horiz" is the
+gp-ground, n 30, dev split (`sweep/gp-ground/gp-ground-ctrl6-mixed-off0_300_2000-fisher.md`; an
+earlier n 20 run, `try/gp-ground-ctrl6-mixed-fisher.md`, agrees within a few metres). "horiz" is the
 larger horizontal σ, "weakest" the largest σ over all position directions; "pos ≤ 30 m" counts
 the cases whose weakest direction has σ ≤ 30 m. ∞ marks σ ≥ 100° or ≥ 1000 m (not determined;
 the ridge on the information gives finite but meaningless numbers there).
 
 | K | skyline | ground | yaw ° | pitch ° | roll ° | horiz m | up m | weakest m | pos ≤ 30 m |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | yes | no | 0.058 | 0.032 | 0.052 | 22.0 | 5.4 | 21.9 | 14/20 |
-| 0 | yes | yes | 0.048 | 0.026 | 0.049 | 9.7 | 2.6 | 8.5 | 17/20 |
-| 1 | no | no | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/20 |
-| 1 | no | yes | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/20 |
-| 1 | yes | no | 0.041 | 0.025 | 0.044 | 11.1 | 2.5 | 11.1 | 17/20 |
-| 1 | yes | yes | 0.035 | 0.020 | 0.043 | 9.6 | 1.9 | 8.5 | 20/20 |
-| 2 | no | no | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/20 |
-| 2 | no | yes | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/20 |
-| 2 | yes | no | 0.028 | 0.019 | 0.034 | 5.4 | 1.1 | 5.3 | 20/20 |
-| 2 | yes | yes | 0.025 | 0.017 | 0.034 | 5.2 | 1.0 | 5.1 | 20/20 |
-| 3 | no | no | 0.187 | 0.224 | 0.694 | 10.4 | 2.9 | 10.5 | 17/20 |
-| 3 | no | yes | 0.170 | 0.199 | 0.647 | 9.5 | 2.2 | 9.0 | 19/20 |
-| 3 | yes | no | 0.024 | 0.015 | 0.033 | 2.2 | 1.0 | 2.2 | 20/20 |
-| 3 | yes | yes | 0.024 | 0.015 | 0.033 | 2.2 | 0.964 | 2.2 | 20/20 |
-| 4 | no | no | 0.108 | 0.121 | 0.408 | 2.5 | 1.5 | 2.5 | 20/20 |
-| 4 | no | yes | 0.099 | 0.102 | 0.405 | 2.5 | 1.4 | 2.4 | 20/20 |
-| 4 | yes | no | 0.021 | 0.015 | 0.033 | 1.3 | 0.930 | 1.3 | 20/20 |
-| 4 | yes | yes | 0.021 | 0.015 | 0.033 | 1.3 | 0.892 | 1.3 | 20/20 |
-| 6 | no | no | 0.071 | 0.093 | 0.267 | 1.5 | 1.3 | 1.7 | 20/20 |
-| 6 | no | yes | 0.071 | 0.089 | 0.267 | 1.5 | 1.2 | 1.5 | 20/20 |
-| 6 | yes | no | 0.021 | 0.015 | 0.033 | 1.1 | 0.877 | 1.2 | 20/20 |
-| 6 | yes | yes | 0.020 | 0.014 | 0.033 | 1.1 | 0.846 | 1.1 | 20/20 |
+| 0 | yes | no | 0.075 | 0.033 | 0.048 | 24.4 | 6.4 | 24.4 | 20/30 |
+| 0 | yes | yes | 0.060 | 0.027 | 0.045 | 17.1 | 2.7 | 16.3 | 24/30 |
+| 1 | no | no | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/30 |
+| 1 | no | yes | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/30 |
+| 1 | yes | no | 0.039 | 0.027 | 0.041 | 13.0 | 3.4 | 11.5 | 25/30 |
+| 1 | yes | yes | 0.034 | 0.024 | 0.041 | 9.4 | 2.5 | 8.8 | 27/30 |
+| 2 | no | no | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/30 |
+| 2 | no | yes | ∞ | ∞ | ∞ | ∞ | ∞ | ∞ | 0/30 |
+| 2 | yes | no | 0.029 | 0.020 | 0.034 | 6.4 | 1.3 | 6.0 | 28/30 |
+| 2 | yes | yes | 0.029 | 0.019 | 0.034 | 6.1 | 1.2 | 5.9 | 29/30 |
+| 3 | no | no | 0.140 | 0.133 | 0.374 | 10.8 | 3.5 | 12.9 | 24/30 |
+| 3 | no | yes | 0.120 | 0.111 | 0.319 | 10.3 | 2.9 | 9.9 | 27/30 |
+| 3 | yes | no | 0.026 | 0.018 | 0.034 | 5.0 | 1.3 | 5.0 | 28/30 |
+| 3 | yes | yes | 0.025 | 0.016 | 0.034 | 4.4 | 1.2 | 4.5 | 29/30 |
+| 4 | no | no | 0.087 | 0.091 | 0.289 | 2.3 | 1.3 | 2.4 | 29/30 |
+| 4 | no | yes | 0.086 | 0.080 | 0.278 | 2.2 | 1.2 | 2.3 | 29/30 |
+| 4 | yes | no | 0.023 | 0.016 | 0.033 | 1.6 | 0.832 | 1.6 | 29/30 |
+| 4 | yes | yes | 0.023 | 0.015 | 0.033 | 1.5 | 0.828 | 1.6 | 29/30 |
+| 6 | no | no | 0.056 | 0.075 | 0.183 | 1.2 | 0.912 | 1.4 | 29/30 |
+| 6 | no | yes | 0.056 | 0.069 | 0.183 | 1.2 | 0.873 | 1.4 | 29/30 |
+| 6 | yes | no | 0.020 | 0.013 | 0.033 | 1.1 | 0.680 | 1.1 | 29/30 |
+| 6 | yes | yes | 0.020 | 0.013 | 0.033 | 1.1 | 0.678 | 1.1 | 29/30 |
 
 What it says:
 
 - **No skyline, K ≤ 2: nothing is determined**, even with the ground. These configs need a
   GPS position and orientation prior, and the solve cannot do better than the prior.
-- **The skyline is what makes 1 and 2 CPs useful.** K = 0 + skyline is 22 m (local σ only;
+- **The skyline is what makes 1 and 2 CPs useful.** K = 0 + skyline is 24 m (local σ only;
   the global ambiguity between distant basins is not in a Fisher number). One CP halves
-  it (11 m), two CPs halve it again (5 m), and the ground adds about as much as a CP at
-  K ≤ 1 (9.6–9.7 m) and nothing from K = 2 on.
-- **K = 3 without skyline is 10 m; with skyline 2 m.** K ≥ 4 is 1–2.5 m with or without
+  it (13 m), two CPs halve it again (6 m), and the ground adds about as much as a CP at
+  K = 0 (17 m) and K = 1 (9 m), and nothing from K = 2 on.
+- **K = 3 without skyline is 10–13 m; with skyline 5 m.** K ≥ 4 is 1–2.5 m with or without
   skyline: the points dominate, and the rotation σ falls to the skyline's 0.02°.
 - The local σ is small everywhere the skyline is used, so a K = 0–2 failure with a skyline
   is about finding the right basin (search, or the global ambiguity), not about the local
@@ -180,27 +181,228 @@ prints of each solve:
 So for K = 1 with the height unknown, expect `ctrl` to fail on high cameras, and
 `ctrl-combo` or `--prior-alt gps` to be the configs that matter.
 
-RESULTS
+## Results
 
-## Recommended defaults for the session and the web solve (PROVISIONAL)
+The sweep (`sweep.sh`, frozen binary `monoplot-cli-sweep1`, i.e. *without* the best-round
+fix): dev split, n 30 per config (10 per prior offset 0 / 300 / 2000 m), `--radius 2500`,
+`--threads 1 --inner-threads 1`, CPs placed `mixed` (near and far, 2 px noise), height
+unknown unless `gps` (prior altitude = truth + N(0, 10 m)). Raw outputs:
+`/tank/data/scratch/bench-pose/ctrl/sweep/<suite>/`, grids `sweep/grid-<suite>.tsv`
+(`grid.sh`). Cells: success % (Wilson 95%) [per offset 0/300/2000 m]. `solve` and
+`solve-auto` never leave the prior position, so they can only succeed at offset 0.
+`combo` uses the CPs only in its final LM solve, so it is flat in K.
 
-Provisional until the sweep's success grid is in (RESULTS). This is what the Fisher
-table, the tests and the smoke runs support so far:
+### synth-air (success: horizontal < 30 m, |Δh| < max(5 m, 10% AGL), |yaw| < 1°)
 
-- **Turn `ctrl` on when there are ≥ 2 CPs** (`SessionOptions.ctrl = Some(..)`). With
-  ≥ 3 it finds the pose from a prior kilometres off (P3P), which the old solve cannot,
-  and over-determining points are exact. With 2 CPs and a skyline the Fisher σ is 5 m.
-  With 0–1 CPs, keep the old path (or `ctrl-combo`, if the sweep shows a gain): the
-  skyline alone leaves the basin ambiguous.
+| config | solve | solve-auto | ctrl | combo | ctrl-combo | location |
+|---|---|---|---|---|---|---|
+| K0 | 3% (1–17) [10/0/0] | – | 10% (3–26) [0/30/0] | 33% (19–51) [30/50/20] | – | 27% (14–44) [20/40/20] |
+| K=1 | 7% (2–21) [20/0/0] | 3% (1–17) [10/0/0] | 27% (14–44) [40/30/10] | 40% (25–58) [40/50/30] | 40% (25–58) [40/50/30] | 50% (33–67) [30/50/70] |
+| K=2 | 10% (3–26) [30/0/0] | 7% (2–21) [20/0/0] | 60% (42–75) [50/70/60] | 40% (25–58) [40/50/30] | 73% (56–86) [60/70/90] | – |
+| K=3 | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | 87% (70–95) [80/80/100] | 40% (25–58) [40/50/30] | – | – |
+| K=4 | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | 87% (70–95) [80/80/100] | 40% (25–58) [40/50/30] | – | – |
+| K=6 | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | 100% (89–100) [100/100/100] | 40% (25–58) [40/50/30] | – | – |
+| K=1-gps | 20% (10–37) [60/0/0] | 10% (3–26) [30/0/0] | 40% (25–58) [50/40/30] | – | – | – |
+| K=2-gps | 30% (17–48) [90/0/0] | 13% (5–30) [40/0/0] | 80% (63–90) [70/90/80] | – | – | – |
+| K=3-gps | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 93% (79–98) [100/80/100] | – | – | – |
+| K=4-gps | 30% (17–48) [90/0/0] | 30% (17–48) [90/0/0] | 90% (74–97) [100/70/100] | – | – | – |
+| K=6-gps | 33% (19–51) [90/10/0] | 33% (19–51) [90/10/0] | 100% (89–100) [100/100/100] | – | – | – |
+| K=1-nosky | 7% (2–21) [20/0/0] | 7% (2–21) [20/0/0] | 0% (0–11) [0/0/0] | – | – | – |
+| K=2-nosky | 10% (3–26) [30/0/0] | 7% (2–21) [20/0/0] | 0% (0–11) [0/0/0] | – | – | – |
+| K=3-nosky | 23% (12–41) [70/0/0] | 20% (10–37) [60/0/0] | 70% (52–83) [70/60/80] | – | – | – |
+| K=4-nosky | 17% (7–34) [50/0/0] | 17% (7–34) [50/0/0] | 83% (66–93) [90/60/100] | – | – | – |
+| K=6-nosky | 20% (10–37) [60/0/0] | 20% (10–37) [60/0/0] | 97% (83–99) [100/90/100] | – | – | – |
+| K=2-nosky-gps | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | – | – | – |
+| K=3-nosky-gps | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 73% (56–86) [100/40/80] | – | – | – |
+| K=4-nosky-gps | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 87% (70–95) [100/60/100] | – | – | – |
+| K=4-out | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | 87% (70–95) [80/80/100] | – | – | – |
+| K=6-out | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | 97% (83–99) [100/90/100] | – | – | – |
+| K=4-out-nosky | 13% (5–30) [40/0/0] | 13% (5–30) [40/0/0] | 27% (14–44) [10/30/40] | – | – | – |
+| K=6-out-nosky | 20% (10–37) [60/0/0] | 20% (10–37) [60/0/0] | 90% (74–97) [100/70/100] | – | – | – |
+
+`-gps`: altitude prior; `-nosky`: no skyline; `-out`: the last CP's map point moved 300–1000 m (a gross outlier).
+
+### gp-ground (horiz + yaw: horizontal < 30 m and |yaw| < 1°)
+
+**The height test is not usable for CP methods on gp-ground.** The bench makes the CPs from
+GeoPose3K's GT camera (its own DEM height + eye height) but scores against eye height above
+*our* DEM (`gp_ground_case`), which can be metres apart. With 6 CPs and no skyline (Fisher
+σ_up 0.9 m) the signed height error is −9 … +33 m, median +5.5 m (mostly *above* our ground):
+the solve follows the points, the truth is defined differently. So gp-ground is reported
+on horiz + yaw; the full-success table (with height) is in `sweep/tab-gp-ground.md` and tops
+out at 33–43% for every method and K.
+
+| config | solve | solve-auto | ctrl | ctrl-ground | combo | ctrl-combo | location |
+|---|---|---|---|---|---|---|---|
+| K0 | 30% (17–48) [90/0/0] | – | 20% (10–37) [50/10/0] | 27% (14–44) [70/10/0] | 30% (17–48) [50/10/30] | – | 27% (14–44) [40/10/30] |
+| K=1 | 33% (19–51) [100/0/0] | 30% (17–48) [90/0/0] | 30% (17–48) [50/40/0] | 40% (25–58) [80/40/0] | 40% (25–58) [50/30/40] | 40% (25–58) [50/50/20] | 53% (36–70) [60/40/60] |
+| K=2 | 27% (14–44) [80/0/0] | 30% (17–48) [90/0/0] | 43% (27–61) [60/40/30] | 70% (52–83) [80/70/60] | 40% (25–58) [50/30/40] | 77% (59–88) [80/70/80] | – |
+| K=3 | 30% (17–48) [90/0/0] | 30% (17–48) [90/0/0] | 80% (63–90) [100/70/70] | 83% (66–93) [90/90/70] | 40% (25–58) [50/30/40] | – | – |
+| K=4 | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 87% (70–95) [80/100/80] | 90% (74–97) [100/100/70] | 40% (25–58) [50/30/40] | – | – |
+| K=6 | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 87% (70–95) [80/90/90] | 87% (70–95) [80/90/90] | 40% (25–58) [50/30/40] | – | – |
+| K=1-gps | 27% (14–44) [70/10/0] | 17% (7–34) [50/0/0] | 37% (22–54) [80/30/0] | – | – | – | – |
+| K=2-gps | 30% (17–48) [90/0/0] | 17% (7–34) [50/0/0] | 80% (63–90) [90/70/80] | – | – | – | – |
+| K=3-gps | 30% (17–48) [90/0/0] | 27% (14–44) [80/0/0] | 80% (63–90) [100/70/70] | – | – | – | – |
+| K=4-gps | 30% (17–48) [90/0/0] | 30% (17–48) [90/0/0] | 90% (74–97) [90/100/80] | – | – | – | – |
+| K=6-gps | 30% (17–48) [90/0/0] | 30% (17–48) [90/0/0] | 90% (74–97) [90/90/90] | – | – | – | – |
+| K=1-nosky | 30% (17–48) [90/0/0] | 33% (19–51) [100/0/0] | 0% (0–11) [0/0/0] | 33% (19–51) [100/0/0] | – | – | – |
+| K=2-nosky | 33% (19–51) [100/0/0] | 23% (12–41) [70/0/0] | 7% (2–21) [20/0/0] | 30% (17–48) [90/0/0] | – | – | – |
+| K=3-nosky | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 90% (74–97) [90/100/80] | 87% (70–95) [90/100/70] | – | – | – |
+| K=4-nosky | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 90% (74–97) [80/100/90] | 87% (70–95) [100/100/60] | – | – | – |
+| K=6-nosky | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 97% (83–99) [90/100/100] | 100% (89–100) [100/100/100] | – | – | – |
+| K=2-nosky-gps | 33% (19–51) [100/0/0] | 23% (12–41) [70/0/0] | 27% (14–44) [80/0/0] | – | – | – | – |
+| K=3-nosky-gps | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 90% (74–97) [100/90/80] | – | – | – | – |
+| K=4-nosky-gps | 30% (17–48) [90/0/0] | 33% (19–51) [100/0/0] | 87% (70–95) [90/100/70] | – | – | – | – |
+| K=4-out | 30% (17–48) [90/0/0] | 30% (17–48) [90/0/0] | 77% (59–88) [90/70/70] | 80% (63–90) [90/90/60] | – | – | – |
+| K=6-out | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 90% (74–97) [90/90/90] | 90% (74–97) [100/90/80] | – | – | – |
+| K=4-out-nosky | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 27% (14–44) [30/20/30] | 77% (59–88) [80/100/50] | – | – | – |
+| K=6-out-nosky | 33% (19–51) [100/0/0] | 33% (19–51) [100/0/0] | 87% (70–95) [70/100/90] | 93% (79–98) [100/100/80] | – | – | – |
+
+`ctrl-ground`: `ctrl` with `HeightMode::Ground` (camera at eye height on the DEM, ±3 m).
+
+### Timing (median s per case, single thread; renders per case)
+
+| | synth-air | gp-ground |
+|---|---|---|
+| `solve` | 1.6 s, 1 | 1.3 s, 1 |
+| `ctrl`, K = 0–1 | 4.0–4.6 s, 7–8 | 1.9–2.1 s, 5 |
+| `ctrl`, K = 2 | 3.7 s, 12 | 3.7 s, 12 (`ctrl-ground` 5.4 s, 30: the locus) |
+| `ctrl`, K ≥ 3 | 1.8–2.1 s, 5–6 | 1.5–1.6 s, 6 |
+| `ctrl`, no skyline | ≤ 0.03 s, 0 | ≤ 0.03 s, 0 |
+| `combo` | 6.5–10.4 s, 61–64 | 4.9 s, 45 |
+| `ctrl-combo`, K = 1–2 | 9.2–12.6 s, 70–76 | 6.4–7.7 s, 50–56 |
+| `location` | 31–33 s, 254 | 25 s, 254 |
+
+`ctrl` with ≥ 3 CPs is the fastest skyline method that leaves the prior (≈ 15× faster than
+`location`) and the most accurate: synth-air K = 6 horizontal median 1.7 m (p90 10 m), height
+0.7 m; gp-ground K = 6 2.3 m (p90 33 m). Without a skyline it is instant.
+
+### The best-round fix: old vs new binary
+
+`ctrl`/`ctrl-ground`/`ctrl-combo` for K = 0–2 rerun with the current binary (best polish round
+kept; `sweep2/<suite>/`, same cases). Totals (success / horiz + yaw, all offsets, n 30):
+
+| suite | config | method | old binary | new binary |
+|---|---|---|---|---|
+| synth-air | K = 0 | ctrl | 10% / 13% | 10% / 13% |
+| synth-air | K = 1 | ctrl | 27% / 27% | 27% / 27% |
+| synth-air | K = 1 | ctrl-combo | 40% / 43% | 40% / 43% |
+| synth-air | K = 2 | ctrl | 60% / 67% | 60% / 67% |
+| synth-air | K = 2 | ctrl-combo | 73% / 80% | 73% / 80% |
+| gp-ground | K = 0 | ctrl | 10% / 20% | 10% / 13% |
+| gp-ground | K = 0 | ctrl-ground | 27% / 27% | 27% / 27% |
+| gp-ground | K = 1 | ctrl | 17% / 30% | 17% / 30% |
+| gp-ground | K = 1 | ctrl-ground | 23% / 40% | 23% / 40% |
+| gp-ground | K = 1 | ctrl-combo | 17% / 40% | 20% / 43% |
+| gp-ground | K = 2 | ctrl | 10% / 43% | 13% / 47% |
+| gp-ground | K = 2 | ctrl-ground | 23% / 70% | 23% / 67% |
+| gp-ground | K = 2 | ctrl-combo | 23% / 77% | 23% / 77% |
+
+**The fix is neutral in aggregate**: over these 12 rows, 3 cases flip to a pass and 4 to a fail
+(horiz + yaw; `cmp.sh`). It fixes the oscillation it was made for (air-0282, offset 0: 115 m →
+4 m) and gp-ground K = 2 `ctrl` (223 m → 7 m), but the best-scoring round can also be a far,
+wrong basin (air-0209, offset 2000, K = 1: 13 m → 1854 m) — the rounds' scores cannot tell
+the basins apart, the same global ambiguity as `location`'s. Two gp-ground K = 0 losses are
+27 → 32 m and 24 → 34 m (threshold effects). It stays in: it removes a real failure mode
+and costs nothing, but it is not what limits K ≤ 2. The sweep tables above (old binary) stand.
+
+### Search failures vs information limits (`--diag`, new binary, dev, n 30)
+
+For each horiz + yaw failure, the full-resolution vertical skyline misfit of the estimate is
+compared with that of the truth (`/tank/data/scratch/bench-pose/ctrl/diag/`). "Search" =
+the estimate fits > 0.5 px worse than the truth (a better pose existed and was not found);
+"ambiguous" = the estimate fits as well as or better than the truth (the skyline cannot
+tell them apart: an information limit for that data).
+
+| config | failures | search | ambiguous |
+|---|---|---|---|
+| synth-air K = 0, `ctrl` | 26/30 | 23 | 3 |
+| synth-air K = 1, `ctrl-combo` | 17/30 | 7 | 10 |
+| gp-ground K = 2, `ctrl-combo` | 7/30 | 2 | 5 |
+
+- **K = 0: `ctrl` is the wrong tool.** Almost all its failures are search failures: with no
+  CP it has only the prior hypothesis and a local refine, so from 300–2000 m off it stays
+  in the prior's basin. `combo`/`location` search places and do 2–3× better.
+- **K = 1: mostly ambiguity.** With `combo`'s places as starts, 10 of 17 failures fit the
+  skyline as well as the truth. One CP fixes one ray, not a place; the remaining 7 are the
+  high-camera height–pitch trade (see "The 1-point drift").
+- **K = 2 (gp-ground): mostly ambiguity**, 5 of 7: places on the 2-CP locus that the
+  skyline (with DEM error) cannot separate. A third CP removes most of them.
+
+### Held-out split (new binary, n 30, same protocol)
+
+| suite | K | `combo` | `ctrl` | `ctrl-ground` | `ctrl-combo` |
+|---|---|---|---|---|---|
+| synth-air (success) | 2 | 43% (27–61) | 37% (22–54) | – | 60% (42–75) |
+| synth-air (success) | 3 | 43% (27–61) | 83% (66–93) | – | 87% (70–95) |
+| gp-ground (horiz + yaw) | 2 | 33% (19–51) | 67% (49–81) | 73% (56–86) | 70% (52–83) |
+| gp-ground (horiz + yaw) | 3 | 33% (19–51) | 80% (63–90) | 87% (70–95) | 80% (63–90) |
+
+Median time per case (held-out): synth-air K = 3 `ctrl` 2.4 s vs `ctrl-combo` 11.1 s and
+`combo` 9.0 s; gp-ground K = 3 `ctrl-ground` 1.6 s vs `combo` 4.7 s. Held-out agrees with
+dev at K = 3 (83–87%); at K = 2 synth-air `ctrl` is lower (37% vs 60% dev, CIs overlap) and
+`ctrl-combo` stays ahead of it (60% vs 37%).
+
+### What the results say
+
+1. **K ≥ 3 CPs: `ctrl` solves the problem.** 83–100% on synth-air and 80–100% horiz + yaw
+   on gp-ground, from priors up to 2 km off, in about 2 s, against 33–43% for `combo` and
+   `solve`'s ≤ 33% (offset 0 only). Without a skyline it is as good from K = 4 (83–97%) and
+   takes milliseconds. K = 6 is 100% (synth-air) with a 1.7 m horizontal median.
+2. **K = 2: worth it with a skyline and a search.** `ctrl-combo` 73% dev / 60% held-out
+   (synth-air), 77% / 70% horiz + yaw (gp-ground); `ctrl-ground` (the locus) is as good on the
+   ground (70% / 73%) at 5–7 s. A GPS altitude lifts plain `ctrl` to 80% on both suites.
+   Without the skyline, K = 2 is undetermined (0–13%; Fisher ∞), as predicted.
+3. **K = 1: no gain over `combo`/`location`.** `ctrl` 27% (synth-air), `ctrl-combo` 40%
+   (= `combo`), `location` 50% at 30 s. The failures are mostly ambiguity, so this is an
+   information limit for one CP and a skyline, not a solver bug.
+4. **K = 0: keep `combo`/`location`.** `ctrl` 10–13%, all search failures.
+5. **Outliers behave as the constraint table predicts.** K = 4 with one wrong point: with the
+   skyline 87% (synth-air), without it 27% (detectable, not identifiable), *unless* the ground
+   identifies it (gp-ground `ctrl-ground` no-skyline 77% vs `ctrl` 27%). K = 6 identifies
+   it by itself (90–97%).
+6. **The skyline can hurt on real photos at K ≥ 3.** gp-ground horiz + yaw without vs with the
+   skyline: K = 3 87–90% vs 80–83%, K = 6 97–100% vs 87%, K = 4 equal. GeoPose3K depth skylines
+   and our DEM disagree by
+   metres; with enough CPs the skyline adds bias, not information.
+7. **The best-round fix is neutral** (+3 / −4 flips over 12 rows); see above.
+
+## Recommended defaults for the session and the web solve
+
+From the results above (dev and held-out, n 30) and the Fisher table:
+
+- **K ≥ 3 CPs: turn `ctrl` on** (`SessionOptions.ctrl = Some(..)`). It finds the pose from a
+  prior kilometres off (P3P), 80–100% within 30 m / 1°, in about 2 s, where the old solve
+  cannot leave the prior. Over-determining points are exact.
+- **K = 2: `ctrl` with a search.** On the ground use `HeightMode::Ground` (the locus;
+  `ctrl-ground` 70–73%); otherwise seed it with `combo`'s places (`ctrl-combo` 60–77%). With a
+  trusted GPS altitude plain `ctrl` is enough (80%). Without a skyline, 2 CPs do not determine
+  the pose: say so in the UI and ask for a third.
+- **K ≤ 1: keep the old path** (`combo`, or `location` when 30 s is acceptable). `ctrl` adds
+  nothing at K = 0, and at K = 1 `ctrl-combo` only equals `combo`: one CP and a skyline are
+  ambiguous (an information limit, not a search bug). Ask for more points.
 - **`HeightMode::Ground` for hand-held photos** (the web's default case: someone standing
-  on the terrain), `eye_height_m` 1.6, `ground_sigma_m` 3. Use `Prior` when a GPS altitude
-  is present and trusted, and `Unknown` for aircraft, towers and summits the DEM smooths.
+  on the terrain), `eye_height_m` 1.6, `ground_sigma_m` 3. It also identifies a single bad CP
+  among 4 without a skyline (77% vs 27%). Use `Prior` when a GPS altitude is present and
+  trusted, and `Unknown` for aircraft, towers and summits the DEM smooths.
+- **With ≥ 4 CPs on real photos, consider a lower skyline weight** (or no skyline): on
+  gp-ground the CPs alone did as well or better (K = 6: 97–100% vs 87%). Untested as a
+  weight; the no-skyline runs are the evidence.
 - **`radius_m` and `weak_horizontal_m` from the GPS accuracy**: radius about 3× the
   reported horizontal accuracy, at least 500 m; 5 km when the location was typed in or
   picked on a map. A larger radius only admits more wrong P3P/locus places.
 - **Show the diagnostics.** `CtrlResult` gives the weakest position direction and
   `suggest_point` where one more CP would help most. The web can ask for that point when
   the weakest σ is > 30 m.
-- Keep `polish_rounds` 2 and `rerender_m` 10 m. These are untuned; they are only safe now
-  that the best round is kept.
+- Keep `polish_rounds` 2 and `rerender_m` 10 m, with the best round kept (neutral on the
+  bench, removes the oscillation failure).
 
+## Next steps
+
+- Fix the gp-ground truth for CP cases: make the CPs from the same camera height the bench
+  scores against (eye height above our DEM), or score height against GeoPose3K's altitude,
+  so the height test means something for CP methods.
+- K = 1–2: rank `ctrl-combo`'s hypotheses with more than one render (the ambiguous failures
+  fit the skyline as well as the truth at the prior's render), or ask the user for the CP
+  that `suggest_point` names.
+- Try a skyline weight that falls with K (finding 6) instead of on/off.
