@@ -19,7 +19,7 @@ use clap::Args as ClapArgs;
 use geo_util::{EnuFrame, LonLatAlt};
 use monoplot::horizon::{camera_sector, HorizonOptions, Panorama};
 use monoplot::lake_region::{
-    fit_orientation, iou, region_deviance, render_mask, sky_deviance, LakeMap, LakeMapOptions, LakeSigma, Observed,
+    fit_orientation, iou, ranged_deviance, region_deviance, render_mask, render_mask_ranges, sky_deviance, LakeMap, LakeMapOptions, LakeSigma, Observed,
     SkySigma, REF_WIDTH,
 };
 use monoplot::{Camera, PoseSigma};
@@ -50,6 +50,12 @@ pub struct Args {
     pub grid_m: f64,
     #[arg(long, default_value_t = 3)]
     pub seeds: usize,
+    /// Camera-above-lake height error (m) of the lake term.
+    #[arg(long, default_value_t = 0.0)]
+    pub height_m: f64,
+    /// Water probability threshold of `seg`.
+    #[arg(long, default_value_t = 0.5)]
+    pub seg_thr: f32,
     #[arg(long, default_value_t = LakeSigma::default().shore_px)]
     pub shore_px: f64,
     #[arg(long, default_value_t = LakeSigma::default().corr_px)]
@@ -63,6 +69,10 @@ pub struct Args {
     /// class, flatness tolerance), one CSV row per combination.
     #[arg(long)]
     pub diagnose: bool,
+    /// Instead of searching: the cost at the truth and on rings around it (orientation
+    /// re-fitted; best of three heights for `+h`). The model is only usable if the truth wins.
+    #[arg(long)]
+    pub ring: bool,
     /// Instead of searching: cost against height near the true position, position free.
     #[arg(long)]
     pub height_scan: bool,
@@ -116,14 +126,14 @@ fn warp(m: &[bool], w: usize, h: usize, sd: f64, seed: &str) -> Vec<bool> {
         .collect()
 }
 
-fn read_f32(path: &std::path::Path, w: usize, h: usize) -> Res<Vec<bool>> {
+fn read_f32(path: &std::path::Path, w: usize, h: usize, thr: f32) -> Res<Vec<bool>> {
     let b = std::fs::read(path)?;
     let u = |k: usize| u32::from_le_bytes(b[4 * k..4 * k + 4].try_into().unwrap());
     let (sw, sh) = (u(0) as usize, u(1) as usize);
     Ok((0..w * h)
         .map(|k| {
             let (x, y) = ((k % w) * sw / w, (k / w) * sh / h);
-            f32::from_bits(u(2 + y * sw + x)) > 0.5
+            f32::from_bits(u(2 + y * sw + x)) > thr
         })
         .collect())
 }
@@ -138,6 +148,26 @@ struct Variant<'a> {
     sky: bool,
     free_h: bool,
     mask: Option<Rc<Masks>>,
+    sigma: LakeSigma,
+    /// Bound of the lake term (`~B`): J = B d / (B + d), so it can never outvote the skyline by more than B.
+    bound: f64,
+}
+
+/// Splits `kind[@sigma][~bound]`; without `@`, the command-line sigma; without `~`, unbounded.
+fn parse_kind(s: &str, d: LakeSigma) -> Res<(&str, LakeSigma, f64)> {
+    let (s, bound) = match s.split_once('~') {
+        Some((a, b)) => (a, b.parse()?),
+        None => (s, f64::INFINITY),
+    };
+    let (kind, sigma) = match s.split_once('@') {
+        Some((a, b)) => (a, LakeSigma { shore_px: b.parse()?, corr_px: 60.0, cap_px: 100.0, height_m: d.height_m }),
+        None => (s, d),
+    };
+    Ok((kind, sigma, bound))
+}
+
+fn bounded(d: f64, bound: f64) -> f64 {
+    if bound.is_finite() { bound * d / (bound + d) } else { d }
 }
 
 struct Ctx<'a> {
@@ -147,7 +177,6 @@ struct Ctx<'a> {
     start: Camera,
     frame: EnuFrame,
     cache: HashMap<(i32, i32, usize), Option<Rc<(LonLatAlt, Panorama)>>>,
-    sigma: LakeSigma,
     renders: usize,
 }
 
@@ -184,7 +213,10 @@ impl Ctx<'_> {
         }
         if let Some(m) = &v.mask {
             let m = if fine { &m.fine } else { &m.coarse };
-            j += region_deviance(m, &render_mask(cam, pano, &self.lakes, m.cols, m.rows), &self.sigma);
+            let (r, ranges) = render_mask_ranges(cam, pano, &self.lakes, m.cols, m.rows);
+            let f = cam.intrinsics.fy * REF_WIDTH / cam.width as f64;
+            let d = ranged_deviance(m, &r, Some((&ranges, f)), &v.sigma);
+            j += bounded(d, v.bound);
         }
         j
     }
@@ -195,7 +227,7 @@ impl Ctx<'_> {
         let p = self.pano(k)?;
         let cam = self.start.with_pose(p.0, from.unwrap_or(&self.start).orientation);
         let scan: Vec<f64> = if from.is_none() { (-16..=16).map(|i| i as f64 * 0.5).collect() } else { vec![0.0] };
-        let sky = Variant { name: "sky", sky: true, free_h: false, mask: None };
+        let sky = Variant { name: "sky", sky: true, free_h: false, mask: None, sigma: v.sigma, bound: f64::INFINITY };
         let (cam, step, iters) = if v.sky {
             // The skyline is cheap: fit it first, then the joint cost from there.
             let (q, j) = fit_orientation(&cam, &scan, [0.5, 0.3, 0.3], 60, &|q| self.cost(q, &p.1, &sky, false));
@@ -276,7 +308,7 @@ fn monoplot_wrap(a: f64) -> f64 {
 /// Displacement (px, 1024 wide) of `ren` from `obs`: the rms shore displacement the XOR area
 /// implies, `sqrt(2 Σ_XOR distance / shore length)`.
 fn shore_rms(obs: &Observed, ren: &[bool]) -> f64 {
-    let dev = region_deviance(obs, ren, &LakeSigma { shore_px: 1.0, corr_px: 1.0, cap_px: 200.0 });
+    let dev = region_deviance(obs, ren, &LakeSigma { shore_px: 1.0, corr_px: 1.0, cap_px: 200.0, height_m: 0.0 });
     (dev / obs.shore_len().max(1.0)).sqrt()
 }
 
@@ -315,6 +347,38 @@ fn diagnose(a: &Args, terrain: &Terrain, ids: &str) -> Res<()> {
         };
         let mut cams = vec![("dem".to_string(), at(0.0)), ("gp".to_string(), gp.clone())];
         cams.extend([-3.0, -1.0, 2.0, 4.0, 7.0, 12.0, 20.0].map(|d| (format!("{d:+}"), at(d))));
+        // Where each label lake pixel's world point (GeoPose3K depth, our DEM's height) lands in
+        // the camera: vertical displacement (px, 1024 wide), and whether our panorama hides it.
+        let mut res = std::fs::OpenOptions::new().create(true).append(true).open(a.csv.with_extension("res.csv"))?;
+        for (n, q) in &cams[..2] {
+            let p = Panorama::render(terrain, q.position, q.refraction_k, &HorizonOptions::for_camera(q));
+            let (mut dv, mut hidden, mut dd) = (Vec::new(), 0, Vec::new());
+            for k in (0..w * h).step_by(7).filter(|k| v.lake[*k]) {
+                let (x, y) = ((k % w) as f64 + 0.5, (k / w) as f64 + 0.5);
+                let g = gp.frame().enu_to_geodetic(&(gp.pixel_to_enu_dir([x, y]) * s.depth.at(k % w, k / w) as f64));
+                let Some(z) = terrain.elevation(g.lon, g.lat) else { continue };
+                let e = q.frame().geodetic_to_enu(LonLatAlt::new(g.lon, g.lat, z));
+                let Some(u) = q.project(LonLatAlt::new(g.lon, g.lat, z)) else { continue };
+                dv.push((u[1] - y) * REF_WIDTH / w as f64);
+                dd.push(z - g.alt);
+                let d = e.x.hypot(e.y);
+                let b = ((e.x.atan2(e.y).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * p.bins as f64).round()
+                    as usize) % p.bins;
+                // Hidden if a terrain step nearer than 97 % of the distance reaches above it.
+                let pr = p.profile(b);
+                let el = monoplot::camera::az_el(&e).1;
+                let m = pr.iter().take_while(|s| (s.d as f64) < 0.97 * d).map(|s| s.el as f64).fold(-9.0, f64::max);
+                hidden += (m > el + 5e-4) as usize;
+            }
+            dv.sort_by(f64::total_cmp);
+            dd.sort_by(f64::total_cmp);
+            let pc = |v: &[f64], q: f64| v.get((v.len() as f64 * q) as usize).copied().unwrap_or(f64::NAN);
+            writeln!(
+                res,
+                "{head},{n},{},{:.2},{:.2},{:.2},{:.3},{:.2}",
+                dv.len(), pc(&dv, 0.1), pc(&dv, 0.5), pc(&dv, 0.9), hidden as f64 / dv.len().max(1) as f64, pc(&dd, 0.5)
+            )?;
+        }
         let panos: Vec<Panorama> = cams
             .iter()
             .map(|(_, q)| Panorama::render(terrain, q.position, q.refraction_k, &HorizonOptions::for_camera(q)))
@@ -392,6 +456,7 @@ pub fn run(a: Args) -> Res<()> {
         let (w, h) = (s.depth.width, s.depth.height);
         debug_assert_eq!(gt_camera(&s.info.pose, &GEOPOSE3K, w, h).width as usize, w);
         let label = water_mask(&dir, w, h)?;
+        let lake_only = lake_view(&dir, &terrain)?.lake;
         let Some((start, _)) = perturbed_start(&c, &terrain) else { continue };
         let lakes = LakeMap::build(&terrain, start.position, &LakeMapOptions::default());
         let (rows, crows) = ((COLS * h).div_ceil(w), (COARSE * h).div_ceil(w));
@@ -408,7 +473,10 @@ pub fn run(a: Args) -> Res<()> {
                     &a.seg_dir.as_ref().ok_or("seg variants need --seg-dir")?.join(format!("{id}.f32")),
                     w,
                     h,
+                    a.seg_thr,
                 )?),
+                // The label's DEM-flat pixels only (no rivers).
+                "lake" => masks(&lake_only),
                 k => {
                     let sd: f64 = k.strip_prefix("lab").ok_or("unknown variant")?.parse()?;
                     masks(&warp(&label, w, h, sd, &format!("warp-{id}")))
@@ -420,9 +488,15 @@ pub fn run(a: Args) -> Res<()> {
             let free_h = name.ends_with("+h");
             let base = name.trim_end_matches("+h");
             let sky = !base.starts_with("m:");
-            let kind = base.trim_start_matches("m:");
+            let dflt = LakeSigma { shore_px: a.shore_px, corr_px: a.corr_px, height_m: a.height_m, ..LakeSigma::default() };
+            let (kind, sigma, bound) = parse_kind(base.trim_start_matches("m:"), dflt)?;
             let mask = if kind == "sky" { None } else { Some(mask_of(kind)?) };
-            variants.push(Variant { name, sky, free_h, mask });
+            // No water: the lake term is off; a mask-only variant has nothing to score.
+            let off = mask.as_ref().is_some_and(|m: &Rc<Masks>| m.fine.fraction() < MIN_WATER);
+            if off && !sky {
+                continue;
+            }
+            variants.push(Variant { name, sky, free_h, mask, sigma, bound });
         }
         let t = &c.truth.camera;
         let mut x = Ctx {
@@ -432,7 +506,6 @@ pub fn run(a: Args) -> Res<()> {
             lakes,
             start: start.clone(),
             cache: HashMap::new(),
-            sigma: LakeSigma { shore_px: a.shore_px, corr_px: a.corr_px, ..LakeSigma::default() },
             renders: 0,
         };
         let tp = Panorama::render(&terrain, t.position, t.refraction_k, &HorizonOptions::for_camera(t));
@@ -446,6 +519,30 @@ pub fn run(a: Args) -> Res<()> {
                 (j, i)
             })
             .collect();
+        if a.ring {
+            let e = x.frame.geodetic_to_enu(LonLatAlt::new(t.position.lon, t.position.lat, 0.0));
+            for v in &variants {
+                let zs: &[usize] = if v.free_h { &[0, 2, 4] } else { &[0] };
+                for (r, n) in [(0.0, 1), (30.0, 6), (100.0, 6), (300.0, 6)] {
+                    for d in 0..n {
+                        let th = std::f64::consts::TAU * d as f64 / n as f64;
+                        let k = [e.x + r * th.sin(), e.y + r * th.cos()].map(|v| (v / LATTICE_M).round() as i32);
+                        let Some((z, j)) = zs
+                            .iter()
+                            .filter_map(|z| Some((*z, x.fit((k[0], k[1], *z), v, Some(t), false)?.1)))
+                            .min_by(|p, q| p.1.total_cmp(&q.1))
+                        else {
+                            continue;
+                        };
+                        let w = v.mask.as_ref().map_or(0.0, |m| m.fine.fraction());
+                        writeln!(text, "{id},{},{},{w:.5},{r},{d},{j:.2},{}", c.heldout, v.name, AGLS[z])?;
+                    }
+                }
+            }
+            csv.write_all(text.as_bytes())?;
+            csv.flush()?;
+            continue;
+        }
         let start_h = score_camera(&c, &start, &terrain).horizontal_m;
         let head = |v: &Variant, x: &Ctx| {
             format!(
@@ -463,7 +560,7 @@ pub fn run(a: Args) -> Res<()> {
                 let m = v.mask.as_ref().map_or(f64::NAN, |m| iou(&m.fine.mask, &lab.fine.mask));
                 let raw = v.mask.as_ref().map_or((f64::NAN, f64::NAN), |m| {
                     let r = render_mask(t, &tp, &x.lakes, COLS, rows);
-                    (iou(&m.fine.mask, &r), region_deviance(&m.fine, &r, &x.sigma))
+                    (iou(&m.fine.mask, &r), region_deviance(&m.fine, &r, &v.sigma))
                 });
                 writeln!(text, "{},,,,,,{:.2},{:.2},{m:.3},{:.3},,", head(v, &x), raw.1, jt.0, raw.0)?;
             }
@@ -532,7 +629,7 @@ pub fn run(a: Args) -> Res<()> {
             for ((v, g), jt) in variants.iter().zip(&grids).zip(&at_truth) {
                 let (t1, r0) = (Instant::now(), x.renders);
                 let off = v.mask.as_ref().is_some_and(|m| m.fine.fraction() < MIN_WATER);
-                let plain = Variant { name: v.name, sky: true, free_h: v.free_h, mask: None };
+                let plain = Variant { name: v.name, sky: true, free_h: v.free_h, mask: None, sigma: v.sigma, bound: v.bound };
                 let (v, g) = if off { (&plain, &grids[0]) } else { (v, g) };
                 let Some((q, j)) = x.search(v, g, a.seeds) else { continue };
                 let r = score_camera(&c, &q, &terrain);
@@ -566,6 +663,17 @@ pub fn run(a: Args) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variant_syntax_and_bound() {
+        let (k, s, b) = parse_kind("lab6@12~25", LakeSigma::default()).unwrap();
+        assert_eq!((k, s.shore_px, b), ("lab6", 12.0, 25.0));
+        let (k, s, b) = parse_kind("seg", LakeSigma::default()).unwrap();
+        assert_eq!((k, s.shore_px, b.is_infinite()), ("seg", LakeSigma::default().shore_px, true));
+        assert_eq!(bounded(7.0, f64::INFINITY), 7.0);
+        assert!(bounded(1e9, 25.0) <= 25.0 && (bounded(0.1, 25.0) - 0.1).abs() < 1e-3);
+        assert!(bounded(5.0, 25.0) < bounded(6.0, 25.0));
+    }
 
     #[test]
     fn warp_moves_the_edge_by_about_its_sd_and_shrink_keeps_area() {

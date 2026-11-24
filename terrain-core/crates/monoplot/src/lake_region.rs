@@ -140,12 +140,25 @@ pub fn flat_regions(h: &[f32], n: usize, tol: f32, min_cells: usize) -> (Vec<boo
 /// profiles (rendered at the camera's position): the first profile step at or above the
 /// pixel's elevation angle is the terrain it hits.
 pub fn render_mask(cam: &Camera, pano: &Panorama, lakes: &LakeMap, cols: usize, rows: usize) -> Vec<bool> {
+    render_mask_ranges(cam, pano, lakes, cols, rows).0
+}
+
+/// [`render_mask`] and the horizontal distance (m) of the terrain in each cell (infinite for
+/// sky, and zero for ground nearer than the panorama starts).
+pub fn render_mask_ranges(
+    cam: &Camera,
+    pano: &Panorama,
+    lakes: &LakeMap,
+    cols: usize,
+    rows: usize,
+) -> (Vec<bool>, Vec<f32>) {
     let (sx, sy) = (cam.width as f64 / cols as f64, cam.height as f64 / rows as f64);
     let origin = pano.origin();
     let o = lakes.frame.geodetic_to_enu(LonLatAlt::new(origin.lon, origin.lat, 0.0));
     let mut out = vec![false; cols * rows];
+    let mut range = vec![f32::INFINITY; cols * rows];
     if lakes.lakes == 0 {
-        return out;
+        return (out, range);
     }
     let n = lakes.n as f64;
     for r in 0..rows {
@@ -155,7 +168,11 @@ pub fn render_mask(cam: &Camera, pano: &Panorama, lakes: &LakeMap, cols: usize, 
             let b = ((az.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * bins).round() as usize) % pano.bins;
             let p = pano.profile(b);
             let k = p.partition_point(|s| (s.el as f64) < el);
-            if k == p.len() || k == 0 {
+            if k == p.len() {
+                continue;
+            }
+            if k == 0 {
+                range[r * cols + c] = 0.0;
                 continue;
             }
             let (a, z) = (p[k - 1], p[k]);
@@ -163,6 +180,7 @@ pub fn render_mask(cam: &Camera, pano: &Panorama, lakes: &LakeMap, cols: usize, 
             // A jump between steps is an occlusion: the ray hits the far side of it.
             let gap = (z.d - a.d) > (0.01 * a.d).max(5.0);
             let d = if gap { z.d as f64 } else { a.d as f64 + t * (z.d - a.d) as f64 };
+            range[r * cols + c] = d as f32;
             // Flat-earth position: within the map's 12 km the error is under a cell.
             let i = ((o.x + d * az.sin() + lakes.half_m) / lakes.step_m).round();
             let j = ((o.y + d * az.cos() + lakes.half_m) / lakes.step_m).round();
@@ -171,7 +189,7 @@ pub fn render_mask(cam: &Camera, pano: &Panorama, lakes: &LakeMap, cols: usize, 
             }
         }
     }
-    out
+    (out, range)
 }
 
 /// Exact Euclidean distance (cells) from each cell to the nearest `true` cell
@@ -231,11 +249,14 @@ pub struct LakeSigma {
     pub corr_px: f64,
     /// Distance cap.
     pub cap_px: f64,
+    /// Error (m) of the camera's height above the lake (DEM level and ground): a shore at
+    /// range d moves by about `focal · height_m / d` px, so near lakes count for little.
+    pub height_m: f64,
 }
 
 impl Default for LakeSigma {
     fn default() -> Self {
-        Self { shore_px: 4.0, corr_px: 30.0, cap_px: 40.0 }
+        Self { shore_px: 4.0, corr_px: 30.0, cap_px: 40.0, height_m: 0.0 }
     }
 }
 
@@ -273,6 +294,13 @@ impl Observed {
 
 /// χ²-like cost of a rendered mask against the observed one (see the module docs).
 pub fn region_deviance(obs: &Observed, rendered: &[bool], s: &LakeSigma) -> f64 {
+    ranged_deviance(obs, rendered, None, s)
+}
+
+/// [`region_deviance`] with the shore variance widened at short range: `ranges` is the
+/// distance of the terrain in each cell and the focal length (px, [`REF_WIDTH`] wide).
+pub fn ranged_deviance(obs: &Observed, rendered: &[bool], ranges: Option<(&[f32], f64)>, s: &LakeSigma) -> f64 {
+    let var0 = s.shore_px * s.shore_px;
     let cell = REF_WIDTH / obs.cols as f64;
     let mut sum = 0.0;
     let mut ren_dist: Option<Vec<f32>> = None;
@@ -282,9 +310,13 @@ pub fn region_deviance(obs: &Observed, rendered: &[bool], s: &LakeSigma) -> f64 
             (false, true) => ren_dist.get_or_insert_with(|| distance_to(rendered, obs.cols, obs.rows))[k],
             _ => continue,
         };
-        sum += (d as f64 * cell).min(s.cap_px);
+        let d = (d as f64 * cell).min(s.cap_px);
+        sum += match ranges {
+            Some((r, f)) if s.height_m > 0.0 => d / (var0 + (f * s.height_m / (r[k] as f64).max(1.0)).powi(2)),
+            _ => d / var0,
+        };
     }
-    2.0 * sum * cell * cell / (s.shore_px * s.shore_px * s.corr_px)
+    2.0 * sum * cell * cell / s.corr_px
 }
 
 /// Intersection over union (1 if both are empty).
@@ -392,6 +424,21 @@ mod tests {
     use crate::horizon::HorizonOptions;
     use crate::Intrinsics;
     use terrain::synthetic::terrain_from_fn;
+
+    #[test]
+    fn height_error_discounts_near_lakes_only() {
+        let (w, h) = (64, 32);
+        let half = |r0: usize| (0..w * h).map(|k| k / w >= r0).collect::<Vec<bool>>();
+        let obs = Observed::new(half(16), w, h);
+        let ren = half(18);
+        let s = LakeSigma { height_m: 5.0, ..LakeSigma::default() };
+        let at = |d: f32| ranged_deviance(&obs, &ren, Some((&vec![d; w * h], 900.0)), &s);
+        let plain = region_deviance(&obs, &ren, &s);
+        assert!((at(1e6) / plain - 1.0).abs() < 1e-3);
+        // At 1125 m the height term equals the 4 px shore error: half the cost.
+        assert!((at(1125.0) / plain - 0.5).abs() < 1e-3);
+        assert!(at(50.0) < 0.01 * plain);
+    }
 
     #[test]
     fn distance_transform_matches_brute_force() {
