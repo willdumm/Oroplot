@@ -14,6 +14,7 @@ code as a `bench-pose` method; nothing existing was replaced. Details are in eac
 | [profile.md](profile.md) | `profile`, `profile1` | `mnvntpqn` | stored terrain profiles, analytic-Jacobian continuous solve |
 | [combo.md](combo.md) | `combo` | `nutupqpp` | anneal + fast polish renders + ranked place sets |
 | [ctrl.md](ctrl.md) | `ctrl`, `ctrl-ground`, `ctrl-combo`, `solve-auto` | `llymxqpw` | control-point solve whose free parameters and priors follow the information |
+| [ctrl1.md](ctrl1.md) | `ctrl1`, `ctrl1-k0`, `ctrl1-rank`, `ctrl1-ground` | `urpktsnw` | one control point in the search itself; joint-cost audit (provisional) |
 
 `profile` lives only in the `terrapic-profile` workspace (not merged here). Raw outputs are in
 `/tank/data/scratch/bench-pose/<name>/`.

@@ -323,7 +323,8 @@ tell them apart: an information limit for that data).
 - **K = 0: `ctrl` is the wrong tool.** Almost all its failures are search failures: with no
   CP it has only the prior hypothesis and a local refine, so from 300–2000 m off it stays
   in the prior's basin. `combo`/`location` search places and do 2–3× better.
-- **K = 1: mostly ambiguity.** With `combo`'s places as starts, 10 of 17 failures fit the
+- **K = 1: mostly ambiguity** (*withdrawn*: this compares the vertical skyline only, not the point,
+  and does not re-polish; see [ctrl1.md](ctrl1.md)). With `combo`'s places as starts, 10 of 17 failures fit the
   skyline as well as the truth. One CP fixes one ray, not a place; the remaining 7 are the
   high-camera height–pitch trade (see "The 1-point drift").
 - **K = 2 (gp-ground): mostly ambiguity**, 5 of 7: places on the 2-CP locus that the
@@ -353,7 +354,7 @@ dev at K = 3 (83–87%); at K = 2 synth-air `ctrl` is lower (37% vs 60% dev, CIs
    (synth-air), 77% / 70% horiz + yaw (gp-ground); `ctrl-ground` (the locus) is as good on the
    ground (70% / 73%) at 5–7 s. A GPS altitude lifts plain `ctrl` to 80% on both suites.
    Without the skyline, K = 2 is undetermined (0–13%; Fisher ∞), as predicted.
-3. **K = 1: no gain over `combo`/`location`.** `ctrl` 27% (synth-air), `ctrl-combo` 40%
+3. **K = 1 (corrected by [ctrl1.md](ctrl1.md): the audit below was incomplete, and "information limit" is not shown).** Original text: no gain over `combo`/`location`. `ctrl` 27% (synth-air), `ctrl-combo` 40%
    (= `combo`), `location` 50% at 30 s. The failures are mostly ambiguity, so this is an
    information limit for one CP and a skyline, not a solver bug.
 4. **K = 0: keep `combo`/`location`.** `ctrl` 10–13%, all search failures.
@@ -378,7 +379,7 @@ From the results above (dev and held-out, n 30) and the Fisher table:
   `ctrl-ground` 70–73%); otherwise seed it with `combo`'s places (`ctrl-combo` 60–77%). With a
   trusted GPS altitude plain `ctrl` is enough (80%). Without a skyline, 2 CPs do not determine
   the pose: say so in the UI and ask for a third.
-- **K ≤ 1: keep the old path** (`combo`, or `location` when 30 s is acceptable). `ctrl` adds
+- **K ≤ 1 (the K = 1 part is provisional, its "ambiguous (an information limit)" reason is withdrawn; see [ctrl1.md](ctrl1.md)): keep the old path** (`combo`, or `location` when 30 s is acceptable). `ctrl` adds
   nothing at K = 0, and at K = 1 `ctrl-combo` only equals `combo`: one CP and a skyline are
   ambiguous (an information limit, not a search bug). Ask for more points.
 - **`HeightMode::Ground` for hand-held photos** (the web's default case: someone standing

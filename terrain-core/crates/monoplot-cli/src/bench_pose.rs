@@ -575,6 +575,8 @@ fn with_ctrl1<T>(
         solves: env("CTRL1_SOLVES", d.solves),
         coarse: env("CTRL1_COARSE", d.coarse),
         full: env("CTRL1_FULL", d.full),
+        reweight: env("CTRL1_REWEIGHT", d.reweight as usize) > 0,
+        ground_sigma_m: env("CTRL1_GSIGMA", d.ground_sigma_m as usize) as f64,
         ..d
     };
     f(&input, opts)
@@ -614,7 +616,7 @@ fn joint_csv(m: &str, cases: &[Case], outs: &[Outcome], terrain: &Terrain, groun
     );
     for (c, o) in cases.iter().zip(outs) {
         let Some(est) = &o.est else { continue };
-        let q = with_ctrl1(&c.problem, terrain, (ground, false), |i, opts| {
+        let q = with_ctrl1(&c.problem, terrain, (ground, m.ends_with("-k0")), |i, opts| {
             compare_joint(i, &opts, &[est.clone(), c.truth.camera.clone()])
         });
         let (Some(a), Some(b)) = (&q[0], &q[1]) else { continue };

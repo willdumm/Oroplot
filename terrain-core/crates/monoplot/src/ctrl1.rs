@@ -69,6 +69,9 @@ pub struct Ctrl1Options {
     /// Ignore the point in the search and in the solves; only the final ranking uses it
     /// (for measuring what the point's use in the search adds).
     pub rank_only: bool,
+    /// Weigh the skyline in the last full-resolution solve as the joint cost does (its
+    /// measured noise and autocorrelation) instead of as independent [`SKY_SIGMA_PX`] points.
+    pub reweight: bool,
 }
 
 impl Default for Ctrl1Options {
@@ -92,6 +95,7 @@ impl Default for Ctrl1Options {
             max_places: 3,
             starts: Vec::new(),
             rank_only: false,
+            reweight: false,
         }
     }
 }
@@ -223,6 +227,8 @@ struct Lv<'a> {
     vw: Vector3<f64>,
     prior_en: Vector3<f64>,
     trust_m: f64,
+    /// Skyline σ (px) and residual weight of the solves.
+    sky: (f64, f64),
 }
 
 impl<'a> Lv<'a> {
@@ -236,6 +242,7 @@ impl<'a> Lv<'a> {
             vw: hp.frame.geodetic_to_enu(anchor.world),
             prior_en: hp.frame.geodetic_to_enu(LonLatAlt::new(p.lon, p.lat, 0.0)),
             trust_m,
+            sky: (SKY_SIGMA_PX, 1.0),
         }
     }
     fn ground(&self, en: [f64; 2]) -> f64 {
@@ -369,8 +376,9 @@ impl<'a> Lv<'a> {
         let sigma_px = sigma_deg.to_radians() * f;
         let xs: Vec<f64> = self.obs.px.iter().map(|p| p[0]).collect();
         let blur = Blur::new(&xs, sigma_px);
-        let c = sigma_px.max(SKY_SIGMA_PX) / SKY_SIGMA_PX;
-        let miss = cauchy(SCORE_CAP_PX / SKY_SIGMA_PX, c);
+        let (sky_sigma, sky_weight) = self.sky;
+        let c = sigma_px.max(sky_sigma) / sky_sigma;
+        let miss = cauchy(SCORE_CAP_PX / sky_sigma, c);
         let (i, opts) = (self.cx.input, self.cx.opts);
         let n_out = xs.len() + 3 + 2 + 4;
         let unpack = |x: &DVector<f64>| State {
@@ -394,9 +402,9 @@ impl<'a> Lv<'a> {
             let sl = slopes(&xs, &rb);
             let mut r: Vec<f64> = (0..eb.len())
                 .map(|k| {
-                    let w = scale.map_or(1.0, |v| v[k]);
+                    let w = sky_weight * scale.map_or(1.0, |v| v[k]);
                     if eb[k].is_finite() {
-                        let sk = SKY_SIGMA_PX.hypot(sg[k]);
+                        let sk = sky_sigma.hypot(sg[k]);
                         w * cauchy(eb[k] / (1.0 + sl[k] * sl[k]).sqrt() / sk, c)
                     } else {
                         w * miss
@@ -708,7 +716,7 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     let polish = |c: Cand, coarse: f64, levels: &[f64], rounds: usize, renders: &mut usize| -> Option<Cand> {
         let mut best: Option<Cand> = None;
         let mut c = c;
-        for _ in 0..rounds {
+        for round in 0..rounds {
             let top = (1.5 * c.agl).max(c.agl + 150.0);
             let hp = site_hp(c.pos, top, Some(polish_stack(c.agl, top, 8)), coarse, &c.o, 10.0)?;
             *renders += 1;
@@ -728,6 +736,16 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
             c = n;
             if best.as_ref().is_none_or(|b| c.cost < b.cost) {
                 best = Some(c.clone());
+            }
+            if opts.reweight && coarse == 1.0 && (moved < 5.0 || round + 1 == rounds) {
+                // Not compared with the earlier pose by the (approximate) cost: the same
+                // basin, better weighted.
+                let (r, _) = lv.normal(&c.o, c.st.en, lv.ground(c.st.en) + c.agl);
+                let sigma = residual_sigma(&r).max(FLOOR_SIGMA_PX);
+                let lw = Lv { sky: (sigma, neff_factor(&r, sigma).sqrt()), ..lv };
+                if let Some(n) = lw.cand(lw.solve(c.st, 0.0)) {
+                    return Some(n);
+                }
             }
             if moved < 5.0 {
                 break;
@@ -946,6 +964,30 @@ mod tests {
             assert!(d.x.hypot(d.y) < 30.0, "{d:?}, {:?}", b.cost);
             assert!(b.cost.point_px < 3.0);
             assert!(wrap(b.camera.orientation.yaw - 40.0).abs() < 0.5);
+        });
+    }
+
+    /// The case the solver does not solve (docs/experiments/ctrl1.md): a point on the far
+    /// skyline of a smooth noise-free scene. The joint cost is flat for tens of metres.
+    #[test]
+    #[ignore = "known failure: 66 m off, a flat joint cost"]
+    fn skyline_point_recovers_a_camera_700_m_away() {
+        with_input(true, |input, cam| {
+            let pano = Panorama::render(input.terrain, cam.position, cam.refraction_k, &HorizonOptions::for_camera(cam));
+            let r = pano.skyline().into_iter().find(|r| r.az > 0.7).unwrap();
+            let (lon, lat) = cam.sphere().destination(r.az, r.d);
+            let world = LonLatAlt::new(lon, lat, input.terrain.elevation(lon, lat).unwrap());
+            let point = ControlPoint { px: cam.project(world).unwrap(), world };
+            let input = Ctrl1Input { point: Some(point), ..*input };
+            let opts = Ctrl1Options { sites: 19, ..Ctrl1Options::default() };
+            let b = search_ctrl1(&input, &opts).unwrap().places.remove(0);
+            let q = compare_joint(&input, &opts, &[b.camera.clone(), cam.clone()]);
+            for q in q.iter().flatten() {
+                eprintln!("{:.3} {:?} {:?}", q.cost.total(), q.cost, cam.frame().geodetic_to_enu(q.camera.position));
+            }
+            eprintln!("point at {:.0} m", r.d);
+            let d = cam.frame().geodetic_to_enu(b.camera.position);
+            assert!(d.x.hypot(d.y) < 30.0, "{d:?}");
         });
     }
 
