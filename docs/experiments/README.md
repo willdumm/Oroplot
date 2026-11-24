@@ -13,6 +13,7 @@ code as a `bench-pose` method; nothing existing was replaced. Details are in eac
 | [vote.md](vote.md) | `vote` | `zouvsvwy` | skyline fingerprint hashing and voting |
 | [profile.md](profile.md) | `profile`, `profile1` | `mnvntpqn` | stored terrain profiles, analytic-Jacobian continuous solve |
 | [combo.md](combo.md) | `combo` | `nutupqpp` | anneal + fast polish renders + ranked place sets |
+| [peak-triangulation.md](peak-triangulation.md) | `peaks-probe` (oracle, no method yet) | `utsyqyxt` | DEM summits + resection; E1–E3 measure the ceiling |
 
 `profile` lives only in the `terrapic-profile` workspace (not merged here). Raw outputs are in
 `/tank/data/scratch/bench-pose/<name>/`.

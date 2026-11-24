@@ -8,6 +8,7 @@ mod elevation;
 mod geopose3k;
 mod overlay;
 mod panorama;
+mod peaks_probe;
 mod render;
 mod solve;
 mod synth;
@@ -51,6 +52,8 @@ enum Cmd {
     EvalGeopose3k(geopose3k::Args),
     /// Diagnostics of skyline-fingerprint voting on the bench-pose cases (uses the truth).
     VoteProbe(vote_probe::Args),
+    /// Oracle experiments E1/E2 of peak triangulation on the bench-pose cases (uses the truth).
+    PeaksProbe(peaks_probe::Args),
 }
 
 fn main() {
@@ -67,6 +70,7 @@ fn main() {
         Cmd::BenchPose(a) => bench_pose::run(a),
         Cmd::BenchSkyline(a) => bench_skyline::run(a),
         Cmd::VoteProbe(a) => vote_probe::run(a),
+        Cmd::PeaksProbe(a) => peaks_probe::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

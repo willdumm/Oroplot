@@ -11,6 +11,7 @@ pub mod horizon;
 pub mod lm;
 pub mod location;
 mod par;
+pub mod peaks;
 pub mod project;
 pub mod session;
 pub mod skyline_fast;

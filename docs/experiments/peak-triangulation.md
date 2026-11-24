@@ -1,6 +1,6 @@
 # Experiment plan: peak identification and triangulation
 
-Status: planned, 2026-11-23. Nothing is built yet. Background and citations:
+Status: E1–E3 run 2026-11-23 (see Results at the end); E4–E6 not started. Background and citations:
 [autocp-literature.md](autocp-literature.md). Closest prior work in this repo:
 [vote.md](vote.md) (skyline fingerprint voting) and [combo.md](combo.md) (the current best
 search).
@@ -136,3 +136,232 @@ prior widened to 10–100 km.
   index (reference for the hashing).
 - `monoplot-cli` `bench-pose` and `BENCH_DIAG=1` (scoring at the true pose).
 - The control-point path in the solve (`--ctrl`), for step 5.
+
+## Results (E1–E3), 2026-11-23
+
+Workspace `peaks`, jj change `utsyqyxt`. Raw outputs: `/tank/data/scratch/bench-pose/peaks/`
+(`e12/` for E1/E2, `e3/` for E3). All numbers are held-out, n 80 per suite, the same cases
+as combo's headline table in [README.md](README.md). GeoPose3K: aggregate numbers only.
+
+### What was built
+
+- `monoplot/src/peaks.rs` (unit-tested):
+  - `grid_summits`: summits and topographic prominence of a height grid. Cells are added in
+    descending height with union-find over 8-neighbours; the cell where two components meet
+    is the key col of the one with the lower summit. The grid edge and no-data cells count as
+    unknown higher ground, so prominences whose key col lies outside are lower bounds.
+  - `dem_summits`: the same on the DEM's own pixels around a point (zoom chosen to keep the
+    grid ≤ 4 M cells: z10, ≈ 50 m, for a 100 × 100 km square), each summit then moved to
+    the highest finest-zoom pixel of its cell. About 1,100 summits with prominence ≥ 50 m
+    per 100 × 100 km of Alps; 5–9 s per square on the shared machine (sorting and union-find
+    of 3.6 M cells, then decoding z12 tiles to refine). This is an offline, once-per-region
+    cost in the plan, not a per-photo one.
+  - `los_clear`: the plan's fixed-point test for one viewpoint: nothing between the camera
+    and the summit (sampled at the renderer's level of detail) rises above the line of sight.
+    It catches both a nearer ridge and the summit's own flank (the shoulder case).
+  - `patch_silhouette`: the upper silhouette of only the DEM within r of a summit.
+  - `resect`: pose from ≥ 3 summits with known pixels. A 50 m grid over ±2 km around the
+    prior scores horizontal-angle residuals (yaw fitted in closed form, pitch and roll from
+    the prior), the best local minima are refined (least-squares Snellius–Pothenot), height
+    and a pitch offset follow from the elevation angles by linear least squares (the plan's
+    step 4), and a 6-DOF LM on all pixel residuals finishes (refraction and curvature through
+    the camera model). 8–150 ms per photo depending on the number of summits.
+- `monoplot-cli peaks-probe` (`monoplot-cli/src/peaks_probe.rs`): the oracle experiments
+  on the bench-pose cases. It uses the truth, so it is a probe like `vote-probe`, not a
+  `bench-pose` method: no `peaks` method exists yet (that is E5).
+
+For each case: summits with prominence ≥ 50 m within 50 km of the true position, in the
+true camera's frame and at least 200 m away; *visible* = `los_clear` from the truth (a fixed
+point); *skyline* = visible and the observed skyline (median of the observed points within
+±8 px of the column) within 0.2° of the summit's true pixel. Only skyline summits can be
+seen in a skyline-only problem; visible summits below the skyline would need interior ridge
+or peak detection in the photo.
+
+### E2: supply of fixed summits
+
+| skyline summits per photo (prominence ≥ 50 m) | 0 | 1 | 2 | ≥ 3 | median |
+|---|---|---|---|---|---|
+| synth-air | 19% | 16% | 6% | 59% | 5 |
+| gp-ground | 20% | 14% | 5% | 61% | 4 |
+| synth-air, any visible (also below the skyline) | 6% | 11% | 8% | 75% | 16 |
+| gp-ground, any visible | 8% | 6% | 10% | 76% | 8 |
+
+With a higher prominence threshold the supply drops fast (synth-air ≥ 3: 51% at 100 m, 42%
+at 200 m, 20% at 500 m), so "significant peaks" must include small ones (50–100 m) to be
+useful. By height (synth-air): ≥ 3 skyline summits in 36% of cameras below 30 m AGL, 58% at
+30–300 m, 85% at ≥ 300 m. Low cameras are exactly where the supply is poorest, the same
+cases that combo fails most (README finding 6).
+
+Against combo's per-case results on the same held-out cases: combo succeeds in 4 of the 15
+synth-air cases with no skyline summit, 8 of 18 with 1–2, and 19 of 47 with ≥ 3. On
+gp-ground combo succeeds in 3 of 80 regardless of the count.
+
+### E1: resection ceiling from the true summits
+
+Observed pixel = the true projection of the DEM summit plus Gaussian noise per axis; map
+height of each summit perturbed by the DEM error; resection from the bench prior (0–1000 m
+off, height unknown, yaw ±30°); three noise draws per case and setting (240 trials). Cases
+with < 3 summits count as failures in the success column; the error columns are over the
+solved trials. Success is the bench's (horizontal < 30 m, |Δh| < max(5 m, 10% AGL),
+|yaw| < 1°).
+
+Skyline summits (what a skyline-only photo offers):
+
+| suite | noise | DEM err | ≥ 3 summits | horiz m med / p90 | \|Δh\| m med / p90 | \|yaw\|° med / p90 | success |
+|---|---|---|---|---|---|---|---|
+| synth-air | 0.5 px | 0 | 59% | 12.7 / 130 | 6.5 / 45 | 0.02 / 0.22 | 35% |
+| synth-air | 0.5 px | ±10 m | 59% | 15.2 / 116 | 14.1 / 70 | 0.02 / 0.22 | 28% |
+| synth-air | 1.5 px | ±10 m | 59% | 43.1 / 368 | 20.7 / 142 | 0.06 / 0.53 | 18% |
+| synth-air | 3 px | ±10 m | 59% | 57.5 / 622 | 35.9 / 244 | 0.11 / 0.96 | 8% |
+| gp-ground | 0.5 px | 0 | 61% | 12.8 / 60 | 5.6 / 25 | 0.02 / 0.17 | 24% |
+| gp-ground | 0.5 px | ±10 m | 61% | 13.6 / 56 | 14.4 / 91 | 0.02 / 0.21 | 10% |
+| gp-ground | 1.5 px | ±10 m | 61% | 38.9 / 203 | 23.6 / 156 | 0.06 / 0.54 | 5% |
+| gp-ground | 3 px | ±10 m | 61% | 70.1 / 369 | 31.2 / 308 | 0.11 / 1.16 | 1% |
+
+All visible summits (if summits below the skyline could also be found in the photo):
+
+| suite | noise | DEM err | ≥ 3 summits | horiz m med / p90 | \|Δh\| m med / p90 | \|yaw\|° med / p90 | success |
+|---|---|---|---|---|---|---|---|
+| synth-air | 0.5 px | ±10 m | 75% | 5.3 / 72 | 6.8 / 74 | 0.01 / 0.19 | 49% |
+| synth-air | 1.5 px | ±10 m | 75% | 13.7 / 241 | 10.3 / 93 | 0.02 / 0.41 | 41% |
+| gp-ground | 0.5 px | ±10 m | 76% | 4.9 / 43 | 7.7 / 50 | 0.01 / 0.15 | 25% |
+| gp-ground | 1.5 px | ±10 m | 76% | 15.1 / 88 | 9.7 / 70 | 0.03 / 0.24 | 20% |
+
+Baselines on the same cases: combo 39% success on synth-air (horizontal median 44 m), 4% on
+gp-ground (horizontal median 44 m); vote's median 90 m.
+
+Horizontal only (horizontal < 30 m and |yaw| < 1°, over all 80 cases; relevant for ground
+cameras, whose height follows from the DEM once the position is right):
+
+| | synth-air | gp-ground |
+|---|---|---|
+| combo | 48% | 26% |
+| skyline summits, 0.5 px, DEM ±10 m | 41% | 44% |
+| skyline summits, 1.5 px, DEM ±10 m | 24% | 23% |
+| visible summits, 1.5 px, DEM ±10 m | 54% | 55% |
+
+Geometry (synth-air, skyline summits, 1.5 px, DEM ±10 m, solved trials): horizontal median
+198 m with exactly 3 summits, 137 m with 4–5, 60 m with 6–9, 31 m with ≥ 10; 463 m when the
+summits span < 20° of azimuth, 96 m for 20–40°, 28 m for ≥ 40°. A 60° image rarely gives
+the wide spread resection needs, and skyline summits are mostly distant (per photo, median
+distance 16–17 km, nearest 9 km),
+so a pixel of noise is tens of metres at the camera.
+
+Checks. The large errors are information limits, not solver failures: in the synth-air
+trials with ≥ 6 skyline summits and > 50 m error at 0.5 px, the final RMS is 0.2–0.5 px,
+the noise level (unit test: exact recovery from an 800 m, 12° off prior without noise).
+The resection itself is cheap: 8–150 ms.
+
+Verdict on E1, by the plan's criterion (median horizontal error clearly better than vote's
+90 m and combo's 44 m on synth-air): **passes only if a summit's apex can be located to
+about 0.5 px** (median 13–15 m, about 3× better than combo on the 59% of photos that have
+three skyline summits) and **fails at 1.5 px** (43 m, no better than combo). Overall success
+is not better than combo's in either case, because 41% of photos have fewer than three
+skyline summits and three summits in a narrow sector are poorly conditioned. What resection
+adds is complementary: combo or the 0.5 px resection succeeds in 44% of synth-air cases (vs
+39% for combo alone), and on gp-ground the resection gets the horizontal position within
+30 m in 44% of cases vs 26% for combo. DEM height error (±10–30 m) hurts the height more
+than the position.
+
+Locating an apex to 0.5 px from a skyline with 1.5 px noise per column is plausible for
+sharp summits (the apex column and row come from a fit over many columns), not for rounded
+ones; real photos add DEM–photo mismatch at the summits (the gp-ground depth-map skylines
+match our DEM to < 5 px, not 0.5 px).
+
+### E3: bearing information from a summit's own DEM patch (the short-range hypothesis)
+
+E1 and E2 do not pass cleanly (see the verdict above), but E3 was run anyway because it
+tests the user's hypothesis directly and addresses where resection is weakest (few, near
+summits). Method (`peaks-probe --e3`): for up to the 4 nearest skyline summits per case, at
+the true pose, render only the DEM within r of the summit (`patch_silhouette`, 1 px
+azimuth bins, finest zoom), keep the columns where that silhouette is the observed skyline
+inside the image (within 3 px), and take every 4th column as the observation with 1.5 px
+noise (as in the bench). Then move the camera around the summit (bearing), towards it
+(distance) or up (height), re-render, and fit away an image shift (±12 px), a constant
+elevation offset (pitch) and a linear tilt (roll). σ is the perturbation where Δχ² = 1,
+interpolated on √χ², averaged over both signs; "–" means the median is beyond the largest
+perturbation tried (20°, 40%, 250 m). r ≥ 0.8 × distance is skipped. Held-out synth-air
+n 80 (710 summit × radius rows) and gp-ground n 40 (415 rows); 4–8 s per case.
+
+σ of the bearing from the summit, as metres at the camera (median; n in brackets):
+
+| distance | r 0.5 km | r 1 km | r 2 km | r 5 km |
+|---|---|---|---|---|
+| synth-air < 2 km | 43 (2) | 25 (2) | | |
+| synth-air 2–5 km | 103 (18) | 28 (18) | 10 (17) | |
+| synth-air 5–10 km | 715 (49) | 338 (50) | 52 (51) | 14 (35) |
+| synth-air 10–20 km | – (67) | 2147 (73) | 446 (76) | 83 (77) |
+| synth-air ≥ 20 km | – (35) | – (44) | – (46) | 638 (50) |
+| gp-ground 2–5 km | 125 (3) | 17 (3) | 5 (3) | |
+| gp-ground 5–10 km | 536 (29) | 210 (31) | 44 (31) | 8 (29) |
+| gp-ground 10–20 km | – (55) | 856 (57) | 249 (57) | 38 (57) |
+| gp-ground ≥ 20 km | – (13) | 5686 (15) | 3028 (16) | 812 (16) |
+
+The same in degrees (synth-air): r 0.5 km gives 1.4–1.6° below 5 km and > 20° beyond
+10 km; r 2 km gives 0.15° at 2–5 km, 0.42° at 5–10 km, 1.8° at 10–20 km.
+
+Distance and height (synth-air, median σ): distance 2.0% (r 0.5 km) → 0.28% (r 2 km) at
+2–5 km, 5.9% → 0.76% → 0.25% (r 5 km) at 5–10 km; height 104 m → 12 m at 2–5 km
+(r 0.5 → 2 km), 66 m (r 2 km) → 17 m (r 5 km) at 5–10 km, and unconstrained (> 250 m)
+by a 0.5–1 km patch beyond 5 km.
+
+Without the skyline/frame mask (the whole patch silhouette, synth-air n 40, 3 summits per
+case) the numbers are 4–10× smaller (r 2 km at 5–10 km: 11 m instead of 52 m; r 5 km at
+10–20 km: 13 m instead of 83 m): much of a patch's silhouette is hidden behind other
+terrain or outside the image, and counting it would overstate the information.
+
+Reading:
+
+1. **The hypothesis holds in its direction, and the surroundings carry the information.**
+   At fixed distance, σ_bearing falls 10–50× from r 0.5 km to r 5 km, and at fixed r it
+   falls sharply with proximity (r 2 km: 446 m at 10–20 km, 52 m at 5–10 km, 10 m at
+   2–5 km on synth-air; 5–8 m below 10 km on gp-ground). The summit alone (r 0.5 km) gives
+   a bearing only to 1.5–2° even at 2–5 km, i.e. ≈ 100 m. So a peak's *shape including its
+   ridges and cols* does give useful bearing at short range; the summit point does not.
+2. **But the "local" patch is not local any more where it helps.** A 2 km patch seen from
+   3 km spans ±40° of azimuth, and a 5 km patch from 8 km ±40° too: at those sizes the
+   per-peak fit is a fit of a large skyline segment, which is what combo already does with
+   the whole skyline. The new part is the bookkeeping (identify the peak, then fit only its
+   neighbourhood), not new information.
+3. **Height is weakly constrained by one patch** (tens of metres below 10 km with r ≥ 2 km,
+   unconstrained beyond), because a constant elevation offset (pitch) is fitted away; it
+   needs summits at several distances (E1's step 4).
+4. These are local (curvature) bounds at the truth for one summit at a time. They say
+   nothing about ambiguity (other bearings that fit as well), which README finding 5 shows
+   dominates the failures, and the per-summit bounds are not independent of each other or
+   of the full-skyline fit.
+5. Not done: the fixed-versus-sliding comparison (needs skyline bumps that are not DEM
+   summits as patch centres; `Panorama::skyline()` local maxima would do), and patch fits
+   from a wrong prior (only curvature at the truth was measured).
+
+### Verdict and next steps
+
+**Mixed.** Resection from DEM summits is cheap (≈ 10–150 ms once summits are known) and,
+with sub-pixel apexes, about 3× more precise horizontally than combo on the ~60% of photos
+with ≥ 3 skyline summits, and it complements combo (combo or resection: 44% vs 39% on
+synth-air; horizontal < 30 m on gp-ground 44% vs 26%). At 1.5 px it is no better than
+combo, 40% of photos (most low cameras) have < 3 skyline summits, and these are oracle
+numbers: the summit identification (E4) has not been tried and is the plan's main risk.
+E3 confirms that the surroundings of a near peak carry bearing to ~10 m at 2–5 km, but at
+that patch size it is skyline-segment information combo already uses.
+
+Recommended next steps, cheapest first:
+
+1. **Summits as control points inside combo (plan step 5), with an oracle identification
+   first**: add the true skyline summits' apex pixels (from the observed skyline, not the
+   truth) as control points to combo's polish and measure the gain on the same held-out
+   cases. This tests the complementarity seen in E1 without solving identification, and it
+   tells how precisely apexes can be located from a noisy skyline (the 0.5 vs 1.5 px
+   question that decides E1).
+2. Only if that helps: E4 (identification by local projection from combo's answer plus
+   Δaz consistency, which needs no shape index since combo is already within ~50 m most
+   of the time), then a `peaks` bench method.
+3. For ground cameras, take the height from the DEM at the resected position (AGL ≈ 1.6 m)
+   rather than from the elevation angles: the horizontal resection is the strong part there.
+4. The full shape index (Mode 1, E6) is not supported by these numbers: distant peaks
+   (where most skyline summits are, median 16–17 km) carry little shape information per
+   peak.
+
+How to test the short-range hypothesis further (if wanted): repeat E3 from wrong priors
+(bearing offsets of 1–20°) to see whether the patch misfit has a single basin, and compare
+fixed summits with sliding shoulders as patch centres.

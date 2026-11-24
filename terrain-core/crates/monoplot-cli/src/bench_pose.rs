@@ -821,7 +821,7 @@ const SYNTH_OUTLIER_FRACTION: f64 = 0.1;
 const SYNTH_MIN_POINTS: usize = 40;
 
 /// Standard normal draw (Box–Muller).
-fn gauss(r: &mut SplitMix) -> f64 {
+pub(crate) fn gauss(r: &mut SplitMix) -> f64 {
     let u = r.unit().max(1e-300);
     (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * r.unit()).cos()
 }
