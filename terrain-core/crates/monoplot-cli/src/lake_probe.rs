@@ -62,9 +62,11 @@ pub struct LakeView {
     pub shore_px: Vec<[f64; 2]>,
     /// Their world points (lon, lat from the depth map, height = the lake level).
     pub shore_world: Vec<LonLatAlt>,
+    /// The water pixels that are DEM-flat at the lake's level (empty without a flat level).
+    pub lake: Vec<bool>,
 }
 
-fn water_mask(dir: &Path, w: usize, h: usize) -> Res<Vec<bool>> {
+pub(crate) fn water_mask(dir: &Path, w: usize, h: usize) -> Res<Vec<bool>> {
     let img = image::open(dir.join("pinhole/labels_crop.png"))?.to_rgb8();
     let img = if (img.width() as usize, img.height() as usize) != (w, h) {
         image::imageops::resize(&img, w as u32, h as u32, image::imageops::FilterType::Nearest)
@@ -110,6 +112,7 @@ pub fn lake_view(dir: &Path, terrain: &Terrain) -> Res<LakeView> {
         med_dist_m: f64::NAN,
         shore_px: Vec::new(),
         shore_world: Vec::new(),
+        lake: vec![false; w * h],
     };
     let Some((level, _)) = flat_level(&hs, LEVEL_TOL_M) else {
         return Ok(v);
@@ -156,6 +159,7 @@ pub fn lake_view(dir: &Path, terrain: &Terrain) -> Res<LakeView> {
             }
         }
     }
+    v.lake = lake;
     Ok(v)
 }
 

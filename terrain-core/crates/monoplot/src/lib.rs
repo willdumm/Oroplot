@@ -10,6 +10,7 @@ pub mod dense;
 pub mod fingerprint;
 pub mod horizon;
 pub mod lake;
+pub mod lake_region;
 pub mod lm;
 pub mod location;
 mod par;

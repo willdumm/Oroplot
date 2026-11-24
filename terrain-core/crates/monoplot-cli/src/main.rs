@@ -2,6 +2,7 @@
 
 mod autocp_probe;
 mod lake_probe;
+mod lake_search;
 mod bench_pose;
 mod bench_skyline;
 mod common;
@@ -57,6 +58,8 @@ enum Cmd {
     AutocpProbe(autocp_probe::Args),
     /// Lakes in view in GeoPose3K (coverage) and what an oracle shoreline adds to the pose (uses the truth).
     LakeProbe(lake_probe::Args),
+    /// Location search with a lake-region score on GeoPose3K cases (scored against the truth).
+    LakeSearch(lake_search::Args),
 }
 
 fn main() {
@@ -75,6 +78,7 @@ fn main() {
         Cmd::VoteProbe(a) => vote_probe::run(a),
         Cmd::AutocpProbe(a) => autocp_probe::run(a),
         Cmd::LakeProbe(a) => lake_probe::run(a),
+        Cmd::LakeSearch(a) => lake_search::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

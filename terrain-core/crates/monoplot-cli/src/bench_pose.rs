@@ -754,7 +754,7 @@ fn gp_ground_cases(a: &Args, terrain: &Terrain, pool: &rayon::ThreadPool) -> Res
     Ok(out)
 }
 
-fn gp_ground_case(
+pub(crate) fn gp_ground_case(
     dir: &Path,
     terrain: &Terrain,
     radius_m: f64,
