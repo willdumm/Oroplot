@@ -10,6 +10,7 @@
 //! `--detector`): its CSVs hold only per-case numbers, and nothing derived from a photo is
 //! written.
 
+use crate::autocp_probe::{ComboAutoCp, EdgeSource};
 use crate::common::{Res, TerrainArgs};
 use crate::geopose3k::{
     depth_skyline, detect_on, fnv1a, gt_camera, is_heldout, parse_info, percentile, perturbation,
@@ -210,6 +211,9 @@ pub struct Problem {
     pub radius_m: f64,
     /// Solve options matching the prior (yaw/pitch search windows).
     pub solve: SolveOptions,
+    /// gp-ground: the GeoPose3K sample directory, for methods that look at the photo
+    /// (`combo-autocp`). The `-oracle` variant also reads its depth map, which is the truth.
+    pub photo_dir: Option<PathBuf>,
 }
 
 /// The ground truth, for scoring only.
@@ -269,6 +273,9 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     }
     Some(match name {
         "dense" => Box::new(Dense),
+        "combo-autocp" => Box::new(ComboAutoCp { name: "combo-autocp", source: EdgeSource::Photo }),
+        "combo-autocp-oracle" => Box::new(ComboAutoCp { name: "combo-autocp-oracle", source: EdgeSource::Oracle }),
+        "combo-refine" => Box::new(ComboAutoCp { name: "combo-refine", source: EdgeSource::Off }),
         "combo" => Box::new(ComboMethod { name: "combo", fast: true, ctrl_search: false }),
         "combo-ctrl" => Box::new(ComboMethod { name: "combo-ctrl", fast: true, ctrl_search: true }),
         "combo-slow" => Box::new(ComboMethod { name: "combo-slow", fast: false, ctrl_search: false }),
@@ -293,7 +300,7 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 31] = [
+pub const METHOD_NAMES: [&str; 34] = [
     "ctrl1",
     "ctrl1-k0",
     "ctrl1-rank",
@@ -305,6 +312,9 @@ pub const METHOD_NAMES: [&str; 31] = [
     "ctrl",
     "ctrl-ground",
     "ctrl-combo",
+    "combo-autocp",
+    "combo-autocp-oracle",
+    "combo-refine",
     "ladder",
     "location",
     "solve",
@@ -328,7 +338,7 @@ pub const METHOD_NAMES: [&str; 31] = [
 ];
 
 /// The search input every baseline shares.
-fn altitude_input<'a>(
+pub(crate) fn altitude_input<'a>(
     p: &'a Problem,
     terrain: &'a Terrain,
     horizon: &'a HorizonOptions,
@@ -954,7 +964,7 @@ struct ComboMethod {
 /// The `combo` method's options; `COMBO_*` environment variables override some of them
 /// for experiments (`COMBO_SITES`, `COMBO_BAND`, `COMBO_POLISH`, `COMBO_STACK`,
 /// `COMBO_DELTA`, `COMBO_TEMP`, `COMBO_FAST_SITES`).
-fn combo_options(p: &Problem, fast: bool, ctrl_search: bool) -> ComboOptions {
+pub(crate) fn combo_options(p: &Problem, fast: bool, ctrl_search: bool) -> ComboOptions {
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
     let d = ComboOptions::default();
     ComboOptions {
@@ -1134,7 +1144,7 @@ pub fn stratified<T>(items: Vec<T>, n: usize, key: impl Fn(&T) -> (usize, u64)) 
 }
 
 /// `p` moved `dist` m horizontally towards azimuth `dir` (rad), at `agl` above the DEM there.
-fn offset_point(
+pub(crate) fn offset_point(
     terrain: &Terrain,
     p: LonLatAlt,
     dist: f64,
@@ -1221,7 +1231,7 @@ fn gp_ground_cases(a: &Args, terrain: &Terrain, pool: &rayon::ThreadPool) -> Res
     Ok(out)
 }
 
-fn gp_ground_case(
+pub(crate) fn gp_ground_case(
     dir: &Path,
     terrain: &Terrain,
     radius_m: f64,
@@ -1290,6 +1300,7 @@ fn gp_ground_case(
             sigma: PoseSigma::default(),
             radius_m,
             solve: solve_options(),
+            photo_dir: Some(dir.to_path_buf()),
         },
         // GeoPose3K's altitude is its own DEM's height plus eye height, which can sit metres
         // under ours, out of reach of a search that keeps cameras above our ground. The truth
@@ -1323,7 +1334,7 @@ const SYNTH_OUTLIER_FRACTION: f64 = 0.1;
 const SYNTH_MIN_POINTS: usize = 40;
 
 /// Standard normal draw (Box–Muller).
-fn gauss(r: &mut SplitMix) -> f64 {
+pub(crate) fn gauss(r: &mut SplitMix) -> f64 {
     let u = r.unit().max(1e-300);
     (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * r.unit()).cos()
 }
@@ -1421,6 +1432,7 @@ pub fn synth_case(
                 sigma: PoseSigma::default(),
                 radius_m,
                 solve: solve_options(),
+                photo_dir: None,
             },
             truth: Truth {
                 camera: truth,
@@ -1592,7 +1604,7 @@ fn score(case: &Case, est: &Estimate, terrain: &Terrain) -> Outcome {
 }
 
 /// Errors of one camera against the truth.
-fn score_camera(case: &Case, e: &Camera, terrain: &Terrain) -> Outcome {
+pub(crate) fn score_camera(case: &Case, e: &Camera, terrain: &Terrain) -> Outcome {
     let g = &case.truth.camera;
     let d = EnuFrame::new(g.position).geodetic_to_enu(e.position);
     let ground = terrain

@@ -13,8 +13,12 @@ code as a `bench-pose` method; nothing existing was replaced. Details are in eac
 | [vote.md](vote.md) | `vote` | `zouvsvwy` | skyline fingerprint hashing and voting |
 | [profile.md](profile.md) | `profile`, `profile1` | `mnvntpqn` | stored terrain profiles, analytic-Jacobian continuous solve |
 | [combo.md](combo.md) | `combo` | `nutupqpp` | anneal + fast polish renders + ranked place sets |
-| [ctrl.md](ctrl.md) | `ctrl`, `ctrl-ground`, `ctrl-combo`, `solve-auto` | `llymxqpw` | control-point solve whose free parameters and priors follow the information |
-| [ctrl1.md](ctrl1.md) | `ctrl1`, `ctrl1-k0`, `ctrl1-rank`, `ctrl1-ground` | `urpktsnw` | one control point in the search itself; joint-cost audit (provisional) |
+| [ctrl.md](ctrl.md) | `ctrl`, `ctrl-ground`, `ctrl-combo`, `solve-auto` | `llymxqpw`, `tylrnlql` | control-point solve whose free parameters and priors follow the information |
+| [ctrl1.md](ctrl1.md) | `ctrl1`, `ctrl1-k0`, `ctrl1-rank`, `ctrl1-ground`, `ctrl1-ground-k0`, `ctrl1-map20`, `ctrl1-sur` | `urpktsnw`, `xutouqmu` to `ywrvolsq` | one control point in the search itself; joint-cost and polish audits |
+| [autocp.md](autocp.md) | `combo-autocp`, `combo-autocp-oracle`, `combo-refine`, `autocp-probe` | `mvmrrrsk` | automatic control points: rendered ridge contours matched to photo edges ([literature](autocp-literature.md)) |
+| [autocp2.md](autocp2.md) | `lake-probe`, `autocp-probe --photo-only` | `oxzsxluy` | occlusion-edge detectors fine-tuned on GeoPose3K (PiDiNet, TEED, MatchED) and lake shorelines as control points |
+| [autocp3.md](autocp3.md) | `lake-search`, `autocp-probe` | `loyyrrtk` to `pknyxusq` | lake region overlap; longer edge-detector training |
+| [peak-triangulation.md](peak-triangulation.md) | `peaks-probe`, `peaks-apex` (oracle inputs, no method) | `utsyqyxt`, `wszyptrm` | DEM summits: resection, then skyline apexes as control points |
 
 `profile` lives only in the `terrapic-profile` workspace (not merged here). Raw outputs are in
 `/tank/data/scratch/bench-pose/<name>/`.
@@ -91,6 +95,34 @@ On gp-ground (n 80) every method gets 4–5%.
    ones.** In synth-air cases with true AGL < 30 m it gets 64% vs 27% for `location`
    (n 11, suggestive). It falls to 5% at ≥ 300 m. Each evaluation costs about 10 ms and each
    store 25 MB.
+
+## Round 2: control points and automatic features
+
+Differences are paired, with 95% intervals. Held-out was opened once per arm; dev and held-out
+are never pooled. Oracle inputs are named.
+
+1. **One exact point helps ground photos; from the air it is not shown** (ctrl1, against the
+   same search without the point). Held-out: gp-ground horizontal + yaw 52% vs 30%, +22 [+10, +35]
+   (n 60); synth-air 53% vs 42%, +10 [−3, +24] (n 59). The points are exact map points with 2 px
+   click noise. This replaces finding 8 for a search that uses the point from the start.
+2. **A point 30 m off on the map is worse than no point** (dev: 22% vs 45% and 15% vs 40%). A 20 m
+   map-error term brings it back to about neutral but costs 8–10 points on exact points.
+3. **The surrogate polish is better from the true pose, not end to end** (dev). From the truth
+   (oracle start) synth-air passes 34 vs 23 of 40; end to end it is +12 [0, +25] in the air and
+   −2 [−10, +5] on the ground. The larger number of skyline points explains little of it;
+   smoothing, weights and rounds are confounded. On the ground it passes 40/40 on skylines from
+   our DEM and 29/40 on observed ones: DEM mismatch is the main remaining error there.
+4. **Skyline summits as control points: no gain shown** (peaks2, held-out n 80, oracle summit list
+   and bump locations). Success changes +0.037 [−0.013, +0.100] on synth-air and
+   −0.013 [−0.050, +0.025] on gp-ground. Exact pixels gain +0.26 and +0.06; apex pixel noise is
+   the largest identified part of the gap. Automatic matching was not built.
+5. **An oracle lake region adds nothing over the skyline at the true pose** with a fixed level
+   (+0.004 [−0.021, +0.029]); a free level is a hint (+0.029 [+0.004, +0.058], one of six
+   intervals). Better masks or a better DEM are untested.
+6. **Edge fine-tuning: no confirmed gain.** TEED gains over its own pretrained weights on dev
+   (+9.6 [5.7, 13.8]) but not on held-out (+3.9 [−5.5, +13.1]); mini PiDiNet −0.4 [−7.7, +7.0]
+   and MatchED −9.6 [−17.6, −3.1] on dev. Labels are misaligned (median 3.2 px) and only 14
+   validation photos pass the gate. Better labels, more photos and longer training are untested.
 
 ## Recommended next steps
 

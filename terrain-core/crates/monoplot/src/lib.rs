@@ -3,6 +3,7 @@
 
 pub mod altitude;
 pub mod anneal;
+pub mod autocp;
 pub mod camera;
 pub mod combo;
 pub mod ctrl;
@@ -10,9 +11,12 @@ pub mod ctrl1;
 pub mod dense;
 pub mod fingerprint;
 pub mod horizon;
+pub mod lake;
+pub mod lake_region;
 pub mod lm;
 pub mod location;
 mod par;
+pub mod peaks;
 pub mod project;
 pub mod session;
 pub mod skyline_fast;

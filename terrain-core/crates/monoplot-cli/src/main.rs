@@ -1,5 +1,8 @@
 //! `monoplot-cli`: desktop developer tool for the monoplotting engine.
 
+mod autocp_probe;
+mod lake_probe;
+mod lake_search;
 mod bench_pose;
 mod bench_skyline;
 mod common;
@@ -8,6 +11,8 @@ mod elevation;
 mod geopose3k;
 mod overlay;
 mod panorama;
+mod peaks_apex;
+mod peaks_probe;
 mod render;
 mod solve;
 mod synth;
@@ -51,6 +56,16 @@ enum Cmd {
     EvalGeopose3k(geopose3k::Args),
     /// Diagnostics of skyline-fingerprint voting on the bench-pose cases (uses the truth).
     VoteProbe(vote_probe::Args),
+    /// Automatic control points on the gp-ground cases: detection quality and refined poses (uses the truth).
+    AutocpProbe(autocp_probe::Args),
+    /// Lakes in view in GeoPose3K (coverage) and what an oracle shoreline adds to the pose (uses the truth).
+    LakeProbe(lake_probe::Args),
+    /// Location search with a lake-region score on GeoPose3K cases (scored against the truth).
+    LakeSearch(lake_search::Args),
+    /// Oracle experiments E1/E2 of peak triangulation on the bench-pose cases (uses the truth).
+    PeaksProbe(peaks_probe::Args),
+    /// Round 2 of peak triangulation: apex location, control points, sliding and basins (uses the truth).
+    PeaksApex(peaks_apex::Args),
 }
 
 fn main() {
@@ -67,6 +82,11 @@ fn main() {
         Cmd::BenchPose(a) => bench_pose::run(a),
         Cmd::BenchSkyline(a) => bench_skyline::run(a),
         Cmd::VoteProbe(a) => vote_probe::run(a),
+        Cmd::AutocpProbe(a) => autocp_probe::run(a),
+        Cmd::LakeProbe(a) => lake_probe::run(a),
+        Cmd::LakeSearch(a) => lake_search::run(a),
+        Cmd::PeaksProbe(a) => peaks_probe::run(a),
+        Cmd::PeaksApex(a) => peaks_apex::run(a),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");
