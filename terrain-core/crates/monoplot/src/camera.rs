@@ -8,7 +8,7 @@
 use geo_util::{
     azimuth_radius, refraction_lift, EnuFrame, LocalSphere, LonLatAlt, DEFAULT_REFRACTION_K,
 };
-use nalgebra::{Matrix3, Vector3};
+use nalgebra::{Matrix2, Matrix3, Vector3};
 use serde::{Deserialize, Serialize};
 
 /// Brown–Conrady coefficients in the OpenCV convention.
@@ -37,6 +37,20 @@ impl Distortion {
     }
 
     /// Inverts [`Self::distort`] by fixed-point iteration (as OpenCV does).
+    /// Jacobian of [`Self::distort`] at `(x, y)`, rows (xd, yd).
+    pub fn distort_jacobian(&self, x: f64, y: f64) -> Matrix2<f64> {
+        let r2 = x * x + y * y;
+        let radial = 1.0 + r2 * (self.k1 + r2 * (self.k2 + r2 * self.k3));
+        let dr = self.k1 + r2 * (2.0 * self.k2 + 3.0 * r2 * self.k3);
+        let (p1, p2) = (self.p1, self.p2);
+        Matrix2::new(
+            radial + 2.0 * x * x * dr + 2.0 * p1 * y + 6.0 * p2 * x,
+            2.0 * x * y * dr + 2.0 * p1 * x + 2.0 * p2 * y,
+            2.0 * x * y * dr + 2.0 * p1 * x + 2.0 * p2 * y,
+            radial + 2.0 * y * y * dr + 6.0 * p1 * y + 2.0 * p2 * x,
+        )
+    }
+
     pub fn undistort(&self, xd: f64, yd: f64) -> (f64, f64) {
         if self.is_zero() {
             return (xd, yd);
@@ -144,6 +158,34 @@ impl Orientation {
     }
 
     /// Inverse of [`Self::enu_from_cam`].
+    /// Derivatives of [`Self::enu_from_cam`] with respect to yaw, pitch and roll (per radian).
+    pub fn enu_from_cam_partials(&self) -> [Matrix3<f64>; 3] {
+        let (y, p, r) = (
+            self.yaw.to_radians(),
+            self.pitch.to_radians(),
+            self.roll.to_radians(),
+        );
+        let f = Vector3::new(y.sin() * p.cos(), y.cos() * p.cos(), p.sin());
+        let r0 = Vector3::new(y.cos(), -y.sin(), 0.0);
+        let u0 = r0.cross(&f);
+        let columns = |dr0: Vector3<f64>, du0: Vector3<f64>, df: Vector3<f64>| {
+            let right = dr0 * r.cos() - du0 * r.sin();
+            let up = du0 * r.cos() + dr0 * r.sin();
+            Matrix3::from_columns(&[right, -up, df])
+        };
+        // Yaw and pitch move r0 and f (and so u0 = r0 × f); roll turns right and up.
+        let df_y = Vector3::new(y.cos() * p.cos(), -y.sin() * p.cos(), 0.0);
+        let dr0_y = Vector3::new(-y.sin(), -y.cos(), 0.0);
+        let df_p = Vector3::new(-y.sin() * p.sin(), -y.cos() * p.sin(), p.cos());
+        let right_r = -r0 * r.sin() - u0 * r.cos();
+        let up_r = -u0 * r.sin() + r0 * r.cos();
+        [
+            columns(dr0_y, dr0_y.cross(&f) + r0.cross(&df_y), df_y),
+            columns(Vector3::zeros(), r0.cross(&df_p), df_p),
+            Matrix3::from_columns(&[right_r, -up_r, Vector3::zeros()]),
+        ]
+    }
+
     pub fn from_enu_from_cam(m: &Matrix3<f64>) -> Self {
         let right = m.column(0).into_owned();
         let f = m.column(2).into_owned();
@@ -272,6 +314,12 @@ impl Camera {
             v.z += refraction_lift(d, r, self.refraction_k);
         }
         v
+    }
+
+    /// The camera-frame vector and the pixel of world point `p`, as [`Self::project`].
+    pub fn project_cam(&self, p: LonLatAlt) -> Option<(Vector3<f64>, [f64; 2])> {
+        let c = self.enu_to_cam(&self.apparent_enu(p));
+        Some((c, self.cam_to_pixel(&c)?))
     }
 
     pub fn enu_to_cam(&self, v: &Vector3<f64>) -> Vector3<f64> {

@@ -136,10 +136,9 @@ const STORE_CAPACITY: usize = 1500;
 pub struct Core {
     slots: Vec<Slot>,
     terrain: Option<Arc<Terrain>>,
-    /// Arguments and found camera position of the last height or location search, so that
-    /// the rerun after
-    /// a tile round only polishes that height.
-    last_search: Mutex<Option<(String, LonLatAlt)>>,
+    /// Arguments and found camera of the last height, location or control-point search,
+    /// so that the rerun after a tile round only polishes that result.
+    last_search: Mutex<Option<(String, Camera)>>,
 }
 
 impl Core {
@@ -395,13 +394,6 @@ impl Core {
         if let (Some(c), Some(r)) = (opts.ctrl.as_mut(), radius) {
             c.radius_m = r;
         }
-        let location_searched = radius.is_some() || use_ctrl;
-        let search_height = if let Some(c) = opts.ctrl {
-            radius = None;
-            c.height == HeightMode::Unknown
-        } else {
-            search_height
-        };
         // A search that lacked a few tiles despite the prefetch is rerun after the tile
         // round; the rerun (same arguments) starts where the search ended and only polishes.
         let key = args.to_string();
@@ -412,6 +404,16 @@ impl Core {
             .take()
             .filter(|(k, _)| *k == key)
             .map(|(_, h)| h);
+        if let (Some(c), Some(_)) = (opts.ctrl.as_mut(), &hint) {
+            c.only_starts = true;
+        }
+        let location_searched = radius.is_some() || use_ctrl;
+        let search_height = if let Some(c) = opts.ctrl {
+            radius = None;
+            c.height == HeightMode::Unknown
+        } else {
+            search_height
+        };
         let (mut lon, mut lat, mut alt) = (prior_json.lon, prior_json.lat, prior_json.alt);
         if radius.is_some() && !search_height {
             // The searched positions keep the prior's height above the ground.
@@ -421,7 +423,8 @@ impl Core {
             };
             alt = Some(ground + agl);
         }
-        if let Some(h) = hint {
+        if let (Some(h), false) = (&hint, use_ctrl) {
+            let h = h.position;
             (lon, lat, alt) = (h.lon, h.lat, Some(h.alt));
             radius = None;
         }
@@ -448,7 +451,7 @@ impl Core {
         session.set_skyline(skyline);
         let ground = terrain.elevation(lon, lat).unwrap_or(ground);
         let prior_alt = session.prior_camera().position.alt;
-        if radius.is_some() || use_ctrl || (search_height && hint.is_none()) {
+        if radius.is_some() || (use_ctrl && hint.is_none()) || (search_height && hint.is_none()) {
             // Every tile round reruns the search, so first ask for the tiles it can see
             // (the margin allows for the view moving as the pose is solved): a coarse
             // render each from the prior at the lowest and the highest height searched,
@@ -498,7 +501,12 @@ impl Core {
         let mut weakest_m = None;
         let mut debug_trials: Vec<[f64; 7]> = Vec::new();
         let solved = if use_ctrl {
-            let solved = session.solve().map_err(|e| e.to_string())?.clone();
+            let solved = match hint {
+                Some(h) => session.solve_from(h),
+                None => session.solve(),
+            }
+            .map_err(|e| e.to_string())?
+            .clone();
             weakest_m = session.ctrl_result().map(|r| r.weakest.sigma_m);
             solved
         } else if let Some(radius_m) = radius {
@@ -532,13 +540,12 @@ impl Core {
                 .search_altitude(&alt_opts)
                 .map_err(|e| e.to_string())?
                 .solved
-        } else if corr.is_empty() {
-            session.solve().map_err(|e| e.to_string())?.clone()
         } else {
-            session.refine(&corr).map_err(|e| e.to_string())?.clone()
+            // The correspondences were added above; `refine` would add them a second time.
+            session.solve().map_err(|e| e.to_string())?.clone()
         };
-        if !use_ctrl && (radius.is_some() || search_height) && self.wanted_count() > 0 {
-            *self.last_search.lock().unwrap() = Some((key, solved.camera.position));
+        if (use_ctrl || radius.is_some() || search_height) && self.wanted_count() > 0 {
+            *self.last_search.lock().unwrap() = Some((key, solved.camera.clone()));
         }
         // Moved from the photo's own prior, also across a polishing rerun.
         let p = solved.camera.position;

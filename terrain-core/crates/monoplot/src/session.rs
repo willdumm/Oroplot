@@ -302,6 +302,12 @@ impl Session {
         self.run_solve(None)
     }
 
+    /// Solves from `start`; with [`SessionOptions::ctrl`] and its
+    /// [`CtrlOptions::only_starts`], only polishes it.
+    pub fn solve_from(&mut self, start: Camera) -> Result<&SolvedCamera, MonoplotError> {
+        self.run_solve(Some(start))
+    }
+
     /// Adds correspondences without solving.
     pub fn add_correspondences(&mut self, new: &[Correspondence]) {
         self.correspondences.extend_from_slice(new);
@@ -388,6 +394,7 @@ impl Session {
             &self.terrain,
             &r.information,
             self.opts.solve.pixel_sigma,
+            self.opts.ctrl.map_or(0.0, |c| c.map_sigma_m),
         )
     }
 

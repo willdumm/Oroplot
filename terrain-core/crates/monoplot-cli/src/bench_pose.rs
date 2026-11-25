@@ -283,9 +283,17 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         "location" => Box::new(Location),
         "solve" => Box::new(PlainSolve { name: "solve", position: PositionMode::Free }),
         "solve-auto" => Box::new(PlainSolve { name: "solve-auto", position: PositionMode::Auto }),
-        "ctrl" => Box::new(CtrlMethod { name: "ctrl", ground: false, combo: false }),
-        "ctrl-ground" => Box::new(CtrlMethod { name: "ctrl-ground", ground: true, combo: false }),
-        "ctrl-combo" => Box::new(CtrlMethod { name: "ctrl-combo", ground: false, combo: true }),
+        "ctrl" => Box::new(CtrlMethod { name: "ctrl", ground: false, combo: false, map_m: 0.0 }),
+        "ctrl-ground" => Box::new(CtrlMethod { name: "ctrl-ground", ground: true, combo: false, map_m: 0.0 }),
+        "ctrl-combo" => Box::new(CtrlMethod { name: "ctrl-combo", ground: false, combo: true, map_m: 0.0 }),
+        "ctrl-map5" => Box::new(CtrlMethod { name: "ctrl-map5", ground: false, combo: false, map_m: 5.0 }),
+        "ctrl-ground-map5" => Box::new(CtrlMethod { name: "ctrl-ground-map5", ground: true, combo: false, map_m: 5.0 }),
+        "ctrl-map10" => Box::new(CtrlMethod { name: "ctrl-map10", ground: false, combo: false, map_m: 10.0 }),
+        "ctrl-ground-map10" => Box::new(CtrlMethod { name: "ctrl-ground-map10", ground: true, combo: false, map_m: 10.0 }),
+        "ctrl-map20" => Box::new(CtrlMethod { name: "ctrl-map20", ground: false, combo: false, map_m: 20.0 }),
+        "ctrl-ground-map20" => Box::new(CtrlMethod { name: "ctrl-ground-map20", ground: true, combo: false, map_m: 20.0 }),
+        "ctrl-map30" => Box::new(CtrlMethod { name: "ctrl-map30", ground: false, combo: false, map_m: 30.0 }),
+        "ctrl-ground-map30" => Box::new(CtrlMethod { name: "ctrl-ground-map30", ground: true, combo: false, map_m: 30.0 }),
         "ctrl1" => Box::new(Ctrl1Method { name: "ctrl1", ground: false, k0: false, rank_only: false, map_m: 0.0, sur: false }),
         "ctrl1-k0" => Box::new(Ctrl1Method { name: "ctrl1-k0", ground: false, k0: true, rank_only: false, map_m: 0.0, sur: false }),
         "ctrl1-rank" => Box::new(Ctrl1Method { name: "ctrl1-rank", ground: false, k0: false, rank_only: true, map_m: 0.0, sur: false }),
@@ -300,7 +308,15 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 34] = [
+pub const METHOD_NAMES: [&str; 42] = [
+    "ctrl-map5",
+    "ctrl-map10",
+    "ctrl-map20",
+    "ctrl-map30",
+    "ctrl-ground-map5",
+    "ctrl-ground-map10",
+    "ctrl-ground-map20",
+    "ctrl-ground-map30",
     "ctrl1",
     "ctrl1-k0",
     "ctrl1-rank",
@@ -486,6 +502,8 @@ struct CtrlMethod {
     name: &'static str,
     ground: bool,
     combo: bool,
+    /// Assumed map σ of the points (m).
+    map_m: f64,
 }
 
 impl Method for CtrlMethod {
@@ -526,6 +544,7 @@ impl Method for CtrlMethod {
             &CtrlOptions {
                 height,
                 radius_m: p.radius_m,
+                map_sigma_m: self.map_m,
                 ..CtrlOptions::default()
             },
         )
@@ -2178,6 +2197,7 @@ fn fisher_md(title: &str, cases: &[Case], terrain: &Terrain, pool: &rayon::Threa
                                 if ground { HeightMode::Ground } else { HeightMode::Unknown },
                                 false,
                                 &c.problem.solve,
+                                0.0,
                             );
                             let (s, w) = observability(&info);
                             v.push(([s[0], s[1], s[2], s[3].hypot(s[4]), s[5]], w.sigma_m));

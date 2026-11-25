@@ -260,7 +260,7 @@ fn observability_counts_the_constraints() {
     let so = SolveOptions::default();
     let three = points(&[(250.0, 40.0), (800.0, 200.0), (1350.0, 90.0)]);
     let info = |c: &[ControlPoint], h: HeightMode| {
-        information_at(&cam, &t, c, &[], None, h, false, &so)
+        information_at(&cam, &t, c, &[], None, h, false, &so, 0.0)
     };
     let (s3, _) = observability(&info(&three, HeightMode::Unknown));
     // Finite but loose: three points at 1–6 km with 2 px noise fix the position to ~60 m.

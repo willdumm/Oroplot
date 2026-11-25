@@ -32,6 +32,21 @@ mod serial {
         }
     }
 
+    /// Serial stand-in for rayon's `IntoParallelRefMutIterator`.
+    pub trait IntoParallelRefMutIterator<'a> {
+        type Iter: Iterator;
+        fn par_iter_mut(&'a mut self) -> Self::Iter;
+    }
+    impl<'a, T: 'a + ?Sized> IntoParallelRefMutIterator<'a> for T
+    where
+        &'a mut T: IntoIterator,
+    {
+        type Iter = <&'a mut T as IntoIterator>::IntoIter;
+        fn par_iter_mut(&'a mut self) -> Self::Iter {
+            self.into_iter()
+        }
+    }
+
     /// Serial versions of the rayon adaptors that `Iterator` lacks.
     pub trait SerialAdaptors: Iterator + Sized {
         fn map_init<T, R>(

@@ -76,6 +76,14 @@ pub struct CtrlOptions {
     pub rerender_m: f64,
     /// Triples tried by the P3P RANSAC (all of them when there are fewer).
     pub max_triples: usize,
+    /// σ (m, per horizontal axis) of the control points' map positions; 0 for exact ones.
+    /// A map error moves a point along the terrain, so its pixel covariance is
+    /// σ_px² I + σ_map² J Jᵀ, with J the projection's derivative along the DEM surface: large
+    /// for near points, small for far ones.
+    pub map_sigma_m: f64,
+    /// Refine only [`CtrlInput::starts`] (when there are any), without generating hypotheses:
+    /// a rerun that polishes an earlier result, e.g. once missing terrain tiles arrived.
+    pub only_starts: bool,
 }
 
 impl Default for CtrlOptions {
@@ -91,6 +99,8 @@ impl Default for CtrlOptions {
             polish_rounds: 2,
             rerender_m: 10.0,
             max_triples: 120,
+            map_sigma_m: 0.0,
+            only_starts: false,
         }
     }
 }
@@ -398,6 +408,77 @@ pub fn p2p_vertical(
 }
 
 // ---------------------------------------------------------------------------------------
+// Map errors
+
+/// Finite-difference step (m) of the map-error Jacobian: about the DEM's spacing, so the
+/// slope is the one a map error moves along.
+const MAP_STEP_M: f64 = 20.0;
+
+/// A control point with its neighbours on the terrain, [`MAP_STEP_M`] east and north.
+#[derive(Debug, Clone, Copy)]
+struct MapPoint {
+    point: ControlPoint,
+    neighbours: Option<[LonLatAlt; 2]>,
+}
+
+impl MapPoint {
+    fn new(terrain: &Terrain, point: ControlPoint, map_sigma_m: f64) -> Self {
+        let neighbours = (map_sigma_m > 0.0).then(|| {
+            let frame = EnuFrame::new(point.world);
+            let dem = |q: LonLatAlt| terrain.elevation(q.lon, q.lat);
+            [Vector3::x(), Vector3::y()].map(|axis| {
+                let q = frame.enu_to_geodetic(&(axis * MAP_STEP_M));
+                let dh = match (dem(q), dem(point.world)) {
+                    (Some(a), Some(b)) => a - b,
+                    _ => 0.0,
+                };
+                LonLatAlt::new(q.lon, q.lat, point.world.alt + dh)
+            })
+        });
+        Self { point, neighbours }
+    }
+
+    fn all(terrain: &Terrain, control: &[ControlPoint], map_sigma_m: f64) -> Vec<Self> {
+        control
+            .iter()
+            .map(|&c| Self::new(terrain, c, map_sigma_m))
+            .collect()
+    }
+
+    /// The matrix that whitens this point's pixel residual as seen from `cam`.
+    fn whitener(&self, cam: &Camera, pixel_sigma: f64, map_sigma_m: f64) -> Matrix2<f64> {
+        let iso = Matrix2::identity() / pixel_sigma;
+        let Some([e, n]) = self.neighbours else {
+            return iso;
+        };
+        let (Some(p), Some(pe), Some(pn)) =
+            (cam.project(self.point.world), cam.project(e), cam.project(n))
+        else {
+            return iso;
+        };
+        let s = map_sigma_m / MAP_STEP_M;
+        let j = Matrix2::new(pe[0] - p[0], pn[0] - p[0], pe[1] - p[1], pn[1] - p[1]) * s;
+        let cov = Matrix2::identity() * pixel_sigma * pixel_sigma + j * j.transpose();
+        cov.cholesky()
+            .and_then(|c| c.l().try_inverse())
+            .unwrap_or(iso)
+    }
+
+    /// Misfit at `cam` in px, scaled so that the point's σ is `pixel_sigma` (the plain
+    /// distance without a map error).
+    fn misfit(&self, cam: &Camera, pixel_sigma: f64, map_sigma_m: f64) -> f64 {
+        let Some(p) = cam.project(self.point.world) else {
+            return f64::INFINITY;
+        };
+        let d = Vector2::new(p[0] - self.point.px[0], p[1] - self.point.px[1]);
+        if self.neighbours.is_none() {
+            return d.norm();
+        }
+        (self.whitener(cam, pixel_sigma, map_sigma_m) * d).norm() * pixel_sigma
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // The model
 
 /// A prior on one scalar parameter.
@@ -421,19 +502,20 @@ struct Priors {
 }
 
 /// Residuals of a pose `[yaw°, pitch°, roll°, e, n, u (, ln f)]` relative to `reference`
-/// (position offsets in its ENU frame; the panorama, if any, rendered at its position).
+/// (position offsets in its ENU frame; the panorama, if any, rendered near it).
 struct Model<'a> {
     reference: Camera,
     base: Intrinsics,
     n: usize,
-    control: Vec<ControlPoint>,
+    /// Control points and the whiteners of their pixel residuals. The whiteners are those of
+    /// the starting pose: weights that followed the pose would reward moving next to a point.
+    control: Vec<(ControlPoint, Matrix2<f64>)>,
     skyline: &'a [[f64; 2]],
     pano: Option<&'a Panorama>,
     terrain: &'a Terrain,
     height: HeightMode,
     eye: f64,
     ground_sigma: f64,
-    pixel_sigma: f64,
     skyline_sigma: f64,
     huber_k: f64,
 }
@@ -457,17 +539,18 @@ impl Model<'_> {
     /// Control points, skyline and the ground constraint (or floor).
     fn data(&self, x: &[f64], r: &mut Vec<f64>) {
         let cam = self.camera(x);
-        for c in &self.control {
+        for (c, w) in &self.control {
             match cam.project(c.world) {
                 Some(p) => {
-                    r.push(huber((p[0] - c.px[0]) / self.pixel_sigma, self.huber_k));
-                    r.push(huber((p[1] - c.px[1]) / self.pixel_sigma, self.huber_k));
+                    let e = w * Vector2::new(p[0] - c.px[0], p[1] - c.px[1]);
+                    r.push(huber(e.x, self.huber_k));
+                    r.push(huber(e.y, self.huber_k));
                 }
                 None => r.extend([1e3, 1e3]),
             }
         }
         if let Some(pano) = self.pano {
-            let off = Vector3::new(x[3], x[4], x[5]);
+            let off = Vector3::new(x[3], x[4], x[5]) - self.pano_origin(pano);
             for &p in self.skyline {
                 let (az, el) = az_el(&cam.pixel_to_enu_dir(p));
                 let res = pano
@@ -520,6 +603,157 @@ impl Model<'_> {
         }
     }
 
+    /// Where `pano` was rendered, in the reference ENU frame (a panorama reused from a
+    /// nearby place is not at the reference).
+    fn pano_origin(&self, pano: &Panorama) -> Vector3<f64> {
+        self.reference.frame().geodetic_to_enu(pano.origin())
+    }
+
+    /// The ground constraint (or floor) at position `pos` (reference ENU), as in [`Self::data`].
+    fn ground_residual(&self, pos: &Vector3<f64>) -> f64 {
+        let q = self.reference.frame().enu_to_geodetic(pos);
+        match (self.height, self.terrain.elevation(q.lon, q.lat)) {
+            (_, None) => 0.0,
+            (HeightMode::Ground, Some(g)) => (q.alt - g - self.eye) / self.ground_sigma,
+            (_, Some(g)) => (g + MIN_AGL_M - q.alt).max(0.0) / FLOOR_SIGMA_M,
+        }
+    }
+
+    /// Jacobian of [`Self::residuals`], in closed form except for the ground term (a central
+    /// difference of the DEM). The position derivatives treat the camera's ENU frame as the
+    /// reference's (they differ by a rotation of distance / Earth radius, under 10⁻³ within
+    /// 5 km), and the refraction lift of a point as fixed.
+    fn jacobian(&self, x: &[f64], pr: &Priors) -> DMatrix<f64> {
+        let n = self.n;
+        let mut rows: Vec<[f64; 7]> = Vec::with_capacity(2 * self.control.len() + self.skyline.len() + 12);
+        let cam = self.camera(x);
+        let intr = &cam.intrinsics;
+        let m = cam.orientation.enu_from_cam();
+        let parts = cam.orientation.enu_from_cam_partials();
+        let deg = std::f64::consts::PI / 180.0;
+        let huber_d = |r: f64| {
+            let a = r.abs();
+            if a <= self.huber_k {
+                1.0
+            } else {
+                self.huber_k / (2.0 * self.huber_k * a - self.huber_k * self.huber_k).sqrt()
+            }
+        };
+        for (c, w) in &self.control {
+            let Some((cv, p)) = cam.project_cam(c.world) else {
+                rows.extend([[0.0; 7]; 2]);
+                continue;
+            };
+            let v = m * cv;
+            let (xn, yn) = (cv.x / cv.z, cv.y / cv.z);
+            let dd = intr.distortion.distort_jacobian(xn, yn);
+            let proj = nalgebra::Matrix2x3::new(
+                1.0 / cv.z, 0.0, -xn / cv.z,
+                0.0, 1.0 / cv.z, -yn / cv.z,
+            );
+            let a = w * Matrix2::new(intr.fx, 0.0, 0.0, intr.fy) * dd * proj;
+            let mut cols = [Vector2::zeros(); 7];
+            for k in 0..3 {
+                cols[k] = a * (parts[k].transpose() * v) * deg;
+            }
+            let mt = m.transpose();
+            for j in 0..3 {
+                cols[3 + j] = -(a * mt.column(j));
+            }
+            cols[6] = w * Vector2::new(p[0] - intr.cx, p[1] - intr.cy);
+            let e = w * Vector2::new(p[0] - c.px[0], p[1] - c.px[1]);
+            for (i, h) in [huber_d(e.x), huber_d(e.y)].into_iter().enumerate() {
+                let mut row = [0.0; 7];
+                for (k, col) in cols.iter().enumerate() {
+                    row[k] = h * col[i];
+                }
+                rows.push(row);
+            }
+        }
+        if let Some(pano) = self.pano {
+            let off = Vector3::new(x[3], x[4], x[5]) - self.pano_origin(pano);
+            let scale = intr.fy / self.skyline_sigma;
+            for &px in self.skyline {
+                let (xu, yu) = intr.from_pixel(px);
+                let nv = Vector3::new(xu, yu, 1.0);
+                let v = m * nv;
+                let mut dv = [Vector3::zeros(); 4];
+                for k in 0..3 {
+                    dv[k] = parts[k] * nv * deg;
+                }
+                // d (xu, yu) / d ln f: the distorted coordinates scale by 1/f.
+                let ud = Vector2::new((px[0] - intr.cx) / intr.fx, (px[1] - intr.cy) / intr.fy);
+                let dxy = intr
+                    .distortion
+                    .distort_jacobian(xu, yu)
+                    .try_inverse()
+                    .map_or(-Vector2::new(xu, yu), |inv| inv * -ud);
+                dv[3] = m * Vector3::new(dxy.x, dxy.y, 0.0);
+                let h2 = v.x * v.x + v.y * v.y;
+                let h = h2.sqrt();
+                let (az, el) = az_el(&v);
+                let Some((s, g)) = pano.skyline_el_from_grad(&off, az) else {
+                    rows.push([0.0; 7]);
+                    continue;
+                };
+                let raw = (el - s) * scale;
+                let hd = huber_d(raw);
+                let mut row = [0.0; 7];
+                for (k, d) in dv.iter().enumerate() {
+                    let daz = (v.y * d.x - v.x * d.y) / h2;
+                    let dh = (v.x * d.x + v.y * d.y) / h;
+                    let del = (h * d.z - v.z * dh) / (h2 + v.z * v.z);
+                    let col = if k == 3 { 6 } else { k };
+                    row[col] = hd * (del - g[0] * daz) * scale;
+                }
+                row[6] += hd * raw;
+                for j in 0..3 {
+                    row[3 + j] = -hd * g[1 + j] * scale;
+                }
+                rows.push(row);
+            }
+        }
+        let pos = Vector3::new(x[3], x[4], x[5]);
+        let mut row = [0.0; 7];
+        for j in 0..3 {
+            let st = STEPS[3 + j];
+            let mut a = pos;
+            let mut b = pos;
+            a[j] += st;
+            b[j] -= st;
+            row[3 + j] = (self.ground_residual(&a) - self.ground_residual(&b)) / (2.0 * st);
+        }
+        rows.push(row);
+        for (i, p) in pr.scalar.iter().enumerate() {
+            let Some(p) = p else { continue };
+            let k = if i == 3 { 6 } else { i };
+            if k >= n {
+                continue;
+            }
+            let mut row = [0.0; 7];
+            row[k] = 1.0 / p.sigma;
+            rows.push(row);
+        }
+        for (dir, _, s) in &pr.position {
+            let mut row = [0.0; 7];
+            for j in 0..3 {
+                row[3 + j] = dir[j] / s;
+            }
+            rows.push(row);
+        }
+        if let Some((c, radius)) = pr.bound {
+            let mut row = [0.0; 7];
+            let dxy = Vector2::new(pos.x, pos.y) - c;
+            let d = dxy.norm();
+            if d > radius {
+                row[3] = dxy.x / d / FLOOR_SIGMA_M;
+                row[4] = dxy.y / d / FLOOR_SIGMA_M;
+            }
+            rows.push(row);
+        }
+        DMatrix::from_fn(rows.len(), n, |i, k| rows[i][k])
+    }
+
     fn residuals(&self, x: &[f64], pr: &Priors) -> DVector<f64> {
         let mut r = Vec::with_capacity(2 * self.control.len() + self.skyline.len() + 12);
         self.data(x, &mut r);
@@ -557,10 +791,10 @@ impl Model<'_> {
     }
 
     fn minimize(&self, x0: DVector<f64>, pr: &Priors, lm_opts: &LmOptions) -> lm::LmOutcome {
-        lm::minimize(
+        lm::minimize_analytic(
             |x: &DVector<f64>| self.residuals(x.as_slice(), pr),
+            |x: &DVector<f64>| self.jacobian(x.as_slice(), pr),
             x0,
-            &STEPS[..self.n],
             lm_opts,
         )
     }
@@ -654,7 +888,10 @@ struct Solver<'a> {
     opts: &'a CtrlOptions,
     focal_free: bool,
     skyline: Vec<[f64; 2]>,
+    control: Vec<MapPoint>,
     renders: std::cell::Cell<usize>,
+    /// Panoramas rendered so far: position, resolution and the panorama.
+    panoramas: std::cell::RefCell<Vec<(LonLatAlt, f64, Rc<Panorama>)>>,
 }
 
 impl<'a> Solver<'a> {
@@ -678,12 +915,11 @@ impl<'a> Solver<'a> {
             base: self.input.prior.intrinsics,
             n: self.n(),
             control: self
-                .input
                 .control
                 .iter()
                 .zip(inliers)
                 .filter(|(_, &k)| k)
-                .map(|(c, _)| *c)
+                .map(|(c, _)| (c.point, c.whitener(reference, s.pixel_sigma, self.opts.map_sigma_m)))
                 .collect(),
             skyline: if pano.is_some() { &self.skyline } else { &[] },
             pano,
@@ -691,7 +927,6 @@ impl<'a> Solver<'a> {
             height: self.opts.height,
             eye: self.opts.eye_height_m,
             ground_sigma: self.opts.ground_sigma_m,
-            pixel_sigma: s.pixel_sigma,
             skyline_sigma: s.skyline_sigma_px,
             huber_k: s.huber_k,
         }
@@ -837,7 +1072,12 @@ impl<'a> Solver<'a> {
 
     /// The two-pass solve of one model from `cam`: weak priors, then the tested priors.
     fn solve_model(&self, model: &Model<'_>, cam: &Camera, inliers: &[bool], source: Source) -> Fit {
-        let lm_opts = self.input.solve.lm;
+        // Forward differences: half the residual evaluations, as accurate here (a skyline
+        // and point solve at the 1e-4° and mm steps).
+        let lm_opts = LmOptions {
+            forward: true,
+            ..self.input.solve.lm
+        };
         let x0 = self.x0(&model.reference, cam);
         let weak = self.weak_priors(&model.reference);
         let a = model.minimize(x0, &weak, &lm_opts);
@@ -864,7 +1104,17 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn render(&self, cam: &Camera, coarse: f64) -> Panorama {
+    /// A panorama for `cam` at resolution `coarse`: one rendered earlier within
+    /// [`CtrlOptions::rerender_m`] that covers its view (several hypotheses often converge to
+    /// the same place), or a new render.
+    fn render(&self, cam: &Camera, coarse: f64) -> Rc<Panorama> {
+        let sector = horizon::camera_sector(cam, 10f64.to_radians());
+        let frame = EnuFrame::new(cam.position);
+        if let Some((_, _, p)) = self.panoramas.borrow().iter().find(|(c, k, p)| {
+            *k == coarse && p.covers(sector) && frame.geodetic_to_enu(*c).norm() <= self.opts.rerender_m
+        }) {
+            return Rc::clone(p);
+        }
         self.renders.set(self.renders.get() + 1);
         let agl = self
             .input
@@ -875,10 +1125,18 @@ impl<'a> Solver<'a> {
         let opts = HorizonOptions {
             bins: (full.bins as f64 / coarse).ceil() as usize,
             rel_step: full.rel_step * coarse,
-            sector: horizon::camera_sector(cam, 10f64.to_radians()),
+            sector,
             ..full
         };
-        Panorama::render(self.input.terrain, cam.position, cam.refraction_k, &opts)
+        // Only the skyline is used, so the skyline-only renderer (the same skyline).
+        let pano = Rc::new(crate::skyline_fast::render_skyline(
+            self.input.terrain,
+            cam.position,
+            cam.refraction_k,
+            &opts,
+        ));
+        self.panoramas.borrow_mut().push((cam.position, coarse, Rc::clone(&pano)));
+        pano
     }
 
     /// Mean capped misfit over skyline points (against `pano`, rendered at the camera) and
@@ -897,10 +1155,8 @@ impl<'a> Solver<'a> {
                 n += 1;
             }
         }
-        for c in self.input.control {
-            let e = cam
-                .project(c.world)
-                .map_or(SCORE_CAP_PX, |p| (p[0] - c.px[0]).hypot(p[1] - c.px[1]));
+        for c in &self.control {
+            let e = c.misfit(cam, self.input.solve.pixel_sigma, self.opts.map_sigma_m);
             sum += e.min(SCORE_CAP_PX);
             n += 1;
         }
@@ -915,14 +1171,11 @@ impl<'a> Solver<'a> {
     /// at least the current set's size when fewer would remain.
     fn reclassify(&self, cam: &Camera, inliers: &[bool]) -> Vec<bool> {
         let thr = self.input.solve.inlier_threshold_px;
+        let sigma = self.input.solve.pixel_sigma;
         let next: Vec<bool> = self
-            .input
             .control
             .iter()
-            .map(|c| {
-                cam.project(c.world)
-                    .is_some_and(|p| (p[0] - c.px[0]).hypot(p[1] - c.px[1]) < thr)
-            })
+            .map(|c| c.misfit(cam, sigma, self.opts.map_sigma_m) < thr)
             .collect();
         if next.iter().filter(|&&k| k).count() >= inliers.iter().filter(|&&k| k).count().min(2) {
             next
@@ -951,9 +1204,9 @@ impl<'a> Solver<'a> {
     /// near there: a far move can lower that model's cost while a render at the new place
     /// fits worse, and the rounds can then oscillate between basins. So every round is
     /// scored against a render at its own result, and the best round is kept, not the last.
-    fn fit_skyline(&self, h: &Hypothesis, coarse: f64) -> (Fit, Panorama) {
+    fn fit_skyline(&self, h: &Hypothesis, coarse: f64) -> (Fit, Rc<Panorama>) {
         let mut cam = h.camera.clone();
-        let mut pano = Rc::new(self.render(&cam, coarse));
+        let mut pano = self.render(&cam, coarse);
         if h.orient_from_sky {
             let o = solve::orientation_from_skyline(&cam, &self.skyline, &pano, self.input.solve);
             cam = cam.with_pose(cam.position, o);
@@ -970,7 +1223,7 @@ impl<'a> Solver<'a> {
                 || round >= self.opts.polish_rounds;
             // Score against a render at the solved position when it moved since the last one.
             if moved > self.opts.rerender_m {
-                pano = Rc::new(self.render(&fit.camera, coarse));
+                pano = self.render(&fit.camera, coarse);
             }
             fit.score = self.score(&fit.camera, Some(&pano));
             cam = fit.camera.clone();
@@ -983,10 +1236,7 @@ impl<'a> Solver<'a> {
             round += 1;
             inliers = inl;
         }
-        drop(pano);
-        let (fit, pano) = best.expect("the loop runs at least once");
-        let pano = Rc::try_unwrap(pano).unwrap_or_else(|_| unreachable!("the only reference"));
-        (fit, pano)
+        best.expect("the loop runs at least once")
     }
 }
 
@@ -998,7 +1248,11 @@ const MAX_P3P_HYPOTHESES: usize = 16;
 /// P3P RANSAC over triples of control points: every pose consistent with the most points,
 /// best first, with its inliers. With a free focal length and ≥ 4 points, the bearings are
 /// formed with each of [`FOCAL_SCALES`] so a focal error does not hide the inliers.
-fn p3p_hypotheses(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Vec<Hypothesis> {
+fn p3p_hypotheses(
+    input: &CtrlInput<'_>,
+    opts: &CtrlOptions,
+    points: &[MapPoint],
+) -> Vec<Hypothesis> {
     let prior = input.prior;
     let frame = prior.frame();
     let ctl = input.control;
@@ -1051,12 +1305,9 @@ fn p3p_hypotheses(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Vec<Hypothesis> 
                 let to_local = enu_from_ecef_rotation(pos.lon, pos.lat) * frame.rot.transpose();
                 let o = Orientation::from_enu_from_cam(&(to_local * r));
                 let cam = base.with_pose(pos, o);
-                let errs: Vec<f64> = ctl
+                let errs: Vec<f64> = points
                     .iter()
-                    .map(|c| {
-                        cam.project(c.world)
-                            .map_or(f64::INFINITY, |p| (p[0] - c.px[0]).hypot(p[1] - c.px[1]))
-                    })
+                    .map(|c| c.misfit(&cam, input.solve.pixel_sigma, opts.map_sigma_m))
                     .collect();
                 let inliers: Vec<bool> = errs.iter().map(|&e| e < thr).collect();
                 let k = inliers.iter().filter(|&&b| b).count();
@@ -1257,7 +1508,9 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         opts,
         focal_free: prior.intrinsics.refine_focal,
         skyline,
+        control: MapPoint::all(input.terrain, input.control, opts.map_sigma_m),
         renders: std::cell::Cell::new(0),
+        panoramas: std::cell::RefCell::new(Vec::new()),
     };
     let has_sky = !solver.skyline.is_empty();
     let n_ctl = input.control.len();
@@ -1282,8 +1535,12 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         prior_h.orient_from_sky = false;
     }
 
-    let mut hyps: Vec<Hypothesis> = p3p_hypotheses(input, opts);
-    if n_ctl == 2 {
+    let mut hyps: Vec<Hypothesis> = Vec::new();
+    let generate = !(opts.only_starts && !input.starts.is_empty());
+    if generate {
+        hyps.extend(p3p_hypotheses(input, opts, &solver.control));
+    }
+    if n_ctl == 2 && generate {
         let mut attitudes = vec![(prior.orientation.pitch, prior.orientation.roll)];
         if has_sky {
             // Pitch and roll from the skyline at the prior position.
@@ -1293,7 +1550,9 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         hyps.extend(p2p_hypotheses(input, opts, &attitudes));
         hyps.extend(locus_hypotheses(&solver, input, opts));
     }
-    hyps.push(prior_h);
+    if generate {
+        hyps.push(prior_h);
+    }
     hyps.extend(input.starts.iter().map(|c| Hypothesis {
         camera: c.clone(),
         inliers: all.clone(),
@@ -1393,7 +1652,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
     };
 
     // Covariances at the solution, referenced to it.
-    let model = solver.model(&best.camera, &best.inliers, pano.as_ref());
+    let model = solver.model(&best.camera, &best.inliers, pano.as_deref());
     let x = solver.x0(&best.camera, &best.camera);
     let info_d = model.data_information(&x);
     let cov_d = covariance(&info_d);
@@ -1502,19 +1761,22 @@ pub fn information_at(
     height: HeightMode,
     focal: bool,
     solve: &SolveOptions,
+    map_sigma_m: f64,
 ) -> DMatrix<f64> {
     let model = Model {
         reference: cam.clone(),
         base: cam.intrinsics,
         n: if focal { 7 } else { 6 },
-        control: control.to_vec(),
+        control: MapPoint::all(terrain, control, map_sigma_m)
+            .iter()
+            .map(|c| (c.point, c.whitener(cam, solve.pixel_sigma, map_sigma_m)))
+            .collect(),
         skyline,
         pano,
         terrain,
         height,
         eye: cam.position.alt - terrain.elevation(cam.position.lon, cam.position.lat).unwrap_or(0.0),
         ground_sigma: CtrlOptions::default().ground_sigma_m,
-        pixel_sigma: solve.pixel_sigma,
         skyline_sigma: solve.skyline_sigma_px,
         huber_k: solve.huber_k,
     };
@@ -1552,6 +1814,7 @@ pub fn suggest_point(
     terrain: &Terrain,
     information: &DMatrix<f64>,
     pixel_sigma: f64,
+    map_sigma_m: f64,
 ) -> Option<Suggestion> {
     let n = information.nrows();
     let before = weakest(&covariance(information)).sigma_m;
@@ -1564,6 +1827,8 @@ pub fn suggest_point(
             let Some(world) = project::unproject(cam, terrain, px, &ray) else {
                 continue;
             };
+            let whiten = MapPoint::new(terrain, ControlPoint { px, world }, map_sigma_m)
+                .whitener(cam, pixel_sigma, map_sigma_m);
             let f = |x: &DVector<f64>| {
                 let pos = cam.frame().enu_to_geodetic(&Vector3::new(x[3], x[4], x[5]));
                 let mut c = cam.with_pose(pos, Orientation::new(x[0], x[1], x[2]));
@@ -1571,7 +1836,8 @@ pub fn suggest_point(
                     c = c.with_intrinsics(cam.intrinsics.scaled_focal(x[6].exp()));
                 }
                 let p = c.project(world).unwrap_or([0.0, 0.0]);
-                DVector::from_vec(vec![p[0] / pixel_sigma, p[1] / pixel_sigma])
+                let e = whiten * Vector2::new(p[0], p[1]);
+                DVector::from_vec(vec![e.x, e.y])
             };
             let o = cam.orientation;
             let mut x = vec![o.yaw, o.pitch, o.roll, 0.0, 0.0, 0.0];
@@ -1592,4 +1858,95 @@ pub fn suggest_point(
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geo_util::DEFAULT_REFRACTION_K;
+    use terrain::synthetic::{peaks_fn, terrain_from_fn, test_range};
+
+    /// The closed-form Jacobian matches central differences of the residuals.
+    #[test]
+    fn jacobian_matches_finite_differences() {
+        let t = terrain_from_fn(peaks_fn(500.0, test_range(8.0, 46.0)), 13);
+        let (lon, lat) = (8.0, 46.0);
+        let ground = t.elevation(lon, lat).unwrap();
+        let mut intr = Intrinsics::pinhole(900.0, 900.0, 512.0, 340.0);
+        intr.distortion.k1 = -0.05;
+        intr.distortion.p2 = 0.001;
+        let reference = Camera::with_refraction(
+            LonLatAlt::new(lon, lat, ground + 30.0),
+            Orientation::new(40.0, 2.0, 1.0),
+            intr,
+            1024,
+            680,
+            DEFAULT_REFRACTION_K,
+        );
+        // Rendered 25 m from the reference, as a reused panorama can be.
+        let at = reference.frame().enu_to_geodetic(&Vector3::new(15.0, -20.0, 0.0));
+        let pano = Panorama::render(
+            &t,
+            at,
+            DEFAULT_REFRACTION_K,
+            &HorizonOptions {
+                bins: 1200,
+                ..HorizonOptions::default()
+            },
+        );
+        let control: Vec<(ControlPoint, Matrix2<f64>)> = [[300.0, 500.0], [700.0, 450.0], [520.0, 600.0]]
+            .iter()
+            .filter_map(|&px| project::unproject(&reference, &t, px, &RayCastOptions::default()))
+            .enumerate()
+            .map(|(i, world)| {
+                let px = [200.0 + 250.0 * i as f64, 480.0];
+                let w = MapPoint::new(&t, ControlPoint { px, world }, 20.0)
+                    .whitener(&reference, 2.0, 20.0);
+                (ControlPoint { px, world }, w)
+            })
+            .collect();
+        assert_eq!(control.len(), 3);
+        let skyline: Vec<[f64; 2]> = (0..40).map(|i| [10.0 + 25.0 * i as f64, 200.0]).collect();
+        for height in [HeightMode::Ground, HeightMode::Unknown] {
+            let model = Model {
+                reference: reference.clone(),
+                base: intr,
+                n: 7,
+                control: control.clone(),
+                skyline: &skyline,
+                pano: Some(&pano),
+                terrain: &t,
+                height,
+                eye: 1.6,
+                ground_sigma: 3.0,
+                skyline_sigma: 3.0,
+                huber_k: 2.0,
+            };
+            let pr = Priors {
+                scalar: [
+                    Some(ScalarPrior { center: 41.0, sigma: 3.0 }),
+                    None,
+                    Some(ScalarPrior { center: 0.0, sigma: 1.0 }),
+                    Some(ScalarPrior { center: 0.0, sigma: 0.05 }),
+                ],
+                position: vec![(Vector3::new(0.6, 0.8, 0.0), 5.0, 15.0)],
+                bound: Some((Vector2::new(-30.0, 0.0), 10.0)),
+            };
+            let x = DVector::from_vec(vec![40.3, 2.2, 0.8, 12.0, -7.0, -25.0, 0.02]);
+            let f = |x: &DVector<f64>| model.residuals(x.as_slice(), &pr);
+            let m = f(&x).len();
+            let num = lm::jacobian(&f, &x, m, &STEPS);
+            let ana = model.jacobian(x.as_slice(), &pr);
+            assert_eq!(ana.shape(), num.shape());
+            let sky_rows = (2 * control.len()..2 * control.len() + skyline.len())
+                .filter(|&i| ana.row(i).norm() > 0.0)
+                .count();
+            assert!(sky_rows > 20, "only {sky_rows} skyline rows have a derivative");
+            for k in 0..7 {
+                let (a, b) = (ana.column(k), num.column(k));
+                let err = (a - b).norm() / b.norm().max(1e-9);
+                assert!(err < 2e-3, "{height:?} column {k}: relative error {err}");
+            }
+        }
+    }
 }
