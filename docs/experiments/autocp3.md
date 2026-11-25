@@ -109,21 +109,105 @@ Dev screen: 40 photos, start perturbed by 40–400 m, share of detected CPs with
 the truth. Intervals resample photos. The map post-processing (raw, floor, rank) was chosen on
 val, not dev; rank won by 0.005 F, which is noise on 14 photos.
 
-| map | val F | dev recall / precision | dev inliers | paired difference from pretrained tiny |
+| map | val F | dev recall / precision | dev inliers | paired difference (from pretrained tiny unless the row says otherwise) |
 |---|---|---|---|---|
 | oracle | – | 1 / 1 | 45% | – |
 | tiny, pretrained | 0.363 | 0.35 / 0.24 | 20.1% [11–30] | – |
-| mini (`small`), pretrained | – | 0.35 / 0.24 | 21.8% [13–32] | +1.8 [−2.5, +5.9] |
+| mini (`small`), pretrained | 0.367 | 0.35 / 0.24 | 21.8% [13–32] | +1.8 [−2.5, +5.9] |
 | tiny, 600 it (autocp2, floor) | – | 0.36 / 0.40 | 18.7% [10–29] | −1.4 [−7.2, +4.4] |
 | tiny, 4000 it (last, rank) | 0.452 raw, 0.457 rank | 0.46 / 0.23 | 18.4% [11–27] | −1.7 [−8.5, +4.6] |
-| TEED, 4000 it | running | | | |
-| mini, 2600 it | queued | | | |
-| MatchED on the best | queued | | | |
+| TEED pretrained, raw | 0.275 | 0.71 / 0.12 | 11.2% [5–18] | – |
+| TEED pretrained, floor (val-chosen) | 0.282 | 0.39 / 0.18 | 14.6% [7–24] | – |
+| TEED, 4000 it (last, floor) | 0.445 | 0.26 / 0.48 | 24.3% [15–35] | +9.6 [+5.7, +13.8] vs pretrained floor (primary); +13.1 [+8.2, +18.6] vs pretrained raw |
+| mini, 2600 it (last, raw) | 0.464 | 0.40 / 0.35 | 21.4% [13–31] | −0.4 [−7.7, +7.0] vs pretrained mini (raw was also val-chosen for both) |
+| mini + MatchED, 2000 it (last, floor) | 0.452 | 0.71 / 0.22 | 11.8% [6–19] | −9.6 [−17.6, −3.1] vs trained mini; −10.0 [−16.7, −4.0] vs pretrained mini |
+
+Every row is n 40 photos, the same ids and starts; the pretrained TEED and mini screens repeat
+autocp2's CSVs exactly. Tiny was not given a val-chosen pretrained
+reference. Pretrained TEED gives the same output (to 1e-6, on one random input) through the two
+code paths. No dev or held-out photo is in the training set.
 
 Tiny: val F went 0.363 → 0.447 in the first 250 iterations and stayed at 0.450–0.465 up to 4000
 (validation loss flat too), so it was not still improving at the stop. No inlier gain on dev is visible,
 and the interval allows −8 to +5 points. Recall at a fixed pixel budget rises
 over the pretrained map for land edges beyond 2 km (2–5 km 0.34 → 0.51, 5–10 km 0.34 → 0.53,
 10–20 km 0.46 → 0.68), about what the 600-iteration model already had (0.43, 0.51, 0.71); it did not
-turn into better CPs. Whether a larger model, MatchED or different labels would do better is
-untested. The held-out photos are untouched.
+turn into better CPs. Different labels are untested.
+
+TEED: val F 0.284 → 0.430 by 250 iterations, 0.432–0.444 from 750 on: not visibly rising at 4000.
+Mini: 0.371 → 0.443 (250) → 0.459 (750), 0.460–0.465 from 1000 to 2600: flat. MatchED (2000 it): 0.362–0.394 at
+250–1000, then 0.408–0.421, noisy and perhaps still rising, so it may be undertrained. All three
+are read off 14 photos. MatchED's best threshold sits at the end of the grid in both measures (0.95 in
+the training log, F 0.417; 0.98 in the table, F 0.452), so its curve and F are probably
+understated.
+
+TEED is the only model whose **dev** interval is above 0 against its own pretrained
+network, with both post-processings (of the four trained models screened). What it does not show: pretrained TEED is the weakest baseline (11–15% of CPs
+against 20–22% for tiny and mini), so part of the gap may be a poor start. Trained TEED is at
++2.4 [−4.4, +9.1] points over pretrained mini and +2.9 [−2.5, +8.4] over trained mini:
+not separable from either. Training TEED gives more correct CPs (51 against 35 and 36) from
+fewer points (210 against 239 and 322). The oracle is 45%, so every model is 20+ points short.
+
+MatchED on mini: the prediction (about equal to mini) was wrong; it is 10 points below
+both mini references, interval below 0. Its val F (0.452) is only 0.012 below mini's 0.464, and its recall at a fixed pixel budget
+is the highest here (below), so the cause of the drop is not established. One candidate,
+not tested, is the extractor (`EdgeMap::from_ridge`: blur σ 1, 0.95-quantile scale), which was
+written for soft maps; the probe's own edge map is dense for this head (recall 0.71, precision
+0.22, against 0.40 and 0.35 for mini). One run with one head on the same misaligned labels: crisp heads
+with a matching extractor, operating point or longer training are **untested**.
+
+Recall within 3 px at a fixed 2 predicted px per label px (`dev_recall.py`, pooled
+over 40 photos; 0–0.5, 0.5–2, 2–5, 5–10, 10–20, >20 km; truth-pose labels, truth used):
+
+| map | sky edges | land edges |
+|---|---|---|
+| pretrained TEED | 0.06 0.35 0.62 0.64 0.68 0.27 | 0.21 0.32 0.36 0.33 0.39 0.20 |
+| TEED 4000 it | 0.16 0.49 0.78 0.77 0.85 0.46 | 0.07 0.30 0.45 0.51 0.72 0.55 |
+| pretrained mini | 0.04 0.29 0.64 0.62 0.77 0.38 | 0.20 0.30 0.35 0.34 0.44 0.32 |
+| mini 2600 it | 0.12 0.49 0.75 0.73 0.84 0.55 | 0.11 0.33 0.52 0.54 0.68 0.54 |
+| mini + MatchED | 0.31 0.60 0.90 0.86 0.93 0.66 | 0.09 0.31 0.59 0.65 0.86 0.67 |
+
+Recall on the labels rises beyond 2 km for every trained model (0.09–0.42 on land, against the same architecture pretrained), but mini's
+CP rate does not change, so higher label recall was not enough for better CPs.
+Below 0.5 km, where training ignored land labels, land recall falls.
+
+Predictions: C1 TEED (16–21%, paired 0 [−6, +6]) wrong: 24.3%, paired above 0. C1 mini
+(17–23%, −2 [−8, +5]) right: 21.4%, −0.4. C1's "neither interval above 0" wrong for TEED.
+C1's "recall up 0.1–0.2 at >2 km on land" right for mini (0.17–0.24), too low for TEED beyond 10 km
+(0.33–0.35). C2 MatchED: val F 0.452 right (0.45–0.48, at the edge); dev inliers wrong (18–23%
+and +1 vs trained mini predicted): 11.8%. Thinner edges: mixed (fewer px over 0.5, 8.5% against 10.5%, but a denser probe map). C1's "oracle at least +20 above every model" right, just (20.7 for TEED).
+
+### Held-out (one run, TEED only)
+
+Frozen in `PREDICTIONS.md` (D1) before the run; the gate was the two TEED intervals on
+dev. 40 photos, the same ids and starts in all four rows. Pretrained mini was added in the freeze as a
+context reference, not as part of the gate.
+
+| map | inliers | correct CPs / points | trained TEED minus this, paired |
+|---|---|---|---|
+| TEED, 4000 it (floor) | 18.6% [10–27] | 32 / 172 | – |
+| TEED pretrained, floor (primary) | 14.7% [8–23] | 32 / 218 | +3.9 [−5.5, +13.1] |
+| TEED pretrained, raw (secondary) | 16.8% [9–26] | 44 / 262 | +1.8 [−5.3, +8.5] |
+| mini pretrained, raw (context) | 10.7% [5–17] | 23 / 214 | +7.9 [+1.7, +14.6] |
+
+**The dev gain is not confirmed**: both held-out intervals against pretrained TEED include 0. They also allow
+gains of 8–13 points, so they do not show there is none. On dev trained TEED gave more correct CPs than
+either pretrained map; here it gives the same number as floor and fewer than raw, so the higher rate comes
+from proposing fewer points. The interval over pretrained mini is above 0 here but was not on dev (+2.4
+[−4.4, +9.1]); one of two splits, against a context reference, is not a result. Pretrained mini fell
+from 21.8% on dev to 10.7% here, which shows how much a 40-photo rate moves between splits.
+TEED was picked as the best of four trained models on dev, so a smaller held-out gain was to be expected.
+
+D1 scored: TEED 22% (16–28), got 18.6%, in range; vs floor +6 [0, +12], got +3.9, in range but with a wider
+interval; vs raw +9 [+3, +16], got +1.8: wrong; vs pretrained mini +1, not above 0, got
++7.9, above 0: wrong.
+
+### Verdict
+
+In these runs training did not give a confirmed rise in the CP inlier rate. Tiny and mini show
+none on dev; TEED shows one on dev that held-out did not confirm; MatchED as run
+is worse. No model comes near the oracle's dev rate of 45%. What limits this reading: labels
+misaligned with the photo by a median 3.2 px (trained on 903 photos registered on sky edges only),
+a small CPU budget, 14 validation photos, one seed per model, and 40 photos per screen. Better-aligned
+labels, more photos, longer or larger training, and a crisp head with an extractor made for it are
+**untested**.
