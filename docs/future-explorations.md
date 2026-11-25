@@ -1,7 +1,7 @@
 # Future explorations
 
 Ideas for improving skyline detection and the pose solve that we have discussed but not
-built. Nothing here has been tested. The citations were written from memory, so check them
+built. Sections 1-4 have not been tested. The citations were written from memory, so check them
 before relying on them.
 
 ## 1. Joint fit of image boundary and pose
@@ -172,3 +172,40 @@ The image-based cost from section 1 can stand in for the skyline residual in ste
 
 **Note on cost:** the yaw/pitch grid is cheap (about 1M lookups). The slow part is
 re-rendering panoramas, which is where the continuous height work pays off most.
+
+## 5. Pose search constrained by the number of control points
+
+Follow-ups to the control-point solve (methods.md §5). Unlike the sections above, these
+rest on measurements: `docs/experiments/ctrl.md`, `ctrl1.md` and `mipmap.md` on the
+`experiments/pose-search` bookmark, and the map-error table in methods.md. Accuracy and
+speed both count: report the time per case, native and in the browser engine, with
+every result.
+
+1. **Map-error model (first).** Points carry 2 px of click noise and no map error, yet
+   30 m map errors cut success at K = 2-4 to 30-70%, and make K = 1 worse than no point.
+   Give each point a map σ. Its effect in the image is f·σ/d, so it downweights near points
+   and leaves far ones alone. Use it in the residual weights, the inlier test, the P3P RANSAC
+   and the covariances that decide which priors are kept. A fixed 20 m σ for K = 1 (`ctrl1-map20`)
+   gained 15-20 points at a 30 m error, but lost 8-10 on exact points and did no better
+   than no point. So estimate σ (from redundancy, K ≥ 4) or take it from the map zoom of the click.
+2. **K = 2 as a true 1-D search** along the locus with the skyline, with an unknown
+   height as a second dimension, returning several places when they are ambiguous.
+   Targets: 22-44 s in the browser, and a 0.3 m reported σ for a 37 m error.
+3. **K = 1 with the point in the search from the start** (`ctrl1`): +22 points on held-out
+   ground views with an exact point; needs the map-error model first.
+4. **Evidence independent of the skyline**, at any K: interior summits, clicked labelled peaks.
+5. **A skyline weight that falls with K.** On ground photos with 6 points, 97-100% without
+   the skyline against 87% with it.
+
+**Speed** (across all of these; profile first):
+
+- Port the skyline-only renderer (`skyline_fast.rs`, `terrain/maxmip.rs`; experiments
+  bookmark). Its skyline matches the full one, and renders probably dominate K = 2.
+- Every tile round in the browser reruns the whole solve (3-5 rounds). Prefetch what
+  the hypotheses need, or reuse the hypotheses between rounds.
+- Fewer residual evaluations: forward differences (`LmOptions::forward`), or analytic
+  derivatives (section 4).
+- Prune hypotheses on a coarse score before rendering for each one.
+
+Also open: the classic wasm solve adds each control point twice (`add_correspondences`
+followed by `refine`).

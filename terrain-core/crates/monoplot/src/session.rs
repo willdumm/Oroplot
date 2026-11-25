@@ -27,7 +27,7 @@ pub struct SessionOptions {
     pub solve: SolveOptions,
     pub project: ProjectOptions,
     /// Solve with [`ctrl::solve_ctrl`] (free parameters and priors following the
-    /// information; docs/experiments/ctrl.md) instead of [`solve::solve`]. `None` (the
+    /// information; docs/methods.md §5) instead of [`solve::solve`]. `None` (the
     /// default) keeps the old solve.
     pub ctrl: Option<CtrlOptions>,
 }

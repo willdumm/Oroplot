@@ -84,6 +84,16 @@ wins, and coarser zooms fill gaps. Each entry is:
     distance from the prior). Slow: tens of seconds, a few minutes with the height searched.
     A narrow view of a distant skyline leaves the position across the view loose (a
     sideways step and a turn fit about as well); control points pin it down.
+  - `solver` (optional, default `"auto"`): which solve runs. With 3 or more control points,
+    or 2 with a skyline and a height (a prior `alt`, or the ground), `"auto"` uses the
+    control-point solve: the points place the camera without the prior position, up to 5 km
+    (or `location_radius_m`) from it, and it replaces the height and location searches. With
+    2 points, a search that was asked for (`altitude: "search"`, `location_radius_m`) is run
+    instead. `"classic"` always uses the solve around the prior position. The result carries
+    `solver` (`"points"` or `"classic"`) and `position_sigma_m` (local 1σ of the least
+    certain position direction, else null; it does not cover a wrong basin or DEM error, so
+    it can be far too small with 2 points). After a control-point solve `location_searched` is true,
+    and `height_searched` is true if no height was assumed.
 - `render {camera}` → `{skyline: Array<number|null>, ridges: [{pts: [[x, y],
   …], dist_m}], }`: what the terrain model looks like from `camera`. The skyline
   has one row per column, and the ridge lines are visible ridge crests as pixel

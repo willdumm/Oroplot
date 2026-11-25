@@ -3,6 +3,7 @@
 use crate::common::{load_photo, read_json, timed, write_json, Res, TerrainArgs};
 use clap::Args as ClapArgs;
 use geo_util::ZeroGeoid;
+use monoplot::ctrl::{self, HeightMode};
 use monoplot::{Correspondence, Intrinsics, PosePrior, Session, SessionOptions};
 use skyline::{
     detect_skyline, skyline_from_mask, DetectOptions, ImageRef, MaskOptions, MaskRef, PixelFormat,
@@ -37,6 +38,9 @@ pub struct Args {
     /// JSON array of `Correspondence`.
     #[arg(long)]
     points: Option<PathBuf>,
+    /// Use the prior-position solve whatever the number of correspondences.
+    #[arg(long)]
+    classic: bool,
     /// Output `CameraParams` JSON.
     #[arg(long)]
     out: PathBuf,
@@ -110,6 +114,18 @@ pub fn run(a: Args) -> Res<()> {
         correspondences.len()
     );
 
+    let opts = SessionOptions {
+        ctrl: if a.classic {
+            None
+        } else {
+            ctrl::options_for(
+                correspondences.len(),
+                !skyline_px.is_empty(),
+                prior.alt.map(|_| HeightMode::Prior),
+            )
+        },
+        ..SessionOptions::default()
+    };
     let mut session = Session::new(
         terrain,
         intrinsics,
@@ -117,7 +133,7 @@ pub fn run(a: Args) -> Res<()> {
         height,
         prior,
         &ZeroGeoid,
-        SessionOptions::default(),
+        opts,
     )?;
     session.set_skyline(skyline_px);
     let (result, secs) = timed(|| {

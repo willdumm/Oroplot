@@ -1,5 +1,5 @@
 //! Control-point pose solve whose free parameters and priors follow the information
-//! (docs/experiments/ctrl.md).
+//! (docs/methods.md §5).
 //!
 //! [`crate::solve::solve`] decides what to solve from the number of control points alone
 //! (position only with ≥ 3, focal only with ≥ 4), initialises the orientation at the prior
@@ -93,6 +93,28 @@ impl Default for CtrlOptions {
             max_triples: 120,
         }
     }
+}
+
+/// The options of a control-point solve of `n_control` points, or `None` where
+/// [`crate::solve::solve`] is the better choice (docs/methods.md §5): three points
+/// determine the pose, two only with the skyline and a height, fewer never do. `height` is
+/// what the caller knows about the height; `None` (nothing) leaves it to the points when
+/// they can determine it, and assumes the ground otherwise.
+pub fn options_for(
+    n_control: usize,
+    has_skyline: bool,
+    height: Option<HeightMode>,
+) -> Option<CtrlOptions> {
+    let height = match n_control {
+        0 | 1 => return None,
+        2 if !has_skyline || height == Some(HeightMode::Unknown) => return None,
+        2 => height.unwrap_or(HeightMode::Ground),
+        _ => height.unwrap_or(HeightMode::Unknown),
+    };
+    Some(CtrlOptions {
+        height,
+        ..CtrlOptions::default()
+    })
 }
 
 pub struct CtrlInput<'a> {

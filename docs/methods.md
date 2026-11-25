@@ -147,6 +147,65 @@ DEM, 91% of solves land within 1° in yaw. A 50 m start error costs about 0.2° 
 but puts many more samples in the wrong yaw basin. The remaining failures are the
 detector's, not the solver's (§8).
 
+### Control-point solve (`monoplot/src/ctrl.rs`)
+
+The solve above holds the position with the prior's sigma, so points cannot correct a GPS
+fix that is far off. With enough points `ctrl` solves the position too:
+
+1. Pose hypotheses that do not use the prior position: P3P over triples of points (RANSAC,
+   with a grid of focal scales if the focal is free) with at least 3 points. With 2 points,
+   a known-vertical two-point solve, and, with a skyline and a height (the ground, or the
+   prior altitude), places along the curve where the points subtend the right angle, ranked
+   by the skyline. The prior pose is always a hypothesis too. Those more than `radius_m` (5 km)
+   from the prior are dropped.
+2. Each is refined with all parameters free against the points, the skyline (re-rendered
+   as the solve moves, keeping the best-scoring round), and the ground constraint or a floor.
+3. A prior (per parameter, or per principal direction of the position) is kept only if it is
+   consistent with the data within 3 combined sigma and the points alone determine that
+   direction less well than it does. So over-determining points are not pulled by a prior.
+4. The hypothesis with the most inliers, then the lowest misfit, wins. The result carries
+   the data-only and posterior sigma, the weakest position direction, and where another
+   point would help most (`suggest_point`).
+
+`ctrl::options_for` picks the solve by what is known; the wasm solve op and the CLI use it.
+The library `Session` runs `ctrl` only when `SessionOptions::ctrl` is set.
+
+| points | solve |
+|---|---|
+| 0-1 | the prior-position solve (or a height or location search) |
+| 2 | `ctrl` with a skyline and a height; otherwise as above |
+| 3 or more | `ctrl`, height unknown unless given |
+
+The experiments behind this are on the `experiments/pose-search` bookmark
+(`docs/experiments/ctrl.md`, success = 30 m, 1° yaw and a height test). Synthetic aerial views with the
+prior 0-2 km off and the height unknown, n = 30, `ctrl` vs the prior-position solve: 87% vs
+13% with 3 points and 100% vs 13% with 6. GeoPose3K ground views, horizontal and yaw only,
+as `ctrl` vs the prior-position solve with the position free: 3 points 80% vs 30% (height
+unknown); 2 points on the ground 70% vs 27%. Two points with a GPS altitude, synthetic:
+80% vs 30%. It takes about 2 s natively with 3 points, 4-5 s with 2. In
+the browser engine 3-4 points took 5-10 s and 2 points 22-44 s, plus tile fetching (one
+scene; every tile round reruns the solve). Those points had 2 px
+noise and exact map positions.
+
+Map errors (every point moved 10 or 30 m in a random direction; dev split, n = 10 per cell;
+horizontal and yaw success, `ctrl` vs the `PositionMode::Auto` solve it replaces):
+
+| views, points | prior off by | exact | 10 m | 30 m |
+|---|---|---|---|---|
+| ground, 3 | 0 m | 100 vs 90% | 90 vs 90% | 40 vs 50% |
+| ground, 3 | 50 m | 70 vs 60% | 80 vs 70% | 30 vs 40% |
+| ground, 3 | 300 m | 70 vs 0% | 40 vs 0% | 30 vs 0% |
+| ground, 2 (`Ground`) | 0 m | 80 vs 90% | 90 vs 90% | 70 vs 90% |
+| ground, 2 (`Ground`) | 50 m | 60 vs 0% | 60 vs 0% | 30 vs 0% |
+| ground, 2 (`Ground`) | 300 m | 60 vs 0% | 50 vs 0% | 30 vs 0% |
+| aerial, 3 | 0 m | 80 vs 70% | 90 vs 80% | 60 vs 50% |
+| aerial, 3 | 50 m | 90 vs 10% | 90 vs 10% | 60 vs 10% |
+| aerial, 3 | 300 m | 100 vs 0% | 90 vs 0% | 40 vs 0% |
+
+With a good prior (0 m off is exact, which flatters a solve that holds it) and poor
+points on the ground, `ctrl` is no better, and its worst cases are larger (90th percentile
+136 m vs 56 m horizontally with 3 points, 30 m map error and the prior 50 m off).
+
 ## 6. Session, projection and occlusion (`monoplot/src/session.rs`, `project.rs`)
 
 - `Session` keeps the terrain, prior, panoramas, control points and latest solution, so

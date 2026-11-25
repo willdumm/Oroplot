@@ -1905,8 +1905,8 @@ pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
         if a.ctrl_shift > 0.0 {
             for c in &mut cases {
                 let mut r = SplitMix::new(&format!("ctrl-shift-{}", c.id));
-                let dir = r.unit() * std::f64::consts::TAU;
-                if let Some(q) = c.problem.control.last_mut() {
+                for q in &mut c.problem.control {
+                    let dir = r.unit() * std::f64::consts::TAU;
                     if let Some(w) = offset_point(terrain, q.world, a.ctrl_shift, dir, 0.0) {
                         q.world = w;
                     }

@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use geo_util::ZeroGeoid;
 use monoplot::ctrl::{
-    information_at, observability, p2p_vertical, p3p, solve_ctrl, CtrlInput, CtrlOptions,
+    information_at, observability, options_for, p2p_vertical, p3p, solve_ctrl, CtrlInput, CtrlOptions,
     HeightMode, Source,
 };
 use monoplot::horizon::{skyline_row, HorizonOptions, Panorama};
@@ -354,4 +354,19 @@ fn over_determined_noise_free_points_are_exact() {
     assert!(dh < 1e-3 && dz < 1e-3 && dor < 1e-5, "{dh} m, {dz} m, {dor}°");
     assert_eq!(r.position_priors_kept, 0);
     assert_eq!(r.priors_kept, [false; 4]);
+}
+
+/// Which solve runs follows the number of points and what else is known.
+#[test]
+fn options_follow_the_number_of_points() {
+    let height = |n, sky, h| options_for(n, sky, h).map(|o| o.height);
+    for h in [None, Some(HeightMode::Ground)] {
+        assert_eq!(height(1, true, h), None);
+        assert_eq!(height(2, false, h), None);
+        assert_eq!(height(2, true, h), Some(HeightMode::Ground));
+    }
+    assert_eq!(height(2, true, Some(HeightMode::Unknown)), None);
+    assert_eq!(height(2, true, Some(HeightMode::Prior)), Some(HeightMode::Prior));
+    assert_eq!(height(3, false, None), Some(HeightMode::Unknown));
+    assert_eq!(height(3, true, Some(HeightMode::Ground)), Some(HeightMode::Ground));
 }

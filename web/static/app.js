@@ -631,6 +631,8 @@ async function resolveHere(btn) {
       prior: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
       skyline, control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
       yaw_search_deg: 5, pitch_search_deg: 5, altitude: 'ground',
+      // Fewer points would search for the position away from the pose set by hand.
+      solver: S.control.length >= 3 ? 'auto' : 'classic',
     }, { onProgress: (m) => { prog.textContent = m; } });
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
