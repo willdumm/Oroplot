@@ -51,6 +51,9 @@ pub struct Ctrl1Options {
     /// the skyline tolerance where the skyline is near.
     pub click_px: f64,
     pub dem_sigma_m: f64,
+    /// σ (m, per axis) of a horizontal map error of the point: widens its pixel σ by this
+    /// over the distance (half of it vertically). 0 = the point is exact on the map.
+    pub map_sigma_m: f64,
     /// Coarse renders, positions per side of each site's sub-grid, seeds kept per site.
     pub sites: usize,
     pub sub: usize,
@@ -84,6 +87,7 @@ impl Default for Ctrl1Options {
             alt_sigma_m: 10.0,
             click_px: 2.0,
             dem_sigma_m: 3.0,
+            map_sigma_m: 0.0,
             sites: 37,
             sub: 5,
             keep_per_site: 8,
@@ -414,8 +418,8 @@ impl<'a> Lv<'a> {
             r.extend(self.orientation_prior(&o));
             if self.anchor.real {
                 let d = self.to_anchor(s.en, z).norm();
-                let sv = opts.click_px.hypot(opts.dem_sigma_m * f / d.max(10.0));
-                r.extend([cauchy(s.uv[0] / opts.click_px, 3.0), cauchy(s.uv[1] / sv, 3.0)]);
+                let (su, sv) = point_sigma(opts, f, d);
+                r.extend([cauchy(s.uv[0] / su, 3.0), cauchy(s.uv[1] / sv, 3.0)]);
             } else {
                 r.extend([s.uv[0] / 1e4, s.uv[1] / 1e4]);
             }
@@ -459,6 +463,12 @@ impl<'a> Lv<'a> {
         }
         Some(Cand { st: s, anchor: self.anchor, pos, o, agl, cost: j.total() })
     }
+}
+
+/// Pixel σ (horizontal, vertical) of a control point at distance `d`: click, DEM and map error.
+fn point_sigma(opts: &Ctrl1Options, f: f64, d: f64) -> (f64, f64) {
+    let px = |m: f64| opts.click_px.hypot(m * f / d.max(10.0));
+    (px(opts.map_sigma_m), px(opts.dem_sigma_m.hypot(0.5 * opts.map_sigma_m)))
 }
 
 fn orientation_prior(i: &Ctrl1Input<'_>, o: &Orientation) -> [f64; 3] {
@@ -529,9 +539,9 @@ fn joint(
             Some(p) => {
                 let (dx, dy) = (p[0] - c.px[0], p[1] - c.px[1]);
                 let d = cam.apparent_enu(c.world).norm();
-                let sv = opts.click_px.hypot(opts.dem_sigma_m * i.prior.intrinsics.fy / d.max(10.0));
+                let (su, sv) = point_sigma(opts, i.prior.intrinsics.fy, d);
                 j.point_px = dx.hypot(dy);
-                let q = (dx / opts.click_px).powi(2) + (dy / sv).powi(2);
+                let q = (dx / su).powi(2) + (dy / sv).powi(2);
                 // Student-t in two dimensions: quadratic for small errors, capped growth.
                 j.point = 6.0 * (q / 4.0).ln_1p();
                 let occ = occlusion_px(i.terrain, &cam, c.world, opts.dem_sigma_m + 2.0);
@@ -879,6 +889,20 @@ pub fn compare_joint(input: &Ctrl1Input<'_>, opts: &Ctrl1Options, cams: &[Camera
         .collect()
 }
 
+/// Polishes `cam` with [`polish_surrogate`] and keeps the result only if its exact joint cost
+/// is lower than `cam`'s (one noise level for both); the better of the two.
+pub fn refine_surrogate(input: &Ctrl1Input<'_>, opts: &Ctrl1Options, cam: &Camera) -> Option<Place> {
+    let obs = Observed::new(input.prior, input.skyline, input.solve.skyline_max_points);
+    let p = input.prior.position;
+    let cx = Ctx { input, opts, obs: &obs, prior_frame: EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0)) };
+    let agl = |c: &Camera| Some(c.position.alt - input.terrain.elevation(c.position.lon, c.position.lat)?);
+    let mut finals = vec![exact_camera(&cx, cam.clone(), agl(cam)?)?];
+    if let Some(q) = polish_surrogate(input, opts, cam, 20.0, 6) {
+        finals.extend(exact_camera(&cx, q.camera, q.agl_m));
+    }
+    rank(&cx, finals).into_iter().next()
+}
+
 /// How [`polish_exact`] weighs the data.
 #[derive(Debug, Clone, Copy)]
 pub struct ExactOptions {
@@ -1014,8 +1038,8 @@ fn polish_round(
         v.extend(orientation_prior(i, &o));
         if anchor.real {
             let d = lv.to_anchor([0.0; 2], q.alt).norm();
-            let sv = opts.click_px.hypot(opts.dem_sigma_m * obs.f / d.max(10.0));
-            v.extend([cauchy(x[0] / opts.click_px, 3.0), cauchy(x[1] / sv, 3.0)]);
+            let (su, sv) = point_sigma(opts, obs.f, d);
+            v.extend([cauchy(x[0] / su, 3.0), cauchy(x[1] / sv, 3.0)]);
         } else {
             v.extend([x[0] / 1e4, x[1] / 1e4]);
         }
@@ -1228,8 +1252,8 @@ fn surrogate_round(cx: &Ctx<'_>, cam: &Camera, radius: f64) -> Option<(Polished,
             .collect();
         v.extend(orientation_prior(i, &o));
         if i.point.is_some() {
-            let sv = opts.click_px.hypot(opts.dem_sigma_m * obs.f / d.max(10.0));
-            v.extend([cauchy(x[0] / opts.click_px, 3.0), cauchy(x[1] / sv, 3.0)]);
+            let (su, sv) = point_sigma(opts, obs.f, d);
+            v.extend([cauchy(x[0] / su, 3.0), cauchy(x[1] / sv, 3.0)]);
         } else {
             v.extend([x[0] / 1e4, x[1] / 1e4]);
         }
@@ -1411,6 +1435,17 @@ mod tests {
             let (a, b) = (q[0].as_ref().unwrap(), q[1].as_ref().unwrap());
             assert!(b.cost.total() + 10.0 < a.cost.total(), "{:?} {:?}", b.cost, a.cost);
         });
+    }
+
+    #[test]
+    fn map_error_widens_the_point_sigma_and_fades_with_distance() {
+        let exact = Ctrl1Options::default();
+        let map = Ctrl1Options { map_sigma_m: 20.0, ..exact.clone() };
+        let (su, sv) = point_sigma(&exact, 1000.0, 500.0);
+        assert!((su - 2.0).abs() < 1e-12 && (sv - 2f64.hypot(6.0)).abs() < 1e-12);
+        let (mu, mv) = point_sigma(&map, 1000.0, 500.0);
+        assert!((mu - 2f64.hypot(40.0)).abs() < 1e-9 && mv > sv && mv < mu);
+        assert!(point_sigma(&map, 1000.0, 5000.0).0 < mu / 5.0);
     }
 
     #[test]

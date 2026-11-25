@@ -111,8 +111,16 @@ untested: the rendered skyline's sampling moves with the position and makes the 
 Two things that follow: z-scores from any exact-from-truth run are biased low, and the 4-case numbers
 must not be quoted as a result.
 
-**Candidate fix (type-checks, never run):** `polish_surrogate`, a per-azimuth-bin quadratic in (e, n, z)
-fitted to 15 renders, which is smooth by construction. No bench method uses it yet.
+**Cost profile** (`POLISH_VARIANTS=profile`, n 8 per suite, one random direction per case, rotation
+re-solved, 1 m steps, 25 m): that cause is not supported on synth-air. The cost is smooth there (median
+second difference at most 0.5, 0–3 local minima and only where the valley is flat); on gp-ground 2 of 8
+cases jump by hundreds to thousands. Finer azimuths or a finer ray step change little. Why the exact
+polish stalls is therefore unknown (its height direction and its solver were not profiled).
+
+**Candidates built, dev runs pending:** `polish_surrogate`, a per-azimuth-bin quadratic in (e, n, z)
+fitted to 15 renders (bench method `ctrl1-sur`: frozen search, winner polished on all 256 skyline points
+and kept only if its exact joint cost is lower); and `ctrl1-map20`, a 20 m horizontal map error in the
+point's σ. Neither changes the frozen `ctrl1`.
 
 ## More dev results (n 40, K = 1, paired against `ctrl1` mixed; difference = `ctrl1` minus the row)
 

@@ -25,7 +25,7 @@ use monoplot::horizon::{camera_sector, render_count, skyline_row, HorizonOptions
 use monoplot::dense::{screen_at, search_dense, solve_at, DenseOptions};
 use monoplot::location::{search_location, LocationOptions};
 use monoplot::ctrl1::{
-    compare_joint, polish_exact, polish_surrogate, search_ctrl1, Ctrl1Input, Ctrl1Options, ExactOptions,
+    compare_joint, polish_exact, polish_surrogate, refine_surrogate, search_ctrl1, Ctrl1Input, Ctrl1Options, ExactOptions,
 };
 use monoplot::ctrl::{information_at, observability, solve_ctrl, CtrlInput, CtrlOptions, HeightMode, UNOBSERVABLE};
 use monoplot::project::unproject;
@@ -279,11 +279,13 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         "ctrl" => Box::new(CtrlMethod { name: "ctrl", ground: false, combo: false }),
         "ctrl-ground" => Box::new(CtrlMethod { name: "ctrl-ground", ground: true, combo: false }),
         "ctrl-combo" => Box::new(CtrlMethod { name: "ctrl-combo", ground: false, combo: true }),
-        "ctrl1" => Box::new(Ctrl1Method { name: "ctrl1", ground: false, k0: false, rank_only: false }),
-        "ctrl1-k0" => Box::new(Ctrl1Method { name: "ctrl1-k0", ground: false, k0: true, rank_only: false }),
-        "ctrl1-rank" => Box::new(Ctrl1Method { name: "ctrl1-rank", ground: false, k0: false, rank_only: true }),
-        "ctrl1-ground" => Box::new(Ctrl1Method { name: "ctrl1-ground", ground: true, k0: false, rank_only: false }),
-        "ctrl1-ground-k0" => Box::new(Ctrl1Method { name: "ctrl1-ground-k0", ground: true, k0: true, rank_only: false }),
+        "ctrl1" => Box::new(Ctrl1Method { name: "ctrl1", ground: false, k0: false, rank_only: false, map_m: 0.0, sur: false }),
+        "ctrl1-k0" => Box::new(Ctrl1Method { name: "ctrl1-k0", ground: false, k0: true, rank_only: false, map_m: 0.0, sur: false }),
+        "ctrl1-rank" => Box::new(Ctrl1Method { name: "ctrl1-rank", ground: false, k0: false, rank_only: true, map_m: 0.0, sur: false }),
+        "ctrl1-map20" => Box::new(Ctrl1Method { name: "ctrl1-map20", ground: false, k0: false, rank_only: false, map_m: 20.0, sur: false }),
+        "ctrl1-sur" => Box::new(Ctrl1Method { name: "ctrl1-sur", ground: false, k0: false, rank_only: false, map_m: 0.0, sur: true }),
+        "ctrl1-ground" => Box::new(Ctrl1Method { name: "ctrl1-ground", ground: true, k0: false, rank_only: false, map_m: 0.0, sur: false }),
+        "ctrl1-ground-k0" => Box::new(Ctrl1Method { name: "ctrl1-ground-k0", ground: true, k0: true, rank_only: false, map_m: 0.0, sur: false }),
         "vote" => Box::new(Vote { name: "vote", verify: 4, refine: true }),
         "vote-norefine" => Box::new(Vote { name: "vote-norefine", verify: 6, refine: false }),
         "vote-k8" => Box::new(Vote { name: "vote-k8", verify: 8, refine: true }),
@@ -291,10 +293,12 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 29] = [
+pub const METHOD_NAMES: [&str; 31] = [
     "ctrl1",
     "ctrl1-k0",
     "ctrl1-rank",
+    "ctrl1-map20",
+    "ctrl1-sur",
     "ctrl1-ground",
     "ctrl1-ground-k0",
     "solve-auto",
@@ -546,6 +550,10 @@ struct Ctrl1Method {
     ground: bool,
     k0: bool,
     rank_only: bool,
+    /// Horizontal map error of the point (m, σ per axis); 0 = exact.
+    map_m: f64,
+    /// Polish the winner on the skyline surrogate (all skyline points).
+    sur: bool,
 }
 
 /// Runs `f` on `p` as a ctrl1 problem; `CTRL1_*` environment variables override options.
@@ -594,7 +602,8 @@ impl Method for Ctrl1Method {
     }
     fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
         with_ctrl1(p, terrain, (self.ground, self.k0), |i, o| {
-            let r = search_ctrl1(i, &Ctrl1Options { rank_only: self.rank_only, ..o })
+            let o = Ctrl1Options { rank_only: self.rank_only, map_sigma_m: self.map_m, ..o };
+            let r = search_ctrl1(i, &o)
                 .map_err(|e| e.to_string())?;
             if std::env::var_os("CTRL1_DEBUG").is_some() {
                 eprintln!("ctrl1: {} renders, {} nodes, {} seeds", r.renders, r.nodes, r.seeds);
@@ -602,7 +611,13 @@ impl Method for Ctrl1Method {
                     eprintln!("  {:.0} m AGL, score {:.2}, delta {:.1}, {:?}", q.agl_m, q.score_px, q.delta, q.cost);
                 }
             }
-            let b = &r.places[0];
+            let mut b = r.places[0].clone();
+            if self.sur {
+                let all = SolveOptions { skyline_max_points: 100_000, ..i.solve.clone() };
+                if let Some(q) = refine_surrogate(&Ctrl1Input { solve: &all, ..*i }, &o, &b.camera) {
+                    b.camera = q.camera;
+                }
+            }
             Ok(Estimate {
                 camera: b.camera.clone(),
                 score_px: Some(b.score_px),
