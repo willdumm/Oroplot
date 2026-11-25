@@ -32,7 +32,7 @@ label's lake pixels, at the true pose:
 DEM-flat).** A 1–3 px level shift cannot explain their IoU, so the residuals were
 checked case by case. They are bimodal, not a shore raster error: most cases reach 0.7–0.96, and the rest fail
 outright. In about 6 cases the DEM's own foreground hides the whole lake (hidden fraction
-1.00, IoU 0; raising the camera 20 m recovers most of them), and 2 lakes lie 19–23 km away,
+0.43–1.00, IoU 0; raising the camera 20 m gives IoU over 0.6 in 3 of the 6), and 2 lakes lie 19–23 km away,
 outside the 12 km lake map. Both are model faults, and both were cheap to fix: 25 km map
 (25 m cells), and a lake panorama that ignores terrain nearer than 150 m (a value fixed in
 advance, not tuned). The remaining low cases are mostly slivers (under 0.5% of the image).
@@ -53,7 +53,37 @@ over photos). Round 1 of this test, before the two fixes, with 80-column masks:
 
 So at the true pose the oracle lake term was no better than the skyline at separating truth
 from nearby poses (n 80).
-@@RING2@@
+
+Rerun once after the fixes, with the prediction written first: a random 40 of the 80 photos
+(seeded order; cut from 80 for cost), and a variant in which the lake level is a nuisance
+parameter: the offset applied to the lake term's panorama, chosen from −5, 0, +5, +10 m with a
+5.5 m prior, and separate from the camera height used by the skyline. (One offset per
+photo, not per lake; most photos show one lake.) Paired difference from the skyline, 95%
+bootstrap over photos:
+
+| group | variant | IoU at truth | 30 m | 100 m | 300 m |
+|---|---|---|---|---|---|
+| all (n 40) | skyline only (share) | – | 0.69 | 0.85 | 0.94 |
+| | + lake, fixed level | 0.68 | −0.01 [−0.08, +0.05] | +0.00 [−0.02, +0.03] | +0.00 [−0.02, +0.03] |
+| | + lake, free level | 0.67 | +0.01 [−0.06, +0.08] | +0.03 [+0.00, +0.06] | 0.00 [−0.04, +0.04] |
+| far (n 20) | + lake, fixed level | 0.82 | −0.06 [−0.18, +0.07] | 0.00 [−0.04, +0.04] | +0.01 [−0.03, +0.06] |
+| | + lake, free level | 0.82 | −0.03 [−0.15, +0.11] | +0.01 [−0.03, +0.04] | 0.00 [−0.05, +0.05] |
+| rest (n 20) | + lake, fixed level | 0.46 | +0.04 [0.00, +0.09] | +0.01 [−0.02, +0.04] | 0.00 [−0.03, +0.03] |
+| | + lake, free level | 0.45 | +0.05 [+0.01, +0.10] | +0.05 [+0.02, +0.09] | 0.00 [−0.06, +0.07] |
+
+(IoU at truth is always rendered at zero level offset, so it does not show the free level's
+improvement.) The fixes raise the far lakes' median IoU at the truth to 0.82, and the
+fixed-level term is still no better than the skyline, far lakes included. A free level gives a small gain at
+100 m only (0.85 to 0.88), from the near lakes, where the level error is largest; 1 of the 6
+all-photo intervals excludes zero, just, with no correction for the number of comparisons.
+It is a hint, not a result, and it is not a reason to search with this cost.
+
+Reading: at the true pose the oracle lake term, with a fixed level, is no better than the
+skyline at separating the truth from nearby poses (n 80 before the fixes, n 40 after). This is
+a property of this cost and these DEMs (about 5 m lake-level disagreement between our DEM and
+the one that drew the masks), so it does not say lakes carry no information.
+Region overlap with a better water mask or DEM is **untested**, as is a properly
+marginalised level per lake.
 
 A search was not run: the rule written beforehand was that the truth must beat nearby
 poses first.
@@ -65,4 +95,35 @@ median IoU with the label on the 80 photos is 0.11 against 0.05 and recall 0.20 
 0.11; a quarter of photos exceed IoU 0.5 at either size. On 27 photos without a lake it
 fires on 4 (1024 px) and 6 (512 px) at threshold 0.1. Higher resolution barely helps.
 
-@@EDGES@@
+## Edge networks trained longer
+
+Labels: the photo offset of the truth-pose labels was measured first (200 photos): median
+3.2 px of a ~768 px image, 31% within 2 px. Land edges nearer than 500 m carry no
+signal (label AUC equals the same labels moved 12 px); edges beyond 10 km do. Training
+therefore uses labels registered to each photo on sky edges alone, on the 903 of 1946 photos
+that pass that gate, with land nearer than 500 m ignored. **Only 14 validation photos pass
+the gate**, so the val curve is noisy and selecting the best checkpoint on it is weak: the
+last checkpoint is used. Six photos can be memorised to F 0.93, so the model and loss fit.
+
+Dev screen: 40 photos, start perturbed by 40–400 m, share of detected CPs within 5 px of
+the truth. Intervals resample photos. The map post-processing (raw, floor, rank) was chosen on
+val, not dev; rank won by 0.005 F, which is noise on 14 photos.
+
+| map | val F | dev recall / precision | dev inliers | paired difference from pretrained tiny |
+|---|---|---|---|---|
+| oracle | – | 1 / 1 | 45% | – |
+| tiny, pretrained | 0.363 | 0.35 / 0.24 | 20.1% [11–30] | – |
+| mini (`small`), pretrained | – | 0.35 / 0.24 | 21.8% [13–32] | +1.8 [−2.5, +5.9] |
+| tiny, 600 it (autocp2, floor) | – | 0.36 / 0.40 | 18.7% [10–29] | −1.4 [−7.2, +4.4] |
+| tiny, 4000 it (last, rank) | 0.452 raw, 0.457 rank | 0.46 / 0.23 | 18.4% [11–27] | −1.7 [−8.5, +4.6] |
+| TEED, 4000 it | running | | | |
+| mini, 2600 it | queued | | | |
+| MatchED on the best | queued | | | |
+
+Tiny: val F went 0.363 → 0.447 in the first 250 iterations and stayed at 0.450–0.465 up to 4000
+(validation loss flat too), so it was not still improving at the stop. No inlier gain on dev is visible,
+and the interval allows −8 to +5 points. Recall at a fixed pixel budget rises
+over the pretrained map for land edges beyond 2 km (2–5 km 0.34 → 0.51, 5–10 km 0.34 → 0.53,
+10–20 km 0.46 → 0.68), about what the 600-iteration model already had (0.43, 0.51, 0.71); it did not
+turn into better CPs. Whether a larger model, MatchED or different labels would do better is
+untested. The held-out photos are untouched.
