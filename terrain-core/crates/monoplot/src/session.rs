@@ -2,6 +2,7 @@
 
 use crate::altitude::{self, AltitudeInput, AltitudeOptions, AltitudeResult};
 use crate::camera::{Camera, Intrinsics, Orientation};
+use crate::ctrl::{self, CtrlInput, CtrlOptions, CtrlResult, Suggestion};
 use crate::horizon::{self, HorizonOptions, Panorama};
 use crate::location::{self, LocationOptions, LocationResult};
 use crate::project::{self, LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun};
@@ -25,6 +26,10 @@ pub struct SessionOptions {
     pub horizon: HorizonOptions,
     pub solve: SolveOptions,
     pub project: ProjectOptions,
+    /// Solve with [`ctrl::solve_ctrl`] (free parameters and priors following the
+    /// information; docs/methods.md §5) instead of [`solve::solve`]. `None` (the
+    /// default) keeps the old solve.
+    pub ctrl: Option<CtrlOptions>,
 }
 
 impl Default for SessionOptions {
@@ -35,6 +40,7 @@ impl Default for SessionOptions {
             horizon: HorizonOptions::default(),
             solve: SolveOptions::default(),
             project: ProjectOptions::default(),
+            ctrl: None,
         }
     }
 }
@@ -51,6 +57,8 @@ pub struct Session {
     prior_panorama: Option<Arc<Panorama>>,
     camera_panorama: Option<Arc<Panorama>>,
     solution: Option<SolvedCamera>,
+    /// Diagnostics of the last solve with [`SessionOptions::ctrl`].
+    ctrl_result: Option<CtrlResult>,
     models: HashMap<u64, Camera>,
     next_model_id: u64,
 }
@@ -92,6 +100,7 @@ impl Session {
             prior_panorama: None,
             camera_panorama: None,
             solution: None,
+            ctrl_result: None,
             models: HashMap::new(),
             next_model_id: 1,
         })
@@ -257,6 +266,25 @@ impl Session {
             .iter()
             .map(|c| self.resolve(c))
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some(copts) = self.opts.ctrl {
+            let starts: Vec<Camera> = start.into_iter().collect();
+            let result = ctrl::solve_ctrl(
+                &CtrlInput {
+                    terrain: &self.terrain,
+                    prior: &self.prior_camera,
+                    sigma: self.prior.sigma,
+                    control: &control,
+                    skyline: &self.skyline,
+                    horizon: &self.opts.horizon,
+                    solve: &self.opts.solve,
+                    starts: &starts,
+                },
+                &copts,
+            )?;
+            let solved = result.solved.clone();
+            self.ctrl_result = Some(result);
+            return Ok(self.solution.insert(solved));
+        }
         let pano = (!self.skyline.is_empty()).then(|| self.prior_panorama());
         let input = SolveInput {
             prior: &self.prior_camera,
@@ -343,6 +371,24 @@ impl Session {
         )?;
         self.solution = Some(result.solved.clone());
         Ok(result)
+    }
+
+    /// Diagnostics of the last solve with [`SessionOptions::ctrl`]: the source of the pose,
+    /// data-only and posterior σ, the weakest position direction and the priors kept.
+    pub fn ctrl_result(&self) -> Option<&CtrlResult> {
+        self.ctrl_result.as_ref()
+    }
+
+    /// Where one more control point would shrink the largest position uncertainty most
+    /// (after a solve with [`SessionOptions::ctrl`]).
+    pub fn suggest_control_point(&self) -> Option<Suggestion> {
+        let r = self.ctrl_result.as_ref()?;
+        ctrl::suggest_point(
+            &r.solved.camera,
+            &self.terrain,
+            &r.information,
+            self.opts.solve.pixel_sigma,
+        )
     }
 
     /// Removes all correspondences (the solution is kept).

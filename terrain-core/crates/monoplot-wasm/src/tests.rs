@@ -399,3 +399,80 @@ fn unproject_hits_ground_and_misses_sky() {
     let r = run(&c, "unproject", json!({"camera": camera(Some(0.0), 70.0), "px": [256.0, 170.0]})).unwrap();
     assert!(r["hit"].is_null(), "{r}");
 }
+
+/// Control points picked from a camera 1.2 km from the prior.
+fn misplaced_camera_with_points() -> (Core, Value, Vec<Value>) {
+    let c = core();
+    let mut truth = camera(Some(40.0), -8.0);
+    truth["lon"] = json!(LON - 900.0 / (111_195.0 * LAT.to_radians().cos()));
+    truth["lat"] = json!(LAT + 800.0 / 111_195.0);
+    let control = [[70.0, 250.0], [256.0, 320.0], [440.0, 270.0], [330.0, 215.0]]
+        .iter()
+        .filter_map(|px| {
+            let r = run(&c, "unproject", json!({"camera": truth, "px": px})).unwrap();
+            let h = &r["hit"];
+            (!h.is_null()).then(|| {
+                json!({"px": px, "lon": h["lon"], "lat": h["lat"], "alt": h["alt"]})
+            })
+        })
+        .collect();
+    (c, truth, control)
+}
+
+#[test]
+fn control_points_place_a_misplaced_camera() {
+    let (c, truth, control) = misplaced_camera_with_points();
+    assert_eq!(control.len(), 4);
+    let solve = |extra: Value| {
+        let mut args = json!({"prior": camera(Some(55.0), 0.0), "skyline": [],
+                              "control": control, "yaw_search_deg": 25.0});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        run(&c, "solve", args).unwrap()
+    };
+    let off_m = |r: &Value| {
+        let d = |k: &str| r["camera"][k].as_f64().unwrap() - truth[k].as_f64().unwrap();
+        (d("lon") * LAT.to_radians().cos()).hypot(d("lat")) * 111_195.0
+    };
+    let r = solve(json!({}));
+    assert_eq!(r["solver"], json!("points"));
+    assert_eq!(r["inliers"], json!(4));
+    assert!(off_m(&r) < 20.0, "off by {} m: {r}", off_m(&r));
+    assert!((r["moved_m"].as_f64().unwrap() - 1204.0).abs() < 25.0, "{r}");
+    assert!(r["position_sigma_m"].as_f64().unwrap() > 0.0);
+    let r = solve(json!({"solver": "classic"}));
+    assert_eq!(r["solver"], json!("classic"));
+    assert!(off_m(&r) > 500.0, "off by {} m: {r}", off_m(&r));
+    let mut one = json!({"prior": camera(Some(55.0), 0.0), "skyline": [],
+                         "control": [control[0]]});
+    let r = run(&c, "solve", one.clone()).unwrap();
+    assert_eq!(r["solver"], json!("classic"));
+    one["solver"] = json!("bogus");
+    assert!(run(&c, "solve", one).is_err());
+}
+
+/// Two points place a camera on the ground only with the skyline.
+#[test]
+fn two_control_points_need_the_skyline() {
+    let (c, truth, control) = misplaced_camera_with_points();
+    let rows = run(&c, "render", json!({"camera": truth})).unwrap();
+    let skyline: Vec<[f64; 2]> = rows["skyline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .step_by(4)
+        .filter_map(|(x, v)| v.as_f64().map(|y| [x as f64 + 0.5, y]))
+        .collect();
+    assert!(skyline.len() > 60, "{} skyline points", skyline.len());
+    let mut args = json!({"prior": camera(Some(55.0), 0.0), "skyline": skyline,
+                          "control": control[..2], "yaw_search_deg": 25.0});
+    let r = run(&c, "solve", args.clone()).unwrap();
+    assert_eq!(r["solver"], json!("points"));
+    let d = |k: &str| r["camera"][k].as_f64().unwrap() - truth[k].as_f64().unwrap();
+    let off = (d("lon") * LAT.to_radians().cos()).hypot(d("lat")) * 111_195.0;
+    assert!(off < 60.0, "off by {off} m: {r}");
+    args["skyline"] = json!([]);
+    assert_eq!(run(&c, "solve", args).unwrap()["solver"], json!("classic"));
+}

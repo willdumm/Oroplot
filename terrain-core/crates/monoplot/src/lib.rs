@@ -3,6 +3,7 @@
 
 pub mod altitude;
 pub mod camera;
+pub mod ctrl;
 pub mod horizon;
 pub mod lm;
 pub mod location;

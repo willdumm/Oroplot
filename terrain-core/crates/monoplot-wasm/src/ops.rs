@@ -3,6 +3,7 @@
 use crate::store::{StoreSource, TileStore};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
 use monoplot::altitude::{AltitudeOptions, HEIGHT_LADDER_M};
+use monoplot::ctrl::{self, HeightMode};
 use monoplot::location::LocationOptions;
 use nalgebra::Vector3;
 use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
@@ -374,7 +375,33 @@ impl Core {
             .and_then(Value::as_f64)
             .filter(|r| *r > 0.0)
             .map(|r| r.min(MAX_LOCATION_RADIUS_M));
-        let location_searched = radius.is_some();
+        // Enough control points determine the pose by themselves, so they replace the
+        // searches; with two, a search that was asked for is run instead.
+        let height_known = match (altitude_mode, prior_json.alt) {
+            (Some("search"), _) => Some(HeightMode::Unknown),
+            (_, Some(_)) => Some(HeightMode::Prior),
+            (Some("ground"), None) => Some(HeightMode::Ground),
+            _ => None,
+        };
+        opts.ctrl = match args.get("solver").and_then(Value::as_str) {
+            None | Some("auto") if control.len() == 2 && radius.is_some() => None,
+            None | Some("auto") => {
+                ctrl::options_for(control.len(), !skyline.is_empty(), height_known)
+            }
+            Some("classic") => None,
+            Some(s) => return Err(format!("unknown solver {s:?}")),
+        };
+        let use_ctrl = opts.ctrl.is_some();
+        if let (Some(c), Some(r)) = (opts.ctrl.as_mut(), radius) {
+            c.radius_m = r;
+        }
+        let location_searched = radius.is_some() || use_ctrl;
+        let search_height = if let Some(c) = opts.ctrl {
+            radius = None;
+            c.height == HeightMode::Unknown
+        } else {
+            search_height
+        };
         // A search that lacked a few tiles despite the prefetch is rerun after the tile
         // round; the rerun (same arguments) starts where the search ended and only polishes.
         let key = args.to_string();
@@ -421,7 +448,7 @@ impl Core {
         session.set_skyline(skyline);
         let ground = terrain.elevation(lon, lat).unwrap_or(ground);
         let prior_alt = session.prior_camera().position.alt;
-        if radius.is_some() || (search_height && hint.is_none()) {
+        if radius.is_some() || use_ctrl || (search_height && hint.is_none()) {
             // Every tile round reruns the search, so first ask for the tiles it can see
             // (the margin allows for the view moving as the pose is solved): a coarse
             // render each from the prior at the lowest and the highest height searched,
@@ -468,8 +495,13 @@ impl Core {
             }
         }
         session.add_correspondences(&corr);
+        let mut weakest_m = None;
         let mut debug_trials: Vec<[f64; 7]> = Vec::new();
-        let solved = if let Some(radius_m) = radius {
+        let solved = if use_ctrl {
+            let solved = session.solve().map_err(|e| e.to_string())?.clone();
+            weakest_m = session.ctrl_result().map(|r| r.weakest.sigma_m);
+            solved
+        } else if let Some(radius_m) = radius {
             let mut heights_agl = if search_height {
                 LOCATION_HEIGHTS_M.to_vec()
             } else {
@@ -505,7 +537,7 @@ impl Core {
         } else {
             session.refine(&corr).map_err(|e| e.to_string())?.clone()
         };
-        if (radius.is_some() || search_height) && self.wanted_count() > 0 {
+        if !use_ctrl && (radius.is_some() || search_height) && self.wanted_count() > 0 {
             *self.last_search.lock().unwrap() = Some((key, solved.camera.position));
         }
         // Moved from the photo's own prior, also across a polishing rerun.
@@ -534,6 +566,8 @@ impl Core {
             "height_searched": search_height,
             "location_searched": location_searched,
             "moved_m": moved_m,
+            "solver": if use_ctrl { "points" } else { "classic" },
+            "position_sigma_m": weakest_m,
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),
         }))
     }
