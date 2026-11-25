@@ -710,9 +710,9 @@ fn polish_audit(a: &Args, cases: &[Case], terrain: &Terrain, path: &Path) -> Res
                 continue;
             }
             let solvers: &[&str] = if data == "obs" {
-                &["base", "base-all", "base-all-hi", "x", "x-all", "x-all-hi", "x-est", "x-est-dem0", "x-est-alt", "x-est-k0", "base-disp", "x-est-disp", "x-est-fb", "x-est-fb-k0", "sur-est", "sur-est-disp", "sur-est-fb", "sur-est-k0", "sur-est-hi", "sur-est-fb-k0"]
+                &["base", "base-all", "base-all-hi", "x", "x-all", "x-all-hi", "x-est", "x-est-dem0", "x-est-alt", "x-est-k0", "base-disp", "x-est-disp", "x-est-fb", "x-est-fb-k0", "sur-est", "sur-est-disp", "sur-est-fb", "sur-est-k0", "sur-est-hi", "sur-est-fb-k0", "base-all-disp", "sur", "sur-disp"]
             } else {
-                &["base", "base-all", "x", "x-est", "x-est-dem0", "x-est-alt", "x-est-k0", "base-disp", "x-est-disp", "x-est-fb", "sur-est", "sur-est-disp", "sur-est-fb", "sur-est-k0", "sur-est-hi"]
+                &["base", "base-all", "x", "x-est", "x-est-dem0", "x-est-alt", "x-est-k0", "base-disp", "x-est-disp", "x-est-fb", "sur-est", "sur-est-disp", "sur-est-fb", "sur-est-k0", "sur-est-hi", "base-all-disp", "sur", "sur-disp"]
             };
             for &v in solvers {
                 if only.as_ref().is_some_and(|o| !o.split(',').any(|q| q == format!("{data}:{v}"))) {

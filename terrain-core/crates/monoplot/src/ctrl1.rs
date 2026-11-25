@@ -1094,8 +1094,8 @@ fn quad(u: [f64; 3]) -> [f64; 10] {
 /// Polishes on a smooth surrogate of the skyline instead of on renders: the skyline of every
 /// azimuth bin as a quadratic in (east, north, up), least-squares fitted to 15 full renders
 /// around the pose (a central composite design of half-width `radius_m`), recentred where
-/// the solve ends. A render's sampling noise moves with the position and gives the exact cost
-/// many small local minima; the fit averages it.
+/// the solve ends. It was built to average out sampling noise that moves with the position,
+/// but the profiled exact cost was smooth on synth-air: why it helps is untested.
 pub fn polish_surrogate(
     input: &Ctrl1Input<'_>,
     opts: &Ctrl1Options,

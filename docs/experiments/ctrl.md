@@ -354,9 +354,10 @@ dev at K = 3 (83–87%); at K = 2 synth-air `ctrl` is lower (37% vs 60% dev, CIs
    (synth-air), 77% / 70% horiz + yaw (gp-ground); `ctrl-ground` (the locus) is as good on the
    ground (70% / 73%) at 5–7 s. A GPS altitude lifts plain `ctrl` to 80% on both suites.
    Without the skyline, K = 2 is undetermined (0–13%; Fisher ∞), as predicted.
-3. **K = 1 (corrected by [ctrl1.md](ctrl1.md): the audit below was incomplete, and "information limit" is not shown).** Original text: no gain over `combo`/`location`. `ctrl` 27% (synth-air), `ctrl-combo` 40%
-   (= `combo`), `location` 50% at 30 s. The failures are mostly ambiguity, so this is an
-   information limit for one CP and a skyline, not a solver bug.
+3. **K = 1 (replaced by [ctrl1.md](ctrl1.md)).** The old claim here, "no gain, an information limit",
+   is withdrawn: `ctrl-combo`'s place search never saw the point. A search that uses it (`ctrl1`) gains, over its
+   own K = 0, +22 (+10..+35) on gp-ground held-out (dev +10, −5..+25) and +10 (−3..+24) on synth-air
+   held-out (not shown). A point 30 m wrong on the map is worse than none (dev).
 4. **K = 0: keep `combo`/`location`.** `ctrl` 10–13%, all search failures.
 5. **Outliers behave as the constraint table predicts.** K = 4 with one wrong point: with the
    skyline 87% (synth-air), without it 27% (detectable, not identifiable), *unless* the ground
@@ -379,9 +380,10 @@ From the results above (dev and held-out, n 30) and the Fisher table:
   `ctrl-ground` 70–73%); otherwise seed it with `combo`'s places (`ctrl-combo` 60–77%). With a
   trusted GPS altitude plain `ctrl` is enough (80%). Without a skyline, 2 CPs do not determine
   the pose: say so in the UI and ask for a third.
-- **K ≤ 1 (the K = 1 part is provisional, its "ambiguous (an information limit)" reason is withdrawn; see [ctrl1.md](ctrl1.md)): keep the old path** (`combo`, or `location` when 30 s is acceptable). `ctrl` adds
-  nothing at K = 0, and at K = 1 `ctrl-combo` only equals `combo`: one CP and a skyline are
-  ambiguous (an information limit, not a search bug). Ask for more points.
+- **K = 0: keep the old path** (`combo`, or `location` when 30 s is acceptable). `ctrl` adds nothing.
+- **K = 1: ask for a second and third point first.** If one is all there is, `ctrl1` (about 11–15 s) is an
+  option for a point known to be exact on the map; it is not a default, because a 30 m map error makes it worse than no point and
+  the app cannot see that error. See [ctrl1.md](ctrl1.md).
 - **`HeightMode::Ground` for hand-held photos** (the web's default case: someone standing
   on the terrain), `eye_height_m` 1.6, `ground_sigma_m` 3. It also identifies a single bad CP
   among 4 without a skyline (77% vs 27%). Use `Prior` when a GPS altitude is present and

@@ -1,7 +1,16 @@
 # Experiment `ctrl1`: what one control point adds to a skyline
 
-**Status: dev results only (n 40 per suite); the held-out runs are in progress and have not
-been looked at. They will be reported separately from dev, never pooled. Raw outputs: `/tank/data/scratch/round2/ctrl1/` (`HANDOFF.md`, `PREDICTIONS.md`).**
+**Status: finished. Dev (n 40 per suite) and held-out (n 59 / 60, read once after the freeze) are
+reported separately and never pooled. Raw outputs: `/tank/data/scratch/round2/ctrl1/` (`PREDICTIONS.md`).**
+
+## Answer: does one point help?
+
+On the ground photos, yes, if the point is right; from the air it is not shown. `ctrl1` minus its own
+K = 0 (same code, point hidden): gp-ground held-out **+22 (+10..+35)**, dev +10 (−5..+25); synth-air
+held-out +10 (−3..+24), dev +10 (−8..+28). It is fragile: with the map point 30 m off (dev only, not
+run on held-out) success falls to 22% / 15%, **below no point at all** (45% / 40%). Widening the point's
+σ for a map error (`ctrl1-map20`) recovers part of that, at a cost on exact points, and still shows no
+gain over K = 0. All the points here are exact on the map with 2 px of click noise, which is optimistic.
 
 Code: `terrain-core/crates/monoplot/src/ctrl1.rs`; bench methods `ctrl1`, `ctrl1-k0` (point
 hidden, same renders and solves; more seed nodes because of its yaw grid), `ctrl1-rank` (point
@@ -33,6 +42,38 @@ cases (bootstrap 95%; wins/losses, exact sign test).
 
 No method is separated from `ctrl1` at n 40. Median time (quiet machine, single thread):
 `ctrl1` 14.9 / 10.9 s, `ctrl1-k0` 34.8 / 32.8 s, `ctrl-combo` 10.1 / 7.9 s, `location` 29 / 27 s.
+
+## Held-out results (n 59 synth-air, 60 gp-ground; read once)
+
+Frozen before opening (dev6 `ctrl1` from the final binary equals dev1 on all 80 rows). One synth-air case
+(`air-0023`) has no usable point and is dropped from every row. The last two rows ran without `--ctrl`; same
+case ids and offsets. Median wall times of the held-out runs are from a loaded machine; CPU medians
+(synth-air / gp-ground): `ctrl1` 13.5 / 10.8 s, `ctrl1-k0` 40.8 / 37.9, `ctrl1-rank` 37.7 / 37.8,
+`ctrl-combo` 13.1 / 9.2, `location` (K = 1) 30.6 / 31.9.
+
+| method | synth-air (full) | `ctrl1` minus it | gp-ground (horiz + yaw) | `ctrl1` minus it |
+|---|---|---|---|---|
+| `ctrl1` | 53% (40–65), 17.9 m | | 52% (39–64), 28.9 m | |
+| `ctrl1-k0` | 42% (31–55), 31.3 m | +10 (−3..+24), 12/6 | 30% (20–43), 45.5 m | **+22 (+10..+35)**, 15/2, p 0.002 |
+| `ctrl-combo` | 36% (25–48) | **+17 (+3..+31)**, 14/4 | 42% (30–54) | +10 (−3..+23), 11/5 |
+| `combo-ctrl` | 42% (31–55) | +10 (−3..+24), 12/6 | 37% (26–49) | **+15 (+3..+27)**, 12/3 |
+| `location` (K = 1) | 41% (29–53) | +12 (−2..+25), 12/5 | 43% (32–56) | +8 (−2..+18), 8/3 |
+| `ctrl1-rank` | 47% (35–60) | +5 (−7..+17), 8/5 | 32% (21–44) | **+20 (+7..+33)**, 15/3 |
+| `combo` (K = 1) | 31% (20–43) | **+22 (+5..+39)** | 27% (17–39) | **+25 (+12..+38)** |
+| `location`, no point | 25% (16–38) | **+27 (+14..+41)** | 25% (16–37) | **+27 (+15..+38)** |
+| `combo`, no point | 27% (17–40) | **+25 (+10..+42)** | 22% (13–34) | **+30 (+17..+43)** |
+
+- `ctrl1` minus `ctrl1-k0` is the only comparison that isolates the point; it was the primary one.
+  The secondary rows are many and not corrected for multiplicity. Part of the gain over `combo` and
+  `location` without a point is the search, not the point.
+- The two suites and splits disagree on size: gp-ground +22 held-out against +10 dev. The intervals
+  overlap; the dev one includes 0.
+- Dev, the same rows (synth-air / gp-ground, `ctrl1` minus the row): `ctrl1-rank` +12 (−5..+30) / 0
+  (−15..+15); `combo-ctrl` −2 (−15..+10) / +8 (−8..+22); `combo` (K = 1) +10 (−8..+28) / +18 (+2..+32);
+  `location`, no point +32 (+15..+50) / +15 (−2..+32); `combo`, no point +20 (0..+38) / +20 (+2..+38).
+  `combo-ctrl` beat `ctrl1` by a hair on synth-air dev (58% vs 55%) and lost by 10 on held-out: noise, at
+  this n. P12 (+10 each; rank-only between K = 0 and K = 1) was right on synth-air and too small on gp-ground.
+- The `--joint` audit below was not run on held-out.
 
 ## Audit of the failures (oracle: the truth is polished with the same cost)
 
@@ -82,7 +123,7 @@ cost of the 58 m-off polished pose is 0.893, of the truth 0.904: the data cannot
 apart, and a skyline point adds little to a skyline. Moving the test's point nearer is what made the
 other test pass; both are kept.
 
-## Task A: why the truth-polished pose misses the bars (dev, oracle start; IN PROGRESS)
+## Task A: why the truth-polished pose misses the bars (dev, oracle start)
 
 Everything in this section starts from the true pose, so it is an oracle. Per-case decomposition of
 the frozen polish (`dec.py` over the dev `--joint` files; K = 1, n 40):
@@ -117,10 +158,74 @@ second difference at most 0.5, 0–3 local minima and only where the valley is f
 cases jump by hundreds to thousands. Finer azimuths or a finer ray step change little. Why the exact
 polish stalls is therefore unknown (its height direction and its solver were not profiled).
 
-**Candidates built, dev runs pending:** `polish_surrogate`, a per-azimuth-bin quadratic in (e, n, z)
-fitted to 15 renders (bench method `ctrl1-sur`: frozen search, winner polished on all 256 skyline points
-and kept only if its exact joint cost is lower); and `ctrl1-map20`, a 20 m horizontal map error in the
-point's σ. Neither changes the frozen `ctrl1`.
+**Surrogate audit** (`--polish-audit`, n 40 per suite, dev). The surrogate (`polish_surrogate`) is a per-azimuth-bin
+quadratic in (e, n, z) fitted to 15 renders. "base" is the frozen polish. **Both start at the truth (oracle), which is
+favourable to both**; the second number starts 25 m off it, which still gives the right basin. The surrogate arm
+also uses all skyline points (median 256 on synth-air, 296 on gp-ground) against at most 96, and measured Student-t
+weights against a 3 px Cauchy. Solver, points and weights are confounded in this table; the ablation below separates
+the points, not the weights.
+
+| suite | start | base pass | surrogate pass | difference (paired) | horiz median, base / sur |
+|---|---|---|---|---|---|
+| synth-air | truth | 23/40 | 34/40 | **+28 (+10..+45)**, 13/2 | 15.8 / 5.8 m |
+| synth-air | 25 m off | 19/40 | 32/40 | **+32 (+18..+50)**, 14/1 | 22.0 / 9.9 m |
+| gp-ground | truth | 24/40 | 29/40 | +12 (−2..+28), 8/3 | 26.8 / 18.8 m |
+| gp-ground | 25 m off | 23/40 | 29/40 | +15 (0..+30), 9/3 | 24.5 / 21.4 m |
+
+- **Per-case z** (median, bootstrap 95%; calibrated 2-D is about 0.83): synth-air obs surrogate 0.77 (0.59–1.15),
+  sim 1.22 (0.85–1.36); gp-ground sim 1.16 (0.80–1.24), **obs 5.00 (2.62–6.46)**. `base`'s z is against the exact
+  cost's σ, not its own, so it is not a calibration figure.
+- **sim vs obs on gp-ground** (sim = our DEM's skyline + 1.5 px, no DEM mismatch): surrogate 40/40 vs 29/40 (obs minus sim
+  −28, −40..−15; horiz −20 m in sim's favour, −25..−15), base 37/40 vs 24/40 (33 points, 17..50). So on the ground DEM
+  mismatch, not the polish, is the remaining error at K = 1; P20 was right. On synth-air the surrogate is 34 in both.
+- **Huge z** (> 10, the means are dominated by them and are not used). Synth-air from the truth: 3 obs cases,
+  whose ends cost 3–8 *less* than the truth, with Mahalanobis² of thousands: the local quadratic covariance is far too thin
+  in one direction, so z overstates the error (a curved valley or a bad surrogate Hessian; not separated). From 25 m off: 5 of 6 end *above* the
+  truth's cost (two cameras at 5.6 and 29.5 m AGL with measured σ of 22 and 16 px, neff 0.1–0.2): **real local minima
+  of the surrogate**; convergence reports true. Gp-ground obs: every case > 10 costs at least 1 less than the truth from the truth,
+  and 7 of 8 from 25 m off: DEM mismatch; about half with neff < 0.25.
+- From truth and from 25 m off the surrogate ends < 5 m apart in 22/40 (obs and sim, synth-air; 55%), so P25's 70% is wrong; its pass
+  rate barely changes with the start (34 vs 32, gp-ground 29 vs 29).
+- The noise-free (`clean`) audit: base 38–39/40, surrogate 39–40/40. Both solvers are right on clean data.
+- End to end the gain is smaller (below): the search's start is not the truth, and refinement helps only cases already in the right valley.
+
+**Surrogate or more points?** Ablation (`abl7` against the `pol5` rows; dev, n 40 per suite, same ids and cases,
+observed data). **Oracle start**: every row starts at the truth or 25 m off it, so this says nothing about finding
+the place. Passes out of 40:
+
+| suite | start | frozen, 96 | frozen, all | surrogate, 96 | surrogate, all |
+|---|---|---|---|---|---|
+| synth-air | truth | 23 | 25 | 31 | 34 |
+| synth-air | 25 m off | 19 | 23 | 29 | 32 |
+| gp-ground | truth | 24 | 23 | 29 | 29 |
+| gp-ground | 25 m off | 23 | 21 | 29 | 29 |
+
+Paired differences in points (bootstrap 95%; wins/losses):
+
+| suite | start | surrogate − frozen, 96 | surrogate − frozen, all | all − 96, frozen | all − 96, surrogate |
+|---|---|---|---|---|---|
+| synth-air | truth | **+20 (+2..+38)**, 11/3 | **+22 (+8..+38)**, 10/1 | +5 (−5..+15), 3/1 | +8 (−2..+20), 4/1 |
+| synth-air | 25 m off | **+25 (+10..+40)**, 11/1 | **+22 (+8..+38)**, 10/1 | **+10 (+2..+20)**, 4/0 | +8 (0..+18), 3/0 |
+| gp-ground | truth | +12 (−2..+28), 7/2 | +15 (0..+30), 8/2 | −2 (−15..+10), 3/4 | 0 (−12..+12), 3/3 |
+| gp-ground | 25 m off | +15 (0..+30), 9/3 | **+20 (+5..+35)**, 9/1 | −5 (−15..+5), 1/3 | 0 (0..0), 0/0 |
+
+- **Most of the gain is not the extra points.** At equal point counts the surrogate arm is still 12–25 points ahead.
+  On synth-air extra points may add a smaller part (+5..+10; one of four intervals excludes 0); on gp-ground
+  they show none. "0 (0..0)" only means that the same 29 cases pass; the poses differ.
+- **Whether it is the smoothing is not settled.** The surrogate arm also has measured Student-t weights, its own
+  recentring and 6 rounds. Smoothing and weights were not varied apart, and the profile above found no bumps on
+  synth-air that smoothing would need to remove. So: smoothing, weights, or both; untested.
+- **It survives the 25 m start.** The differences there are as large as from the truth. Both arms lose 2–4 cases on
+  synth-air; on gp-ground the surrogate arm loses none net (4 cases gained, 4 lost). The ends agree to < 5 m in
+  only 23 / 22 of 40 (96 / all) on synth-air and 17 / 14 on gp-ground (frozen: 25 / 21 and 28 / 32), so it is the
+  pass rate that survives, not the exact end.
+- On gp-ground the passes are gained near the bar: the median paired change in horizontal error, surrogate minus
+  frozen, is −0.8 m (−9.2..+2.7) at 96 points and −5.7 m (−10.7..−2.2) at all, and from 25 m off neither is
+  separated from 0. On synth-air it is −5 to −10 m, separated in all four comparisons.
+- P29: `base-all` on synth-air, +3 cases predicted, +2 seen: right. The surrogate at 96 points, half of the +11 predicted,
+  +8 seen (points then add 3): the split was wrong in the point estimate, though half is inside the interval.
+  P17 (all points: synth-air +3, gp-ground 0) was written for this comparison: +2 / −1.
+- Sixteen comparisons, not corrected for multiplicity; dev only, nothing was decided on it.
 
 ## More dev results (n 40, K = 1, paired against `ctrl1` mixed; difference = `ctrl1` minus the row)
 
@@ -141,3 +246,18 @@ point's σ. Neither changes the frozen `ctrl1`.
   irrelevant to success.
 - K = 0 audit: synth-air ok 18, search 3, far 6, near 6, truth fails too 7; gp-ground ok 16,
   search 5, far 1, near 2, truth fails too 16.
+
+## Variants, decided on dev (n 40, paired, rules written before the runs)
+
+| variant | synth-air | gp-ground | rule |
+|---|---|---|---|
+| `ctrl1-sur` minus `ctrl1`, end to end | 55 → 68%, +12 (0..+25), 6/1, p 0.13 | 50 → 48%, −2 (−10..+5), 1/2 | not met (P27: an interval that excludes 0 on one suite and ≥ 0 on the other) |
+| its extra CPU per case (mean) | 10.1 s (9.0..11.1) | 8.9 s (8.0..9.9) | P28 right |
+| `ctrl1-map20` minus `ctrl1`, exact points | −8 (−18..0) | −10 (−22..0) | not met (P26: loss < 5) |
+| `ctrl1-map20` minus `ctrl1`, 30 m shift | 22 → 38%, **+15 (+2..+28)** | 15 → 35%, **+20 (+10..+32)** | met |
+| `ctrl1-map20` at the 30 m shift minus K = 0 | 38 vs 45%, −8 (−25..+10) | 35 vs 40%, −5 (−20..+10) | no gain from the point |
+
+Both fail their rule, so neither had a held-out run, and both are dev-only and exploratory. `map20` costs
+no time (−0.3 / −0.1 s). With a map error of 30 m, `map20` makes one point roughly neutral; it does not make it help.
+The 20 m was not tuned; 10 m or a heavier-tailed point cost is untested. `ctrl1-sur` is +10 s for a synth-air gain
+whose interval touches 0: untested at larger n rather than disproved.
