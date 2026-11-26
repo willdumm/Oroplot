@@ -169,7 +169,13 @@ impl Core {
                 .iter()
                 .position(|s| s.cfg == cfg)
                 .map(|i| old.swap_remove(i));
-            let store = reused.map_or_else(|| Arc::new(TileStore::new(capacity)), |s| s.store);
+            let store = reused.map_or_else(
+                || {
+                    let encoding = Encoding::parse(&cfg.encoding_or_default()).unwrap_or_default();
+                    Arc::new(TileStore::new(capacity, encoding))
+                },
+                |s| s.store,
+            );
             slots.push(Slot { cfg, store });
         }
         self.terrain = None;

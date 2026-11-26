@@ -3,6 +3,11 @@
 //! The engine is synchronous but tiles arrive asynchronously, so a lookup that
 //! misses records the tile in a "wanted" set and reports the tile as absent.
 //! The host fetches the wanted tiles, adds them and reruns the operation.
+//!
+//! A tile is decoded when it is added, so that decoding overlaps the host's
+//! wait for the other tiles of the round instead of running after it. The
+//! decoded tile is handed to the first lookup; later lookups (after the
+//! terrain's decoded-tile cache has dropped it) decode the stored bytes again.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -16,25 +21,44 @@ struct Inner {
     /// Insertion order, for FIFO eviction.
     order: VecDeque<TileId>,
     wanted: HashSet<TileId>,
+    /// Tiles decoded on arrival and not yet looked up, oldest first.
+    decoded: VecDeque<(TileId, ElevationTile)>,
 }
+
+/// Most tiles kept decoded ahead of their first lookup (1 MiB each at 512 px).
+/// A round fetches at most a few hundred tiles, and its rerun looks them up.
+const DECODED_AHEAD: usize = 256;
 
 pub struct TileStore {
     capacity: usize,
+    encoding: Encoding,
     inner: Mutex<Inner>,
 }
 
 impl TileStore {
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(capacity: usize, encoding: Encoding) -> Self {
         Self {
             capacity: capacity.max(1),
+            encoding,
             inner: Mutex::new(Inner::default()),
         }
     }
 
     /// Adds an encoded WebP tile; empty `bytes` records that the tile does not exist.
     pub fn add(&self, id: TileId, bytes: &[u8]) {
+        // A tile that fails to decode is kept encoded; its lookup reports the error.
+        let decoded = (!bytes.is_empty())
+            .then(|| decode_dem_image(bytes, self.encoding).ok())
+            .flatten();
         let mut s = self.inner.lock().unwrap();
         s.wanted.remove(&id);
+        s.decoded.retain(|(d, _)| *d != id);
+        if let Some(tile) = decoded {
+            s.decoded.push_back((id, tile));
+            if s.decoded.len() > DECODED_AHEAD {
+                s.decoded.pop_front();
+            }
+        }
         let value = (!bytes.is_empty()).then(|| Arc::new(bytes.to_vec()));
         if s.tiles.insert(id, value).is_none() {
             s.order.push_back(id);
@@ -43,6 +67,7 @@ impl TileStore {
             match s.order.pop_front() {
                 Some(old) => {
                     s.tiles.remove(&old);
+                    s.decoded.retain(|(d, _)| *d != old);
                 }
                 None => break,
             }
@@ -79,6 +104,7 @@ pub struct StoreSource {
     pub store: Arc<TileStore>,
     pub min_zoom: u8,
     pub max_zoom: u8,
+    /// Must match the store's encoding.
     pub encoding: Encoding,
     /// Edge length of the stored tiles (256 or 512).
     pub tile_size: u32,
@@ -98,20 +124,27 @@ impl TileSource for StoreSource {
     }
 
     fn fetch(&self, id: TileId) -> Result<Option<ElevationTile>, TerrainError> {
-        let bytes = {
+        let (bytes, decoded) = {
             let mut s = self.store.inner.lock().unwrap();
-            match s.tiles.get(&id) {
-                Some(b) => b.clone(),
-                None => {
-                    s.wanted.insert(id);
-                    return Ok(None);
-                }
-            }
+            let Some(b) = s.tiles.get(&id).cloned() else {
+                s.wanted.insert(id);
+                return Ok(None);
+            };
+            let decoded = s
+                .decoded
+                .iter()
+                .position(|(d, _)| *d == id)
+                .and_then(|i| s.decoded.remove(i))
+                .map(|(_, t)| t);
+            (b, decoded)
         };
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        let tile = decode_dem_image(&bytes, self.encoding)?;
+        let tile = match decoded {
+            Some(t) => t,
+            None => decode_dem_image(&bytes, self.encoding)?,
+        };
         if tile.size != self.tile_size {
             return Err(TerrainError::Decode(format!(
                 "tile {id:?} is {}px, expected {}px",
@@ -128,7 +161,7 @@ mod tests {
 
     #[test]
     fn miss_records_wanted_and_add_clears_it() {
-        let store = Arc::new(TileStore::new(10));
+        let store = Arc::new(TileStore::new(10, Encoding::Terrarium));
         let src = StoreSource {
             store: store.clone(),
             min_zoom: 0,
@@ -148,7 +181,7 @@ mod tests {
 
     #[test]
     fn evicts_oldest_beyond_capacity() {
-        let store = TileStore::new(3);
+        let store = TileStore::new(3, Encoding::Terrarium);
         for x in 0..5 {
             store.add(TileId::new(5, x, 0), &[]);
         }
@@ -159,8 +192,34 @@ mod tests {
     }
 
     #[test]
+    fn tile_decoded_on_add_is_handed_to_the_first_lookup() {
+        let store = Arc::new(TileStore::new(10, Encoding::Terrarium));
+        let src = StoreSource {
+            store: store.clone(),
+            min_zoom: 0,
+            max_zoom: 12,
+            encoding: Encoding::Terrarium,
+            tile_size: 512,
+        };
+        let tile = ElevationTile {
+            size: 512,
+            data: (0..512 * 512).map(|i| (i % 4000) as f32 - 100.0).collect(),
+        };
+        let bytes = terrain::tile::encode_dem_png(&tile, Encoding::Terrarium).unwrap();
+        let id = TileId::new(4, 1, 2);
+        store.add(id, &bytes);
+        assert_eq!(store.inner.lock().unwrap().decoded.len(), 1);
+        let first = src.fetch(id).unwrap().unwrap();
+        assert!(store.inner.lock().unwrap().decoded.is_empty());
+        // A later lookup decodes the stored bytes to the same tile.
+        let again = src.fetch(id).unwrap().unwrap();
+        assert_eq!(first.data, tile.data);
+        assert_eq!(again.data, tile.data);
+    }
+
+    #[test]
     fn bad_bytes_are_a_decode_error() {
-        let store = Arc::new(TileStore::new(3));
+        let store = Arc::new(TileStore::new(3, Encoding::Terrarium));
         let src = StoreSource {
             store: store.clone(),
             min_zoom: 0,
