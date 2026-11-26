@@ -36,6 +36,7 @@ use crate::solve::{self, ControlPoint, PoseSigma, SolveOptions, SolveQuality, So
 use crate::MonoplotError;
 use geo_util::{enu_from_ecef_rotation, EnuFrame, LonLatAlt};
 use nalgebra::{DMatrix, DVector, Matrix2, Matrix3, SymmetricEigen, Vector2, Vector3};
+use std::f64::consts::TAU;
 use std::rc::Rc;
 use terrain::tile::pixel_size;
 use terrain::{RayCastOptions, Terrain};
@@ -896,6 +897,18 @@ struct Solver<'a> {
 }
 
 impl<'a> Solver<'a> {
+    fn new(input: &'a CtrlInput<'a>, opts: &'a CtrlOptions) -> Self {
+        Solver {
+            input,
+            opts,
+            focal_free: input.prior.intrinsics.refine_focal,
+            skyline: subsample(input.skyline, input.solve.skyline_max_points),
+            control: MapPoint::all(input.terrain, input.control, opts.map_sigma_m),
+            renders: std::cell::Cell::new(0),
+            panoramas: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
     fn n(&self) -> usize {
         if self.focal_free {
             7
@@ -1393,12 +1406,18 @@ fn p2p_hypotheses(
 
 /// Locus hypotheses kept for a render.
 const MAX_LOCUS_HYPOTHESES: usize = 6;
+/// Rays from the control points' midpoint along which the locus is scanned.
+const LOCUS_DIRECTIONS: usize = 720;
+/// Ratio of successive distances from the midpoint in the locus scan.
+const LOCUS_STEP_RATIO: f64 = 1.1;
+/// The locus scan starts this fraction of the points' separation from their midpoint.
+const LOCUS_MIN_SPAN: f64 = 0.05;
 
 /// Two points on a known height surface (the ground, or the prior altitude), ranked by the
 /// skyline. Two bearings fix the angle the points subtend at the camera, so the camera lies
 /// on a curve of the height surface (four equations, five unknowns once the height is
 /// known); every place on it has one rotation that maps both bearings exactly. The curve is
-/// found along rays from the prior position, each place is scored against a panorama
+/// found along rays from the points' midpoint, each place is scored against a panorama
 /// rendered at the prior (first-order parallax), and the best few distinct places are
 /// returned. Needs no pitch or roll.
 fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptions) -> Vec<Hypothesis> {
@@ -1409,14 +1428,15 @@ fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptio
         return Vec::new();
     }
     let terrain = input.terrain;
-    let step = 20.0;
     // The scan only brackets the curve, so it samples the ground at the zoom whose pixels
     // are half the step (a few tiles instead of hundreds at the finest zoom); the brackets
     // are then bisected at the finest zoom.
     let fine_zoom = terrain.max_zoom();
-    let scan_zoom = (0..=fine_zoom)
-        .find(|&z| pixel_size(prior.position.lat, z, terrain.tile_size()) <= 0.5 * step)
-        .unwrap_or(fine_zoom);
+    let zoom_for = |step: f64| {
+        (0..=fine_zoom)
+            .find(|&z| pixel_size(prior.position.lat, z, terrain.tile_size()) <= 0.5 * step)
+            .unwrap_or(fine_zoom)
+    };
     let sampler = std::cell::RefCell::new(terrain.sampler());
     let surface = |e: f64, n: f64, z: u8| -> Option<f64> {
         let q = frame.enu_to_geodetic(&Vector3::new(e, n, 0.0));
@@ -1435,8 +1455,15 @@ fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptio
     });
     let w = [0, 1].map(|k| frame.geodetic_to_enu(ctl[k].world));
     let cos_a = b[0].dot(&b[1]);
-    let place = |r: f64, phi: f64, z: u8| -> Option<(Vector3<f64>, f64)> {
-        let (e, n) = (r * phi.sin(), r * phi.cos());
+    // On level ground the places that see the points at one angle are two arcs through
+    // them, nested as the angle shrinks, so every ray from the points' midpoint crosses the
+    // curve once. It is scanned along such rays at steps proportional to the distance from
+    // the midpoint: the curve is metres across for points next to the camera and
+    // kilometres for distant ones.
+    let mid = 0.5 * (w[0] + w[1]);
+    let s_min = LOCUS_MIN_SPAN * (w[0] - w[1]).xy().norm().max(1.0);
+    let place = |s: f64, (dx, dy): (f64, f64), z: u8| -> Option<(Vector3<f64>, f64)> {
+        let (e, n) = (mid.x + s * dx, mid.y + s * dy);
         let c = Vector3::new(e, n, surface(e, n, z)?);
         let (u, v) = ((w[0] - c).normalize(), (w[1] - c).normalize());
         Some((c, u.dot(&v) - cos_a))
@@ -1449,32 +1476,41 @@ fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptio
     let tb = triad(&b[0], &b[1]);
     let pano = solver.render(prior, COARSE);
     let mut cands: Vec<(f64, Camera)> = Vec::new();
-    for ia in 0..360 {
-        let phi = (ia as f64).to_radians();
-        let mut prev: Option<(f64, f64)> = None;
-        let mut r = 0.0;
-        while r <= opts.radius_m {
-            let cur = place(r, phi, scan_zoom).map(|(_, g)| g);
-            if let (Some((r0, g0)), Some(g1)) = (prev, cur) {
+    for ia in 0..LOCUS_DIRECTIONS {
+        let phi = TAU * ia as f64 / LOCUS_DIRECTIONS as f64;
+        let dir = (phi.sin(), phi.cos());
+        // The part of the ray within the search radius of the prior.
+        let along = mid.x * dir.0 + mid.y * dir.1;
+        let disc = along * along - mid.xy().norm_squared() + opts.radius_m * opts.radius_m;
+        if disc < 0.0 {
+            continue;
+        }
+        let (s_lo, s_hi) = (-along - disc.sqrt(), -along + disc.sqrt());
+        let mut prev: Option<(f64, f64, u8)> = None;
+        let mut s = s_lo.max(s_min);
+        while s <= s_hi {
+            let scan_zoom = zoom_for(s * (LOCUS_STEP_RATIO - 1.0));
+            let cur = place(s, dir, scan_zoom).map(|(_, g)| g);
+            if let (Some((s0, g0, z0)), Some(g1)) = (prev, cur) {
                 if g0.signum() != g1.signum() {
                     // Bisect at the finest zoom where it brackets the curve too, else at
-                    // the scan zoom.
-                    let fine = [r0, r].map(|q| place(q, phi, fine_zoom).map(|(_, g)| g));
+                    // the coarser of the two scan zooms.
+                    let fine = [s0, s].map(|q| place(q, dir, fine_zoom).map(|(_, g)| g));
                     let (z, glo) = match fine {
                         [Some(a), Some(b)] if a.signum() != b.signum() => (fine_zoom, a),
-                        _ => (scan_zoom, g0),
+                        _ => (z0.min(scan_zoom), g0),
                     };
-                    let (mut lo, mut hi, mut glo) = (r0, r, glo);
+                    let (mut lo, mut hi, mut glo) = (s0, s, glo);
                     for _ in 0..30 {
-                        let mid = 0.5 * (lo + hi);
-                        let Some((_, gm)) = place(mid, phi, z) else { break };
+                        let m = 0.5 * (lo + hi);
+                        let Some((_, gm)) = place(m, dir, z) else { break };
                         if gm.signum() == glo.signum() {
-                            (lo, glo) = (mid, gm);
+                            (lo, glo) = (m, gm);
                         } else {
-                            hi = mid;
+                            hi = m;
                         }
                     }
-                    if let Some((c, _)) = place(0.5 * (lo + hi), phi, fine_zoom) {
+                    if let Some((c, _)) = place(0.5 * (lo + hi), dir, fine_zoom) {
                         let tw = triad(&(w[0] - c).normalize(), &(w[1] - c).normalize());
                         let rot = tw * tb.transpose();
                         let pos = frame.enu_to_geodetic(&c);
@@ -1487,8 +1523,8 @@ fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptio
                     }
                 }
             }
-            prev = cur.map(|g| (r, g));
-            r += step;
+            prev = cur.map(|g| (s, g, scan_zoom));
+            s *= LOCUS_STEP_RATIO;
         }
     }
     cands.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1520,16 +1556,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         .terrain
         .elevation(p.lon, p.lat)
         .ok_or(MonoplotError::NoTerrain(p.lon, p.lat))?;
-    let skyline = subsample(input.skyline, input.solve.skyline_max_points);
-    let solver = Solver {
-        input,
-        opts,
-        focal_free: prior.intrinsics.refine_focal,
-        skyline,
-        control: MapPoint::all(input.terrain, input.control, opts.map_sigma_m),
-        renders: std::cell::Cell::new(0),
-        panoramas: std::cell::RefCell::new(Vec::new()),
-    };
+    let solver = Solver::new(input, opts);
     let has_sky = !solver.skyline.is_empty();
     let n_ctl = input.control.len();
     let all = vec![true; n_ctl];
@@ -1966,5 +1993,70 @@ mod tests {
                 assert!(err < 2e-3, "{height:?} column {k}: relative error {err}");
             }
         }
+    }
+
+    /// Control points a few metres from the camera put the locus on a curve only metres
+    /// across around them; the scan still finds a place on it next to the truth, from a
+    /// prior 300 m away.
+    #[test]
+    fn locus_finds_a_curve_next_to_the_points() {
+        let t = terrain_from_fn(peaks_fn(500.0, test_range(8.0, 46.0)), 13);
+        let (lon, lat) = (8.0, 46.0);
+        let ground = t.elevation(lon, lat).unwrap();
+        let truth = Camera::with_refraction(
+            LonLatAlt::new(lon, lat, ground + 1.6),
+            Orientation::new(8.0, 2.0, 1.0),
+            Intrinsics::pinhole(900.0, 900.0, 512.0, 340.0),
+            1024,
+            680,
+            DEFAULT_REFRACTION_K,
+        );
+        let control: Vec<ControlPoint> = [[200.0, 620.0], [850.0, 650.0]]
+            .iter()
+            .filter_map(|&px| {
+                let world = project::unproject(&truth, &t, px, &RayCastOptions::default())?;
+                Some(ControlPoint { px: truth.project(world)?, world })
+            })
+            .collect();
+        assert_eq!(control.len(), 2);
+        for c in &control {
+            let d = truth.frame().geodetic_to_enu(c.world).norm();
+            assert!(d < 10.0, "a control point {d:.1} m away");
+        }
+        let pano = Panorama::render(&t, truth.position, DEFAULT_REFRACTION_K, &HorizonOptions::default());
+        let skyline: Vec<[f64; 2]> = (0..1024)
+            .step_by(8)
+            .filter_map(|x| horizon::skyline_row(&truth, &pano, x as f64 + 0.5).map(|y| [x as f64 + 0.5, y]))
+            .collect();
+        let at = truth.frame().enu_to_geodetic(&Vector3::new(240.0, 180.0, 0.0));
+        let prior = truth.with_pose(
+            LonLatAlt::new(at.lon, at.lat, t.elevation(at.lon, at.lat).unwrap() + 1.6),
+            Orientation::new(23.0, 2.0, 1.0),
+        );
+        let (h, so) = (HorizonOptions::default(), SolveOptions::default());
+        let input = CtrlInput {
+            terrain: &t,
+            prior: &prior,
+            sigma: PoseSigma::default(),
+            control: &control,
+            skyline: &skyline,
+            horizon: &h,
+            solve: &so,
+            starts: &[],
+        };
+        let opts = CtrlOptions {
+            height: HeightMode::Ground,
+            ..CtrlOptions::default()
+        };
+        let hyps = locus_hypotheses(&Solver::new(&input, &opts), &input, &opts);
+        let nearest = hyps
+            .iter()
+            .map(|h| {
+                let d = truth.frame().geodetic_to_enu(h.camera.position).xy().norm();
+                (d, wrap_deg(h.camera.orientation.yaw - truth.orientation.yaw).abs())
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("a locus hypothesis");
+        assert!(nearest.0 < 1.0 && nearest.1 < 2.0, "nearest {nearest:?} of {}", hyps.len());
     }
 }

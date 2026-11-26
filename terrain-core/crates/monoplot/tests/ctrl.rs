@@ -228,6 +228,38 @@ fn two_points_skyline_and_ground_recover_the_position() {
     assert!(dh < 5.0 && dz < 3.0 && dor < 0.05, "{dh} m, {dz} m, {dor}°");
 }
 
+/// Two points on the ground a few metres from the camera, the prior 300 m off: the places
+/// that see them at the right angle form a curve only metres across, which the locus scan
+/// must still find.
+#[test]
+fn two_points_next_to_the_camera_recover_the_position() {
+    let t = range();
+    let cam = truth();
+    let control: Vec<ControlPoint> = [[300.0, 1100.0], [1300.0, 1150.0]]
+        .iter()
+        .filter_map(|&px| {
+            let world = unproject(&cam, &t, px, &RayCastOptions::default())?;
+            Some(ControlPoint { px: cam.project(world)?, world })
+        })
+        .collect();
+    assert_eq!(control.len(), 2);
+    for c in &control {
+        let d = cam.frame().geodetic_to_enu(c.world).norm();
+        assert!(d < 20.0, "a control point {d:.1} m away");
+    }
+    let sky = skyline();
+    let prior = prior_at([240.0, 180.0, 0.0], [15.0, 4.0, -3.0]);
+    let (h, so) = (HorizonOptions::default(), SolveOptions::default());
+    let opts = CtrlOptions {
+        height: HeightMode::Ground,
+        ..CtrlOptions::default()
+    };
+    let r = solve_ctrl(&input(&prior, &control, &sky, &h, &so, &t), &opts).unwrap();
+    let (dh, dz, dor) = errors(&r.solved.camera, &truth());
+    println!("{:?} source {:?} renders {}", (dh, dz, dor), r.source, r.renders);
+    assert!(dh < 1.0 && dz < 1.0 && dor < 0.2, "{dh} m, {dz} m, {dor}°");
+}
+
 /// One point and the skyline at the true position with the compass 30° off: the
 /// orientation is fixed.
 #[test]
