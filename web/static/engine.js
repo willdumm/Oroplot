@@ -4,7 +4,7 @@
 // every op is a miss-and-retry loop: run the op, fetch the tiles it reported
 // missing from the DEM sources, add them, rerun. See PROTOCOL.md ("DEM sources").
 
-import { PMTiles, FileSource, SharedPromiseCache } from './vendor/pmtiles.js';
+import { PMTiles, FileSource, SharedPromiseCache, EtagMismatch, findTile, zxyToTileId } from './vendor/pmtiles.js';
 import initWasm, { Engine, detect_skyline_rgba, tile_image_size } from './pkg/monoplot_wasm.js';
 
 export const PMTILES_URL = 'https://download.mapterhorn.com/planet.pmtiles';
@@ -17,6 +17,12 @@ const REGIONAL_MIN_ZOOM = 13;
 const MAX_ROUNDS = 8;
 const FETCH_CONCURRENCY = 16;
 const FETCH_ATTEMPTS = 3;
+// Archive reads are latency-bound (~0.5 s per range request, almost regardless of size),
+// so tiles that sit near each other in an archive are read with one request.
+/** Largest gap between two tiles still read in one request (the gap's bytes are dropped). */
+const RUN_MAX_GAP = 64 << 10;
+/** Most bytes one request may cover. */
+const RUN_MAX_BYTES = 4 << 20;
 const TERRAIN_OPS = new Set(['elevation', 'solve', 'render', 'project', 'unproject']);
 const TILE_TYPE_PNG = 2;
 const TILE_TYPE_WEBP = 4;
@@ -45,6 +51,74 @@ async function withRetries(what, fn) {
   throw new Error(`${what}: ${lastErr?.message ?? lastErr}`);
 }
 
+/** Runs fn on each item, at most n at a time. */
+async function eachLimit(items, n, fn) {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+}
+
+/**
+ * Where a tile's bytes are in a PMTiles archive: `{ archive, header, offset, length }`,
+ * or null when the archive has no such tile. Follows PMTiles.getZxyAttempt.
+ */
+async function locateTile(archive, z, x, y) {
+  const attempt = async () => {
+    const header = await archive.cache.getHeader(archive.source);
+    if (z < header.minZoom || z > header.maxZoom) return null;
+    const id = zxyToTileId(z, x, y);
+    let [offset, length] = [header.rootDirectoryOffset, header.rootDirectoryLength];
+    for (let depth = 0; depth <= 3; depth++) {
+      const dir = await archive.cache.getDirectory(archive.source, offset, length, header);
+      const e = findTile(dir, id);
+      if (!e) return null;
+      if (e.runLength > 0) return { archive, header, offset: header.tileDataOffset + e.offset, length: e.length };
+      [offset, length] = [header.leafDirectoryOffset + e.offset, e.length];
+    }
+    throw new Error('maximum directory depth exceeded');
+  };
+  try {
+    return await attempt();
+  } catch (e) {
+    if (!(e instanceof EtagMismatch)) throw e;
+    // The archive changed: reread its header, as getZxy does.
+    await archive.cache.invalidate(archive.source);
+    return attempt();
+  }
+}
+
+/**
+ * Groups located tiles (`{ at: locateTile(...) }`) into runs that one range request can read:
+ * same archive, sorted by offset, gaps of at most RUN_MAX_GAP, at most RUN_MAX_BYTES each.
+ */
+function tileRuns(tiles) {
+  const byArchive = new Map();
+  for (const t of tiles) {
+    const list = byArchive.get(t.at.archive) ?? [];
+    list.push(t);
+    byArchive.set(t.at.archive, list);
+  }
+  const runs = [];
+  for (const list of byArchive.values()) {
+    list.sort((a, b) => a.at.offset - b.at.offset);
+    let run = null;
+    for (const t of list) {
+      const { offset, length } = t.at;
+      const end = Math.max(run?.end ?? 0, offset + length);
+      if (run && offset - run.end <= RUN_MAX_GAP && end - run.offset <= RUN_MAX_BYTES) {
+        run.end = end;
+        run.tiles.push(t);
+      } else {
+        run = { at: t.at, offset, end: offset + length, tiles: [t] };
+        runs.push(run);
+      }
+    }
+  }
+  return runs;
+}
+
 /** Tile containing a lon/lat at a zoom. */
 function lonLatToTile(lon, lat, z) {
   const n = 2 ** z;
@@ -54,7 +128,10 @@ function lonLatToTile(lon, lat, z) {
   return [Math.min(n - 1, Math.max(0, x)), Math.min(n - 1, Math.max(0, y))];
 }
 
-/** A DEM source as the engine sees it. Subclasses implement open() and get(). */
+/**
+ * A DEM source as the engine sees it. Subclasses implement open() and get(); PMTiles
+ * sources also implement locate() (see locateTile), which lets nearby tiles share a request.
+ */
 class DemSource {
   constructor(cfg) {
     this.cfg = cfg;
@@ -121,6 +198,11 @@ class PmtilesDemSource extends DemSource {
     const t = await this.archive.getZxy(z, x, y);
     return t ? new Uint8Array(t.data) : EMPTY;
   }
+
+  async locate(z, x, y) {
+    if (z < this.minZoom || z > this.maxZoom) return null;
+    return locateTile(this.archive, z, x, y);
+  }
 }
 
 /** Mapterhorn's per-z6 archives (z13+). A missing archive is remembered. */
@@ -167,6 +249,12 @@ class RegionalDemSource extends DemSource {
     const archive = await this.archiveFor(z, x, y);
     const t = archive && (await archive.getZxy(z, x, y));
     return t ? new Uint8Array(t.data) : EMPTY;
+  }
+
+  async locate(z, x, y) {
+    if (z < this.minZoom || z > this.maxZoom) return null;
+    const archive = await this.archiveFor(z, x, y);
+    return archive && locateTile(archive, z, x, y);
   }
 }
 
@@ -352,28 +440,64 @@ export class Runner {
     }
   }
 
-  /** Fetches flat `[source, z, x, y, ...]` tiles and adds them to the engine (empty = absent). */
+  /**
+   * Fetches flat `[source, z, x, y, ...]` tiles and adds them to the engine (empty = absent).
+   * Tiles of PMTiles sources are first located in their archives, then read in runs (tileRuns).
+   */
   async fetchTiles(flat, progress) {
     const total = flat.length / 4;
-    let next = 0;
+    const tiles = Array.from({ length: total }, (_, i) => {
+      const [s, z, x, y] = [flat[4 * i], flat[4 * i + 1], flat[4 * i + 2], flat[4 * i + 3]];
+      return { s, z, x, y, source: this.active[s], what: `${this.active[s].name}: tile ${z}/${x}/${y}` };
+    });
     let done = 0;
     progress(`fetching ${total} terrain tiles`);
-    const worker = async () => {
-      while (next < total) {
-        const i = next++;
-        const [s, z, x, y] = [flat[4 * i], flat[4 * i + 1], flat[4 * i + 2], flat[4 * i + 3]];
-        const source = this.active[s];
-        const bytes = await withRetries(`${source.name}: tile ${z}/${x}/${y}`, () => source.get(z, x, y));
-        this.engine.add_tile(s, z, x, y, bytes);
-        this.stats.tilesFetched++;
-        this.stats.tileBytes += bytes.length;
-        const zs = (this.stats.byZoom[z] ??= { tiles: 0, present: 0, bytes: 0 });
-        zs.tiles++;
-        zs.present += bytes.length > 0;
-        zs.bytes += bytes.length;
-        if (++done % 32 === 0 && done < total) progress(`fetching ${total} terrain tiles (${done} done)`);
+    const add = (t, bytes) => {
+      this.engine.add_tile(t.s, t.z, t.x, t.y, bytes);
+      this.stats.tilesFetched++;
+      this.stats.tileBytes += bytes.length;
+      const zs = (this.stats.byZoom[t.z] ??= { tiles: 0, present: 0, bytes: 0 });
+      zs.tiles++;
+      zs.present += bytes.length > 0;
+      zs.bytes += bytes.length;
+      if (++done % 32 === 0 && done < total) progress(`fetching ${total} terrain tiles (${done} done)`);
+    };
+    const getOne = async (t) => add(t, await withRetries(t.what, () => t.source.get(t.z, t.x, t.y)));
+
+    const located = tiles.filter((t) => t.source.locate);
+    await eachLimit(located, FETCH_CONCURRENCY, async (t) => {
+      t.at = await withRetries(t.what, () => t.source.locate(t.z, t.x, t.y));
+    });
+    for (const t of located) if (!t.at) add(t, EMPTY);
+
+    const readRun = async (run) => {
+      const { archive, header } = run.at;
+      const res = await withRetries(`${run.tiles[0].source.name}: ${run.tiles.length} tiles`, async () => {
+        try {
+          return await archive.source.getBytes(run.offset, run.end - run.offset, undefined, header.etag);
+        } catch (e) {
+          if (e instanceof EtagMismatch) return null;
+          throw e;
+        }
+      });
+      if (!res) {
+        // The archive changed after the tiles were located: get them one by one (getZxy rereads the header).
+        await archive.cache.invalidate(archive.source);
+        for (const t of run.tiles) await getOne(t);
+        return;
+      }
+      for (const t of run.tiles) {
+        const start = t.at.offset - run.offset;
+        const data = await archive.decompress(res.data.slice(start, start + t.at.length), header.tileCompression);
+        add(t, new Uint8Array(data));
       }
     };
-    await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, total) }, worker));
+    // Largest runs first, so that the last requests to finish are short ones.
+    const runs = tileRuns(located.filter((t) => t.at)).sort((a, b) => b.end - b.offset - (a.end - a.offset));
+    const jobs = [
+      ...runs.map((run) => () => readRun(run)),
+      ...tiles.filter((t) => !t.source.locate).map((t) => () => getOne(t)),
+    ];
+    await eachLimit(jobs, FETCH_CONCURRENCY, (job) => job());
   }
 }
