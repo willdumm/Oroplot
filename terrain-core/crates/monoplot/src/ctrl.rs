@@ -37,6 +37,7 @@ use crate::MonoplotError;
 use geo_util::{enu_from_ecef_rotation, EnuFrame, LonLatAlt};
 use nalgebra::{DMatrix, DVector, Matrix2, Matrix3, SymmetricEigen, Vector2, Vector3};
 use std::rc::Rc;
+use terrain::tile::pixel_size;
 use terrain::{RayCastOptions, Terrain};
 
 /// What is known about the camera's height.
@@ -1408,10 +1409,21 @@ fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptio
         return Vec::new();
     }
     let terrain = input.terrain;
-    let surface = |e: f64, n: f64| -> Option<f64> {
+    let step = 20.0;
+    // The scan only brackets the curve, so it samples the ground at the zoom whose pixels
+    // are half the step (a few tiles instead of hundreds at the finest zoom); the brackets
+    // are then bisected at the finest zoom.
+    let fine_zoom = terrain.max_zoom();
+    let scan_zoom = (0..=fine_zoom)
+        .find(|&z| pixel_size(prior.position.lat, z, terrain.tile_size()) <= 0.5 * step)
+        .unwrap_or(fine_zoom);
+    let sampler = std::cell::RefCell::new(terrain.sampler());
+    let surface = |e: f64, n: f64, z: u8| -> Option<f64> {
         let q = frame.enu_to_geodetic(&Vector3::new(e, n, 0.0));
         let alt = match opts.height {
-            HeightMode::Ground => terrain.elevation(q.lon, q.lat)? + opts.eye_height_m,
+            HeightMode::Ground => {
+                sampler.borrow_mut().elevation_at_zoom(q.lon, q.lat, z)? + opts.eye_height_m
+            }
             HeightMode::Prior => prior.position.alt,
             HeightMode::Unknown => return None,
         };
@@ -1423,9 +1435,9 @@ fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptio
     });
     let w = [0, 1].map(|k| frame.geodetic_to_enu(ctl[k].world));
     let cos_a = b[0].dot(&b[1]);
-    let place = |r: f64, phi: f64| -> Option<(Vector3<f64>, f64)> {
+    let place = |r: f64, phi: f64, z: u8| -> Option<(Vector3<f64>, f64)> {
         let (e, n) = (r * phi.sin(), r * phi.cos());
-        let c = Vector3::new(e, n, surface(e, n)?);
+        let c = Vector3::new(e, n, surface(e, n, z)?);
         let (u, v) = ((w[0] - c).normalize(), (w[1] - c).normalize());
         Some((c, u.dot(&v) - cos_a))
     };
@@ -1436,27 +1448,33 @@ fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptio
     };
     let tb = triad(&b[0], &b[1]);
     let pano = solver.render(prior, COARSE);
-    let step = 20.0;
     let mut cands: Vec<(f64, Camera)> = Vec::new();
     for ia in 0..360 {
         let phi = (ia as f64).to_radians();
         let mut prev: Option<(f64, f64)> = None;
         let mut r = 0.0;
         while r <= opts.radius_m {
-            let cur = place(r, phi).map(|(_, g)| g);
+            let cur = place(r, phi, scan_zoom).map(|(_, g)| g);
             if let (Some((r0, g0)), Some(g1)) = (prev, cur) {
                 if g0.signum() != g1.signum() {
-                    let (mut lo, mut hi, mut glo) = (r0, r, g0);
+                    // Bisect at the finest zoom where it brackets the curve too, else at
+                    // the scan zoom.
+                    let fine = [r0, r].map(|q| place(q, phi, fine_zoom).map(|(_, g)| g));
+                    let (z, glo) = match fine {
+                        [Some(a), Some(b)] if a.signum() != b.signum() => (fine_zoom, a),
+                        _ => (scan_zoom, g0),
+                    };
+                    let (mut lo, mut hi, mut glo) = (r0, r, glo);
                     for _ in 0..30 {
                         let mid = 0.5 * (lo + hi);
-                        let Some((_, gm)) = place(mid, phi) else { break };
+                        let Some((_, gm)) = place(mid, phi, z) else { break };
                         if gm.signum() == glo.signum() {
                             (lo, glo) = (mid, gm);
                         } else {
                             hi = mid;
                         }
                     }
-                    if let Some((c, _)) = place(0.5 * (lo + hi), phi) {
+                    if let Some((c, _)) = place(0.5 * (lo + hi), phi, fine_zoom) {
                         let tw = triad(&(w[0] - c).normalize(), &(w[1] - c).normalize());
                         let rot = tw * tb.transpose();
                         let pos = frame.enu_to_geodetic(&c);

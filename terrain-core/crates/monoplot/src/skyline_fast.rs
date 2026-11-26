@@ -459,6 +459,64 @@ mod tests {
         }
     }
 
+    /// A source without a third of its tiles at zoom 11 and finer.
+    struct Holes(terrain::FnSource<Box<dyn Fn(f64, f64) -> f32 + Send + Sync>>);
+
+    impl terrain::TileSource for Holes {
+        fn min_zoom(&self) -> u8 {
+            self.0.min_zoom()
+        }
+        fn max_zoom(&self) -> u8 {
+            self.0.max_zoom()
+        }
+        fn tile_size(&self) -> u32 {
+            self.0.tile_size()
+        }
+        fn fetch(&self, id: terrain::TileId) -> Result<Option<terrain::ElevationTile>, terrain::TerrainError> {
+            if id.z >= 11 && (id.x + 2 * id.y) % 3 == 0 {
+                return Ok(None);
+            }
+            self.0.fetch(id)
+        }
+    }
+
+    /// Where fine tiles are missing (not yet fetched, or outside a source) the samples fall
+    /// back to coarser zooms; the skyline still matches and the bounds still skip.
+    #[test]
+    fn matches_full_renderer_with_missing_tiles() {
+        let f: Box<dyn Fn(f64, f64) -> f32 + Send + Sync> =
+            Box::new(peaks_fn(500.0, test_range(8.0, 46.0)));
+        let src = Holes(terrain::FnSource::new(f, 0, 13, 256));
+        let t = Terrain::new(vec![Box::new(src)], 256 << 20).unwrap();
+        for agl in [1.6, 800.0] {
+            let alt = t.elevation(8.0, 46.0).unwrap() + agl;
+            let origin = LonLatAlt::new(8.0, 46.0, alt);
+            let opts = HorizonOptions {
+                bins: 720,
+                ..HorizonOptions::default()
+            }
+            .reach_for_height(agl);
+            let full = Panorama::render(&t, origin, DEFAULT_REFRACTION_K, &opts);
+            let (fast, stats) = render_skyline_stats(&t, origin, DEFAULT_REFRACTION_K, &opts);
+            for i in 0..opts.bins {
+                let (a, b) = (full.profile(i).last(), fast.profile(i).last());
+                match (a, b) {
+                    (Some(a), Some(b)) => {
+                        assert!((a.el - b.el).abs() < 1e-6, "agl {agl} bin {i}: {a:?} {b:?}");
+                    }
+                    (a, b) => assert_eq!(a.is_some(), b.is_some(), "agl {agl} bin {i}"),
+                }
+            }
+            // Bounding the holes at the zoom the samples fall back to keeps the work near
+            // that of full coverage (without it, about 4.5 times as many samples).
+            let (_, whole) = render_skyline_stats(&range_terrain(), origin, DEFAULT_REFRACTION_K, &opts);
+            assert!(
+                stats.samples < whole.samples * 3 / 2,
+                "agl {agl}: {stats:?} with holes, {whole:?} without"
+            );
+        }
+    }
+
     #[test]
     fn sector_leaves_other_bins_empty() {
         let t = range_terrain();

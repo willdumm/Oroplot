@@ -107,12 +107,15 @@ impl<'a> MaxSampler<'a> {
     }
 
     /// Upper bound on the pixels in columns `i0..=i1`, rows `j0..=j1` (global pixel indices
-    /// at zoom `z`; rows are clamped to the world, columns must not wrap). `+∞` if a tile
-    /// it needs is absent (a sampler then falls back to a coarser zoom, which this does
-    /// not bound) or if the rectangle is wider than one tile.
+    /// at zoom `z`; rows are clamped to the world, columns must not wrap), and on every
+    /// bilinear sample a [`crate::Sampler`] takes there at zoom `z`. Where a tile is
+    /// absent the sampler falls back to the next coarser zoom at the same point, so this
+    /// bounds the matching rectangle there too. `+∞` if no zoom down to the coarsest has
+    /// the tiles, or if the rectangle is wider than one tile.
     pub fn rect_max(&mut self, z: u8, i0: i64, i1: i64, j0: i64, j1: i64) -> f32 {
         let s = self.terrain.tile_size() as i64;
         let world = s << z;
+        let (rows0, rows1) = (j0, j1);
         let (j0, j1) = (j0.clamp(0, world - 1), j1.clamp(0, world - 1));
         if i0 < 0 || i1 >= world || i1 < i0 || j1 < j0 {
             return f32::INFINITY;
@@ -126,13 +129,15 @@ impl<'a> MaxSampler<'a> {
             return f32::INFINITY;
         }
         let mut m = f32::NEG_INFINITY;
+        let mut absent = false;
         let (ca, cb) = (i0 >> k, i1 >> k);
         let (ra, rb) = (j0 >> k, j1 >> k);
         for cj in ra..=rb {
             for ci in ca..=cb {
                 let id = TileId::new(z, (ci / cells_per_tile) as u32, (cj / cells_per_tile) as u32);
                 let Some(p) = self.pyramid(id) else {
-                    return f32::INFINITY;
+                    absent = true;
+                    continue;
                 };
                 if k > p.depth() {
                     return f32::INFINITY;
@@ -144,6 +149,21 @@ impl<'a> MaxSampler<'a> {
                 );
                 m = m.max(v);
             }
+        }
+        if absent {
+            if z <= self.terrain.min_zoom {
+                return f32::INFINITY;
+            }
+            // A sample at x (pixels floor(x), floor(x) + 1 at zoom z, x in i0..i1) is at
+            // x / 2 - 1/4 one zoom coarser, which reads pixels (i0 >> 1) - 1 ..= (i1 >> 1) + 1.
+            let coarser = self.rect_max(
+                z - 1,
+                (i0 >> 1) - 1,
+                (i1 >> 1) + 1,
+                (rows0 >> 1) - 1,
+                (rows1 >> 1) + 1,
+            );
+            m = m.max(coarser);
         }
         m
     }
@@ -212,5 +232,34 @@ mod tests {
         }
         // Wider than one tile: no bound.
         assert_eq!(ms.rect_max(z, ci, ci + 600, cj, cj), f32::INFINITY);
+    }
+
+    #[test]
+    fn rect_max_bounds_samples_that_fall_back_to_a_coarser_zoom() {
+        // No tiles at zoom 13, so samples there come from zoom 12.
+        let t = terrain_from_fn(bumpy, 12);
+        let mut ms = MaxSampler::new(&t);
+        let mut s = t.sampler();
+        let z = 13u8;
+        let world = 256i64 << z;
+        let ci = (mercator_x(8.0) * world as f64) as i64;
+        let cj = (mercator_y(46.0) * world as f64) as i64;
+        for (w, h) in [(1, 1), (3, 7), (40, 5), (200, 130)] {
+            let (i0, j0) = (ci - ci % 256 - w / 2, cj - cj % 256 - h / 3);
+            let (i1, j1) = (i0 + w, j0 + h);
+            let bound = ms.rect_max(z, i0, i1, j0, j1);
+            assert!(bound.is_finite(), "{w}x{h}");
+            let mut m = f64::NEG_INFINITY;
+            for a in 0..=20 {
+                for b in 0..=20 {
+                    // Points whose zoom-13 pixels lie in the rectangle: x in i0..i1.
+                    let x = i0 as f64 + (i1 - i0) as f64 * a as f64 / 20.0 * 0.999;
+                    let y = j0 as f64 + (j1 - j0) as f64 * b as f64 / 20.0 * 0.999;
+                    let (mx, my) = ((x + 0.5) / world as f64, (y + 0.5) / world as f64);
+                    m = m.max(s.elevation_mercator(mx, my, z).unwrap());
+                }
+            }
+            assert!(bound as f64 >= m, "{w}x{h}: bound {bound} < sample {m}");
+        }
     }
 }
