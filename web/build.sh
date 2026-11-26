@@ -8,7 +8,9 @@ root="$(dirname "$web")"
 dist="$web/dist"
 
 cd "$root/terrain-core"
-cargo build --release --target wasm32-unknown-unknown -p monoplot-wasm
+# 128-bit SIMD (Chrome 91+, Firefox 89+, Safari 16.4+): about 10% faster pose solves.
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" \
+  cargo build --release --target wasm32-unknown-unknown -p monoplot-wasm
 
 rm -rf "$dist"
 mkdir -p "$dist/pkg"

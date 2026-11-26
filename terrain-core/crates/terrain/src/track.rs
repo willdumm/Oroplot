@@ -67,7 +67,7 @@ impl Track {
 
     /// Web Mercator (x, y) at zoom 0 of the point at ground distance `d`.
     #[inline]
-    fn mercator(&self, d: f64) -> (f64, f64) {
+    pub fn mercator(&self, d: f64) -> (f64, f64) {
         // Same construction as `LocalSphere::destination`.
         let (sd, cd) = sin_cos_small(d * self.inv_n);
         let sin_lat_s = (self.sin_lat * cd + self.cos_lat * sd * self.cos_az).clamp(-1.0, 1.0);
@@ -108,8 +108,25 @@ impl Track {
     /// `d` (monotone in the angle, so it can be compared without `atan`).
     #[inline]
     pub fn tan_elevation(&self, d: f64, h: f64) -> f64 {
-        let (sa, ca) = sin_cos_small(d * self.inv_eff_radius);
-        (ca - (self.eff_radius + self.origin_alt) / (self.eff_radius + h)) / sa
+        self.tan_elevation_from(self.arc(d), h, self.origin_alt)
+    }
+
+    /// (sin, cos) of the central angle (effective radius) at ground distance `d`.
+    #[inline]
+    pub fn arc(&self, d: f64) -> (f64, f64) {
+        sin_cos_small(d * self.inv_eff_radius)
+    }
+
+    /// [`Self::tan_elevation`] from a viewpoint `origin_alt` m high on the same vertical,
+    /// given [`Self::arc`] at the distance: one sample, several viewpoint heights.
+    #[inline]
+    pub fn tan_elevation_from(&self, (sa, ca): (f64, f64), h: f64, origin_alt: f64) -> f64 {
+        (ca - (self.eff_radius + origin_alt) / (self.eff_radius + h)) / sa
+    }
+
+    /// Effective earth radius along this azimuth (m).
+    pub fn effective_radius(&self) -> f64 {
+        self.eff_radius
     }
 }
 

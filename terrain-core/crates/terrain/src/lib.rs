@@ -5,11 +5,13 @@
 //! pixel (col, row) of tile (z, x, y) is sampled at Web Mercator
 //! `((x*S + col + 0.5) / (S*2^z), (y*S + row + 0.5) / (S*2^z))`.
 
+pub mod maxmip;
 pub mod source;
 pub mod synthetic;
 pub mod tile;
 pub mod track;
 
+pub use maxmip::{MaxPyramid, MaxSampler};
 pub use source::{FnSource, PmtilesSource, Stitched256, TileSource};
 pub use tile::{ElevationTile, Encoding, TileId};
 pub use track::Track;
@@ -58,6 +60,8 @@ pub struct Terrain {
     max_zoom: u8,
     pub lod: LodPolicy,
     cache: Mutex<LruCache<TileId, CachedTile>>,
+    /// Max-height pyramids of tiles (see [`maxmip`]), built on first use.
+    pyramids: Mutex<LruCache<TileId, Option<Arc<MaxPyramid>>>>,
     fetch_errors: AtomicUsize,
     loads: AtomicUsize,
 }
@@ -92,6 +96,7 @@ impl Terrain {
                 ..LodPolicy::default()
             },
             cache: Mutex::new(LruCache::new(capacity)),
+            pyramids: Mutex::new(LruCache::new(capacity)),
             fetch_errors: AtomicUsize::new(0),
             loads: AtomicUsize::new(0),
         })
@@ -132,6 +137,31 @@ impl Terrain {
         for id in absent {
             cache.pop(&id);
         }
+        drop(cache);
+        let mut pyramids = self.pyramids.lock().unwrap();
+        let absent: Vec<TileId> = pyramids
+            .iter()
+            .filter(|(_, p)| p.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in absent {
+            pyramids.pop(&id);
+        }
+    }
+
+    /// The tile's max-height pyramid (see [`maxmip`]), building it on a miss.
+    pub fn max_pyramid(&self, id: TileId) -> Option<Arc<MaxPyramid>> {
+        if let Some(p) = self.pyramids.lock().unwrap().get(&id) {
+            return p.clone();
+        }
+        let p = self.tile(id).map(|t| Arc::new(MaxPyramid::new(t)));
+        self.pyramids.lock().unwrap().put(id, p.clone());
+        p
+    }
+
+    /// A per-thread handle for rectangle-maximum queries.
+    pub fn max_sampler(&self) -> MaxSampler<'_> {
+        MaxSampler::new(self)
     }
 
     /// Number of tile loads (cache misses) so far.

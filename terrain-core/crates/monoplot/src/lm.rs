@@ -9,6 +9,9 @@ pub struct LmOptions {
     /// Stop when the relative cost decrease falls below this.
     pub rel_tol: f64,
     pub lambda0: f64,
+    /// Forward instead of central differences: half the residual evaluations per Jacobian,
+    /// for residuals that are smooth at the step scale.
+    pub forward: bool,
 }
 
 impl Default for LmOptions {
@@ -17,6 +20,7 @@ impl Default for LmOptions {
             max_iters: 50,
             rel_tol: 1e-10,
             lambda0: 1e-3,
+            forward: false,
         }
     }
 }
@@ -52,11 +56,53 @@ pub fn jacobian(
     j
 }
 
+/// Forward-difference Jacobian at `x`, where `f(x)` is `r`.
+pub fn forward_jacobian(
+    f: &impl Fn(&DVector<f64>) -> DVector<f64>,
+    x: &DVector<f64>,
+    r: &DVector<f64>,
+    steps: &[f64],
+) -> DMatrix<f64> {
+    let mut j = DMatrix::zeros(r.len(), x.len());
+    for k in 0..x.len() {
+        let mut xp = x.clone();
+        xp[k] += steps[k];
+        j.set_column(k, &((f(&xp) - r) / steps[k]));
+    }
+    j
+}
+
 /// Minimises ½‖f(x)‖². `steps` are the finite-difference steps per parameter.
 pub fn minimize(
     f: impl Fn(&DVector<f64>) -> DVector<f64>,
     x0: DVector<f64>,
     steps: &[f64],
+    opts: &LmOptions,
+) -> LmOutcome {
+    let jac = |x: &DVector<f64>, r: &DVector<f64>| {
+        if opts.forward {
+            forward_jacobian(&f, x, r, steps)
+        } else {
+            jacobian(&f, x, r.len(), steps)
+        }
+    };
+    minimize_with(&f, jac, x0, opts)
+}
+
+/// Minimises ½‖f(x)‖² with the Jacobian from `jac` (`f` and its derivative at `x`).
+pub fn minimize_analytic(
+    f: impl Fn(&DVector<f64>) -> DVector<f64>,
+    jac: impl Fn(&DVector<f64>) -> DMatrix<f64>,
+    x0: DVector<f64>,
+    opts: &LmOptions,
+) -> LmOutcome {
+    minimize_with(&f, |x: &DVector<f64>, _: &DVector<f64>| jac(x), x0, opts)
+}
+
+fn minimize_with(
+    f: &impl Fn(&DVector<f64>) -> DVector<f64>,
+    jac: impl Fn(&DVector<f64>, &DVector<f64>) -> DMatrix<f64>,
+    x0: DVector<f64>,
     opts: &LmOptions,
 ) -> LmOutcome {
     let mut x = x0;
@@ -65,7 +111,7 @@ pub fn minimize(
     let mut lambda = opts.lambda0;
     let mut converged = false;
     let mut iterations = 0;
-    let mut j = jacobian(&f, &x, r.len(), steps);
+    let mut j = jac(&x, &r);
     while iterations < opts.max_iters {
         iterations += 1;
         let jtj = j.transpose() * &j;
@@ -101,9 +147,9 @@ pub fn minimize(
         if converged {
             break;
         }
-        j = jacobian(&f, &x, r.len(), steps);
+        j = jac(&x, &r);
     }
-    let jacobian = jacobian(&f, &x, r.len(), steps);
+    let jacobian = jac(&x, &r);
     LmOutcome {
         x,
         cost: c,

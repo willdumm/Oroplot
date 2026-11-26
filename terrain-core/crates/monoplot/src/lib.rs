@@ -10,6 +10,7 @@ pub mod location;
 mod par;
 pub mod project;
 pub mod session;
+pub mod skyline_fast;
 pub mod solve;
 
 pub use camera::{Camera, CameraParams, Distortion, Intrinsics, Orientation};
