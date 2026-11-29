@@ -27,7 +27,7 @@ pub struct SessionOptions {
     pub solve: SolveOptions,
     pub project: ProjectOptions,
     /// Solve with [`ctrl::solve_ctrl`] (free parameters and priors following the
-    /// information; docs/experiments/ctrl.md) instead of [`solve::solve`]. `None` (the
+    /// information; docs/methods.md §5) instead of [`solve::solve`]. `None` (the
     /// default) keeps the old solve.
     pub ctrl: Option<CtrlOptions>,
 }
@@ -226,7 +226,7 @@ impl Session {
 
     fn resolve(&self, c: &Correspondence) -> Result<ControlPoint, MonoplotError> {
         match *c {
-            Correspondence::PixelToLonLat { px, lon, lat } => {
+            Correspondence::PixelToLonLat { px, lon, lat, map_sigma_m } => {
                 let alt = self
                     .terrain
                     .elevation(lon, lat)
@@ -234,11 +234,19 @@ impl Session {
                 Ok(ControlPoint {
                     px,
                     world: LonLatAlt::new(lon, lat, alt),
+                    map_sigma_m,
                 })
             }
-            Correspondence::PixelToLonLatAlt { px, lon, lat, alt } => Ok(ControlPoint {
+            Correspondence::PixelToLonLatAlt {
+                px,
+                lon,
+                lat,
+                alt,
+                map_sigma_m,
+            } => Ok(ControlPoint {
                 px,
                 world: LonLatAlt::new(lon, lat, alt),
+                map_sigma_m,
             }),
             Correspondence::PixelToModelPixel {
                 photo_px,
@@ -255,6 +263,7 @@ impl Session {
                 Ok(ControlPoint {
                     px: photo_px,
                     world,
+                    map_sigma_m: 0.0,
                 })
             }
         }
@@ -300,6 +309,12 @@ impl Session {
     /// Full solve from the prior (with global initialisation).
     pub fn solve(&mut self) -> Result<&SolvedCamera, MonoplotError> {
         self.run_solve(None)
+    }
+
+    /// Solves from `start`; with [`SessionOptions::ctrl`] and its
+    /// [`CtrlOptions::only_starts`], only polishes it.
+    pub fn solve_from(&mut self, start: Camera) -> Result<&SolvedCamera, MonoplotError> {
+        self.run_solve(Some(start))
     }
 
     /// Adds correspondences without solving.
@@ -388,6 +403,7 @@ impl Session {
             &self.terrain,
             &r.information,
             self.opts.solve.pixel_sigma,
+            self.opts.ctrl.map_or(0.0, |c| c.map_sigma_m),
         )
     }
 

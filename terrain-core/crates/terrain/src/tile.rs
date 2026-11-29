@@ -60,6 +60,15 @@ pub fn pixel_size(lat: f64, z: u8, tile_size: u32) -> f64 {
     EARTH_CIRCUMFERENCE * lat.to_radians().cos() / (tile_size as f64 * (1u64 << z) as f64)
 }
 
+/// ceil(log2 q) for a positive normal `q`, exactly, from its exponent and mantissa bits
+/// (a libm `log2` per terrain sample is slow in wasm).
+#[inline]
+pub fn ceil_log2(q: f64) -> i32 {
+    let b = q.to_bits();
+    let e = ((b >> 52) & 0x7ff) as i32 - 1023;
+    e + (b & ((1 << 52) - 1) != 0) as i32
+}
+
 /// Terrarium encoding: `elevation = R*256 + G + B/256 - 32768`.
 pub fn terrarium_decode(r: u8, g: u8, b: u8) -> f32 {
     (r as f32 * 256.0 + g as f32 + b as f32 / 256.0) - 32768.0

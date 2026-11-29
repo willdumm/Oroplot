@@ -79,12 +79,6 @@ pub fn minimize(
     steps: &[f64],
     opts: &LmOptions,
 ) -> LmOutcome {
-    let mut x = x0;
-    let mut r = f(&x);
-    let mut c = cost(&r);
-    let mut lambda = opts.lambda0;
-    let mut converged = false;
-    let mut iterations = 0;
     let jac = |x: &DVector<f64>, r: &DVector<f64>| {
         if opts.forward {
             forward_jacobian(&f, x, r, steps)
@@ -92,6 +86,31 @@ pub fn minimize(
             jacobian(&f, x, r.len(), steps)
         }
     };
+    minimize_with(&f, jac, x0, opts)
+}
+
+/// Minimises ½‖f(x)‖² with the Jacobian from `jac` (`f` and its derivative at `x`).
+pub fn minimize_analytic(
+    f: impl Fn(&DVector<f64>) -> DVector<f64>,
+    jac: impl Fn(&DVector<f64>) -> DMatrix<f64>,
+    x0: DVector<f64>,
+    opts: &LmOptions,
+) -> LmOutcome {
+    minimize_with(&f, |x: &DVector<f64>, _: &DVector<f64>| jac(x), x0, opts)
+}
+
+fn minimize_with(
+    f: &impl Fn(&DVector<f64>) -> DVector<f64>,
+    jac: impl Fn(&DVector<f64>, &DVector<f64>) -> DMatrix<f64>,
+    x0: DVector<f64>,
+    opts: &LmOptions,
+) -> LmOutcome {
+    let mut x = x0;
+    let mut r = f(&x);
+    let mut c = cost(&r);
+    let mut lambda = opts.lambda0;
+    let mut converged = false;
+    let mut iterations = 0;
     let mut j = jac(&x, &r);
     while iterations < opts.max_iters {
         iterations += 1;

@@ -612,7 +612,7 @@ pub fn detect_control_points(
             continue;
         };
         out.push(AutoControlPoint {
-            cp: ControlPoint {
+            cp: ControlPoint { map_sigma_m: 0.0,
                 px: [mid.px[0] + dx, mid.px[1] + dy],
                 world: LonLatAlt::new(lon, lat, alt),
             },
@@ -809,7 +809,7 @@ fn detect_consistent(
             continue;
         }
         out.push(AutoControlPoint {
-            cp: ControlPoint {
+            cp: ControlPoint { map_sigma_m: 0.0,
                 px: [c.mid.px[0] + bx as f64, c.mid.px[1] + by as f64],
                 world: *world,
             },

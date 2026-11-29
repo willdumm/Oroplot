@@ -282,15 +282,15 @@ fn arm_points(
                 let sigma = if arm == "true05" { 0.5 } else { 1.5 };
                 let mut r = SplitMix::new(&format!("apex-true-{}-{k}", case.id));
                 let px = s.px.map(|v| v + sigma * gauss(&mut r));
-                Some(PolishPoint::isotropic(ControlPoint { px, world }, sigma))
+                Some(PolishPoint::isotropic(ControlPoint { map_sigma_m: 0.0, px, world }, sigma))
             }
             "bare" => image_up(cam, &s.summit)
                 .and_then(|up| apex_local_max(&sky, up, near, BARE_HALF_PX))
-                .map(|px| PolishPoint::isotropic(ControlPoint { px, world }, BARE_SIGMA_PX)),
+                .map(|px| PolishPoint::isotropic(ControlPoint { map_sigma_m: 0.0, px, world }, BARE_SIGMA_PX)),
             "fit" | "fit15" | "fitest" | "resect" => fit_from(cam, pano.as_ref().unwrap(), &sky, &s.summit, near, a.polish_half_deg, search)
-                .map(|f| PolishPoint { point: ControlPoint { px: f.px, world }, white: f.white() }),
+                .map(|f| PolishPoint { point: ControlPoint { map_sigma_m: 0.0, px: f.px, world }, white: f.white() }),
             "fitT" => fit_from(&case.truth.camera, truth_pano, &sky, &s.summit, near, a.polish_half_deg, search)
-                .map(|f| PolishPoint { point: ControlPoint { px: f.px, world }, white: f.white() }),
+                .map(|f| PolishPoint { point: ControlPoint { map_sigma_m: 0.0, px: f.px, world }, white: f.white() }),
             _ => None,
         };
         out.extend(p.map(|p| PolishPoint { white: p.white.map(|w| w.map(|v| v / scale)), ..p }));

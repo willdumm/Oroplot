@@ -112,9 +112,12 @@ pub struct Args {
     /// cost and data (an oracle audit; needs `--ctrl 1`).
     #[arg(long)]
     pub polish_audit: bool,
-    /// Move the last control point's map point this far (m) in a random direction.
+    /// Move every control point's map point this far (m), each in its own random direction.
     #[arg(long, default_value_t = 0.0)]
     pub ctrl_shift: f64,
+    /// The map σ (m) each control point carries (e.g. the shift / √2 a map zoom would give).
+    #[arg(long, default_value_t = 0.0)]
+    pub ctrl_map_sigma: f64,
     /// gp-ground control points: `gt` keeps the photo's pixels, i.e. the camera that also
     /// rendered the observed skyline, whose height differs from the scored truth by metres
     /// (as a real click would); `truth` reprojects them through the scored truth camera
@@ -244,6 +247,9 @@ pub struct Estimate {
     pub places: Vec<(Camera, f64, f64)>,
     /// With a control point: the place it picked from `places` before re-solving.
     pub picked: Option<Camera>,
+    /// Reported position σ (m): horizontal (√ of the east and north variances), weakest 3-D
+    /// direction, and horizontal including the spread of the returned places.
+    pub sigma: Option<[f64; 3]>,
 }
 
 /// A pose-fitting method under test. It must not look at anything but the problem and the
@@ -292,6 +298,8 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
         "ctrl1-map20" => Box::new(Ctrl1Method { name: "ctrl1-map20", ground: false, k0: false, rank_only: false, map_m: 20.0, sur: false }),
         "ctrl1-sur" => Box::new(Ctrl1Method { name: "ctrl1-sur", ground: false, k0: false, rank_only: false, map_m: 0.0, sur: true }),
         "ctrl1-ground" => Box::new(Ctrl1Method { name: "ctrl1-ground", ground: true, k0: false, rank_only: false, map_m: 0.0, sur: false }),
+        "ctrl1m" => Box::new(Ctrl1Main { name: "ctrl1m", ground: false }),
+        "ctrl1m-ground" => Box::new(Ctrl1Main { name: "ctrl1m-ground", ground: true }),
         "ctrl1-ground-k0" => Box::new(Ctrl1Method { name: "ctrl1-ground-k0", ground: true, k0: true, rank_only: false, map_m: 0.0, sur: false }),
         "vote" => Box::new(Vote { name: "vote", verify: 4, refine: true }),
         "vote-norefine" => Box::new(Vote { name: "vote-norefine", verify: 6, refine: false }),
@@ -300,7 +308,9 @@ pub fn method_by_name(name: &str) -> Option<Box<dyn Method>> {
     })
 }
 
-pub const METHOD_NAMES: [&str; 34] = [
+pub const METHOD_NAMES: [&str; 36] = [
+    "ctrl1m",
+    "ctrl1m-ground",
     "ctrl1",
     "ctrl1-k0",
     "ctrl1-rank",
@@ -370,6 +380,7 @@ impl Method for Ladder {
             score_px: Some(r.score_px),
             places: Vec::new(),
             picked: None,
+            sigma: None,
         })
     }
 }
@@ -397,6 +408,7 @@ impl Method for Location {
             score_px: Some(r.score_px),
             places: Vec::new(),
             picked: None,
+            sigma: None,
         })
     }
 }
@@ -451,6 +463,7 @@ impl Method for Dense {
             score_px: Some(r.score_px),
             places: Vec::new(),
             picked: None,
+            sigma: None,
         })
     }
     fn diagnose(&self, p: &Problem, truth: &Truth, terrain: &Terrain) -> Option<String> {
@@ -492,6 +505,22 @@ impl Method for CtrlMethod {
     fn name(&self) -> &'static str {
         self.name
     }
+    fn diagnose(&self, p: &Problem, truth: &Truth, _terrain: &Terrain) -> Option<String> {
+        let mut g = monoplot::ctrl::DIAG_FITS.lock().unwrap();
+        let v = g.as_mut()?.remove(&p.prior.position.lon.to_bits())?;
+        let f = truth.camera.frame();
+        let mut s = format!("CDIAG K={}", p.control.len());
+        for d in v {
+            if d.0.is_nan() {
+                s += &format!(" |extra={:.1}", d.2);
+                continue;
+            }
+            let e = f.geodetic_to_enu(geo_util::LonLatAlt { lon: d.0, lat: d.1, alt: d.2 });
+            let dy = ((d.3 - truth.camera.orientation.yaw + 180.0).rem_euclid(360.0) - 180.0).abs();
+            s += &format!(" |{} h={:.1} yaw={:.3} inl={} sky={:.3}/{} cp={:.3}/{} sig={:.3}", if d.10 { "F" } else { "c" }, e.xy().norm(), dy, d.4, d.5, d.6, d.7, d.8, d.9);
+        }
+        Some(s)
+    }
     fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
         let h = HorizonOptions::default();
         let starts: Vec<Camera> = if self.combo && !p.skyline.is_empty() {
@@ -512,6 +541,10 @@ impl Method for CtrlMethod {
             vertical_m: if p.alt_known { GPS_ALT_SIGMA_M } else { p.sigma.vertical_m },
             ..p.sigma
         };
+        let mut solve = p.solve.clone();
+        if std::env::var_os("CTRL_SKY_K").is_some() {
+            solve.skyline_sigma_px *= (p.control.len() as f64 - 2.0).max(1.0).sqrt();
+        }
         let r = solve_ctrl(
             &CtrlInput {
                 terrain,
@@ -520,19 +553,48 @@ impl Method for CtrlMethod {
                 control: &p.control,
                 skyline: &p.skyline,
                 horizon: &h,
-                solve: &p.solve,
+                solve: &solve,
                 starts: &starts,
             },
             &CtrlOptions {
                 height,
                 radius_m: p.radius_m,
+                estimate_map_sigma: std::env::var_os("CTRL_NO_ESTIMATE").is_none(),
+                balance_skyline: std::env::var_os("CTRL_NO_BALANCE").is_none(),
                 ..CtrlOptions::default()
             },
         )
         .map_err(|e| e.to_string())?;
+        let extra = r.extra_map_sigma_m;
+        if std::env::var_os("BENCH_DIAG").is_some() {
+            let mut g = monoplot::ctrl::DIAG_FITS.lock().unwrap();
+            g.get_or_insert_with(Default::default).entry(p.prior.position.lon.to_bits()).or_default()
+                .push((f64::NAN, 0.0, extra, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, false));
+        }
+        let r = if std::env::var_os("CTRL_EST_RERUN").is_some() && extra > 0.0 {
+            let control: Vec<_> = p.control.iter().map(|c| {
+                let mut c = c.clone();
+                c.map_sigma_m = c.map_sigma_m.hypot(extra);
+                c
+            }).collect();
+            solve_ctrl(
+                &CtrlInput { terrain, prior: &p.prior, sigma, control: &control, skyline: &p.skyline, horizon: &h, solve: &solve, starts: &starts },
+                &CtrlOptions {
+                    height,
+                    radius_m: p.radius_m,
+                    estimate_map_sigma: false,
+                    balance_skyline: std::env::var_os("CTRL_NO_BALANCE").is_none(),
+                    ..CtrlOptions::default()
+                },
+            )
+            .map_err(|e| e.to_string())?
+        } else {
+            r
+        };
         if std::env::var_os("CTRL_BENCH_DEBUG").is_some() {
             eprintln!(
-                "ctrl: source {:?}, {} hypotheses, {} renders, score {:.2} px, data σ {:?}, priors {:?} + {} pos, conflict {}",
+                "ctrl: extra map σ {:.1} m, source {:?}, {} hypotheses, {} renders, score {:.2} px, data σ {:?}, priors {:?} + {} pos, conflict {}",
+                r.extra_map_sigma_m,
                 r.source,
                 r.hypotheses,
                 r.renders,
@@ -543,11 +605,13 @@ impl Method for CtrlMethod {
                 r.prior_conflict
             );
         }
+        let [h, _] = position_sigma(&r.solved.covariance);
         Ok(Estimate {
             camera: r.solved.camera,
             score_px: Some(r.score_px),
             places: Vec::new(),
             picked: None,
+            sigma: Some([h, r.weakest.sigma_m, h]),
         })
     }
 }
@@ -633,9 +697,88 @@ impl Method for Ctrl1Method {
                 score_px: Some(b.score_px),
                 places: r.places.iter().map(|q| (q.camera.clone(), q.weight, q.weight)).collect(),
                 picked: None,
+                sigma: None,
             })
         })
     }
+}
+
+/// Main's port of ctrl1 (`monoplot::ctrl1`, copied here as `ctrl1m`): the point carries
+/// its own map σ (`--ctrl-map-sigma`).
+struct Ctrl1Main {
+    name: &'static str,
+    ground: bool,
+}
+
+impl Method for Ctrl1Main {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn run(&self, p: &Problem, terrain: &Terrain) -> Result<Estimate, String> {
+        use monoplot::ctrl1m as m;
+        let h = HorizonOptions::default();
+        let points = &p.control[..p.control.len().min(2)];
+        let input = m::Ctrl1Input {
+            terrain,
+            prior: &p.prior,
+            sigma: p.sigma,
+            points,
+            skyline: &p.skyline,
+            horizon: &h,
+            solve: &p.solve,
+        };
+        let opts = m::Ctrl1Options {
+            radius_m: p.radius_m,
+            height: match (self.ground, p.alt_known) {
+                (true, _) => HeightMode::Ground,
+                (_, true) => HeightMode::Prior,
+                _ => HeightMode::Unknown,
+            },
+            alt_sigma_m: GPS_ALT_SIGMA_M,
+            sites: std::env::var("CTRL1M_SITES").ok().and_then(|v| v.parse().ok()).unwrap_or(m::Ctrl1Options::default().sites),
+            solves: std::env::var("CTRL1M_SOLVES").ok().and_then(|v| v.parse().ok()).unwrap_or(m::Ctrl1Options::default().solves),
+            sub: std::env::var("CTRL1M_SUB").ok().and_then(|v| v.parse().ok()).unwrap_or(m::Ctrl1Options::default().sub),
+            ..m::Ctrl1Options::default()
+        };
+        let r = m::search_ctrl1(&input, &opts).map_err(|e| e.to_string())?;
+        let b = &r.places[0];
+        // σ as the session reports it: a zero-iteration solve at the place, position free.
+        let pano = Panorama::render(
+            terrain,
+            b.camera.position,
+            b.camera.refraction_k,
+            &HorizonOptions {
+                sector: camera_sector(&b.camera, 3f64.to_radians()),
+                ..HorizonOptions::for_camera(&b.camera).reach_for_height(b.agl_m)
+            },
+        );
+        let mut so = p.solve;
+        so.position = PositionMode::Free;
+        so.lm.max_iters = 0;
+        let solved = solve(
+            &SolveInput { prior: &p.prior, sigma: p.sigma, control: points, skyline: &p.skyline, panorama: Some(&pano) },
+            Some(&b.camera),
+            &so,
+        );
+        let [h, w] = position_sigma(&solved.covariance);
+        let f = b.camera.frame();
+        let spread: f64 = r.places.iter().map(|q| q.weight * f.geodetic_to_enu(q.camera.position).xy().norm_squared()).sum();
+        Ok(Estimate {
+            camera: b.camera.clone(),
+            score_px: Some(b.score_px),
+            places: r.places.iter().map(|q| (q.camera.clone(), q.weight, q.weight)).collect(),
+            picked: None,
+            sigma: Some([h, w, (h * h + spread).sqrt()]),
+        })
+    }
+}
+
+/// Horizontal σ (√ of the east and north variances) and the σ of the weakest 3-D direction
+/// of a covariance over `[yaw, pitch, roll, east, north, up]`.
+fn position_sigma(c: &[[f64; 6]; 6]) -> [f64; 2] {
+    let m = nalgebra::Matrix3::from_fn(|i, j| c[i + 3][j + 3]);
+    let w = nalgebra::SymmetricEigen::new(m).eigenvalues.max().max(0.0).sqrt();
+    [(c[3][3] + c[4][4]).max(0.0).sqrt(), w]
 }
 
 /// The exact cost along 25 m of a line from the truth (rotation re-solved), for a few render
@@ -886,6 +1029,7 @@ impl Method for PlainSolve {
             score_px: s.quality.skyline_rms_px,
             places: Vec::new(),
             picked: None,
+            sigma: None,
             camera: s.camera,
         })
     }
@@ -945,6 +1089,7 @@ impl Method for AnnealMethod {
             score_px: Some(r.score_px),
             places: Vec::new(),
             picked: None,
+            sigma: None,
         })
     }
 }
@@ -1023,6 +1168,7 @@ impl Method for ComboMethod {
             score_px: Some(best.score_px),
             places,
             picked: None,
+            sigma: None,
         };
         if let (Some(c), false) = (p.control.first(), self.ctrl_search) {
             if let Some(rr) = rerank_with_control(&input, &r, c, CONTROL_SIGMA_PX) {
@@ -1102,6 +1248,7 @@ impl Method for Vote {
             score_px: Some(r.score_px),
             places: Vec::new(),
             picked: None,
+            sigma: None,
         })
     }
 }
@@ -1537,6 +1684,7 @@ pub struct Outcome {
     /// point picked (before re-solving).
     pub top0_success: Option<bool>,
     pub pick_success: Option<bool>,
+    pub sigma: Option<[f64; 3]>,
 }
 
 impl Outcome {
@@ -1599,6 +1747,7 @@ fn score(case: &Case, est: &Estimate, terrain: &Terrain) -> Outcome {
         places,
         top0_success: est.picked.as_ref().and(top0),
         pick_success: est.picked.as_ref().map(ok),
+        sigma: est.sigma,
         ..o
     }
 }
@@ -1704,7 +1853,7 @@ fn run_method(
 const CSV_HEADER: &str =
     "suite,method,id,heldout,offset_m,true_agl_m,true_pitch_deg,skyline_points,\
 horizontal_err_m,height_err_m,height_rel_err,est_agl_m,yaw_err_deg,pitch_err_deg,roll_err_deg,\
-score_px,wall_ms,cpu_ms,renders,success,error,set_size,set_hit,w_correct,top0_success,pick_success,p_correct,place_errs,success_hy";
+score_px,wall_ms,cpu_ms,renders,success,error,set_size,set_hit,w_correct,top0_success,pick_success,p_correct,place_errs,success_hy,sigma_h_m,sigma_w_m,sigma_mix_m";
 
 fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
     let num = |v: f64, p: usize| {
@@ -1718,7 +1867,7 @@ fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
     let ok = !o.failed();
     let f = |v: f64, p: usize| if ok { num(v, p) } else { String::new() };
     format!(
-        "{suite},{method},{},{},{},{:.2},{:.3},{},{},{},{},{},{},{},{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{suite},{method},{},{},{},{:.2},{:.3},{},{},{},{},{},{},{},{},{},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         c.id.replace(',', ";"),
         c.heldout,
         c.offset_m,
@@ -1746,6 +1895,9 @@ fn csv_line(suite: &str, method: &str, c: &Case, o: &Outcome) -> String {
         opt(o.p_correct, 4),
         o.place_errs,
         o.success_hy(),
+        opt(o.sigma.map(|v| v[0]), 2),
+        opt(o.sigma.map(|v| v[1]), 2),
+        opt(o.sigma.map(|v| v[2]), 2),
     )
 }
 
@@ -1905,12 +2057,17 @@ pub fn build_cases(a: &Args, terrain: &Terrain) -> Res<Vec<Case>> {
         if a.ctrl_shift > 0.0 {
             for c in &mut cases {
                 let mut r = SplitMix::new(&format!("ctrl-shift-{}", c.id));
-                let dir = r.unit() * std::f64::consts::TAU;
-                if let Some(q) = c.problem.control.last_mut() {
+                for q in &mut c.problem.control {
+                    let dir = r.unit() * std::f64::consts::TAU;
                     if let Some(w) = offset_point(terrain, q.world, a.ctrl_shift, dir, 0.0) {
                         q.world = w;
                     }
                 }
+            }
+        }
+        for c in &mut cases {
+            for q in &mut c.problem.control {
+                q.map_sigma_m = a.ctrl_map_sigma;
             }
         }
         if a.ctrl_outlier {
@@ -1973,7 +2130,7 @@ fn with_control(mut case: Case, terrain: &Terrain) -> Option<Case> {
         px[0] + CTRL_NOISE_PX * gauss(&mut r),
         px[1] + CTRL_NOISE_PX * gauss(&mut r),
     ];
-    case.problem.control = vec![ControlPoint { px, world }];
+    case.problem.control = vec![ControlPoint { map_sigma_m: 0.0, px, world }];
     Some(case)
 }
 
@@ -2079,7 +2236,7 @@ fn mixed_control(cands: Vec<([f64; 2], LonLatAlt)>, k: usize, id: &str) -> Vec<C
         .into_iter()
         .map(|i| {
             let (px, world) = cands[i];
-            ControlPoint {
+            ControlPoint { map_sigma_m: 0.0,
                 px: [
                     px[0] + CTRL_NOISE_PX * gauss(&mut r),
                     px[1] + CTRL_NOISE_PX * gauss(&mut r),
@@ -2178,6 +2335,7 @@ fn fisher_md(title: &str, cases: &[Case], terrain: &Terrain, pool: &rayon::Threa
                                 if ground { HeightMode::Ground } else { HeightMode::Unknown },
                                 false,
                                 &c.problem.solve,
+                                0.0,
                             );
                             let (s, w) = observability(&info);
                             v.push(([s[0], s[1], s[2], s[3].hypot(s[4]), s[5]], w.sigma_m));

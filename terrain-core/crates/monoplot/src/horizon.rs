@@ -14,10 +14,9 @@ use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicU64, Ordering};
 use terrain::{RayCastOptions, Terrain, Track};
 
-/// Panoramas rendered by this process (see [`render_count`]).
+/// Panoramas rendered by this process (bench only).
 static RENDERS: AtomicU64 = AtomicU64::new(0);
 
-/// How many panoramas [`Panorama::render`] has rendered in this process, for benchmarks.
 pub fn render_count() -> u64 {
     RENDERS.load(Ordering::Relaxed)
 }
@@ -186,6 +185,43 @@ impl Panorama {
         let el = self.skyline_el(az0)?;
         let radial = offset.x * az0.sin() + offset.y * az0.cos();
         Some(el - (offset.z - radial * el) / d0)
+    }
+
+    /// [`Self::skyline_el_from`] and its derivatives with respect to `az` and the three
+    /// offset components. The function is piecewise smooth (linear between bins, with the
+    /// skyline distances of the bins taken as constants); these are its exact derivatives
+    /// within a piece.
+    pub fn skyline_el_from_grad(&self, offset: &Vector3<f64>, az: f64) -> Option<(f64, [f64; 4])> {
+        let slope = |a: f64| -> Option<(f64, f64)> {
+            let f = a.rem_euclid(TAU) / TAU * self.bins as f64;
+            let i0 = (f.floor() as usize) % self.bins;
+            let i1 = (i0 + 1) % self.bins;
+            let t = f - f.floor();
+            let el = |i: usize| self.profiles[i].last().map(|s| s.el as f64);
+            match (el(i0), el(i1)) {
+                (Some(a), Some(b)) => Some((a * (1.0 - t) + b * t, (b - a) * self.bins as f64 / TAU)),
+                (a, b) => a.or(b).map(|v| (v, 0.0)),
+            }
+        };
+        let d = self.profiles[self.nearest_bin(az)].last()?.d as f64;
+        let (sa, ca) = az.sin_cos();
+        let cross = offset.x * ca - offset.y * sa;
+        let az0 = az + cross / d;
+        let d0 = self.profiles[self.nearest_bin(az0)].last()?.d as f64;
+        let (el, g) = slope(az0)?;
+        let (s0, c0) = az0.sin_cos();
+        let radial = offset.x * s0 + offset.y * c0;
+        // d az0 / d (az, ox, oy, oz)
+        let daz0 = [1.0 + (-offset.x * sa - offset.y * ca) / d, ca / d, -sa / d, 0.0];
+        let dradial_daz0 = offset.x * c0 - offset.y * s0;
+        let mut grad = [0.0; 4];
+        for k in 0..4 {
+            let del = g * daz0[k];
+            let dradial = dradial_daz0 * daz0[k] + [0.0, s0, c0, 0.0][k];
+            let doz = if k == 3 { 1.0 } else { 0.0 };
+            grad[k] = del - (doz - dradial * el - radial * del) / d0;
+        }
+        Some((el - (offset.z - radial * el) / d0, grad))
     }
 
     /// Skyline points for every bin that has terrain.

@@ -144,6 +144,7 @@ impl Method for ComboAutoCp {
             score_px: Some(points.len() as f64),
             places: Vec::new(),
             picked: None,
+            sigma: None,
         })
     }
 }

@@ -82,7 +82,7 @@ pub fn run(a: Args) -> Res<()> {
                     continue; // at or above the skyline
                 }
                 if let Some(p) = unproject(&cam, &terrain, px, &ray) {
-                    cands.push(Correspondence::PixelToLonLatAlt {
+                    cands.push(Correspondence::PixelToLonLatAlt { map_sigma_m: 0.0,
                         px,
                         lon: p.lon,
                         lat: p.lat,

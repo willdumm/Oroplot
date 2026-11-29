@@ -26,7 +26,6 @@ const DEFAULT_PITCH_SEARCH_DEG: f64 = 35.0;
 /// `solve` with `altitude: "auto"` searches the camera height when the prior altitude is
 /// at least this far above the ground (m).
 const AUTO_SEARCH_AGL_M: f64 = 50.0;
-/// Decoded-tile cache of the terrain (512 px f32 tiles are 1 MiB each).
 /// Largest location search radius of `solve` (m).
 const MAX_LOCATION_RADIUS_M: f64 = 5_000.0;
 /// Heights above the ground (m) that a location search with the height searched tries at
@@ -36,6 +35,7 @@ const LOCATION_HEIGHTS_M: [f64; 4] = [1.6, 40.0, 300.0, 1500.0];
 /// this far (m), fetch the nearby tiles.
 const PREFETCH_RING_POINTS: usize = 6;
 const PREFETCH_NEAR_M: f64 = 8_000.0;
+/// Decoded-tile cache of the terrain (512 px f32 tiles are 1 MiB each).
 const DECODED_CACHE_BYTES: usize = 384 << 20;
 
 pub type Res<T> = Result<T, String>;

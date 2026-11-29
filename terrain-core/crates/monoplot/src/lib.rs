@@ -8,6 +8,8 @@ pub mod camera;
 pub mod combo;
 pub mod ctrl;
 pub mod ctrl1;
+pub mod ctrl1m;
+pub mod heightpano;
 pub mod dense;
 pub mod fingerprint;
 pub mod horizon;
@@ -40,4 +42,6 @@ pub enum MonoplotError {
     UnknownModel(u64),
     #[error("model pixel {0:?} does not hit terrain")]
     NoTerrainHit([f64; 2]),
+    #[error("the point search needs one or two control points, not {0}")]
+    ControlPointCount(usize),
 }

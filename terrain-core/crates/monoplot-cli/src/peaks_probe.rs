@@ -195,7 +195,7 @@ fn e1(a: &Args, case: &Case, info: &CaseInfo) -> Vec<Trial> {
                             let mut world = s.summit.position();
                             world.alt += dem * gauss(&mut r);
                             let px = [s.px[0] + noise * gauss(&mut r), s.px[1] + noise * gauss(&mut r)];
-                            ControlPoint { px, world }
+                            ControlPoint { map_sigma_m: 0.0, px, world }
                         })
                         .collect();
                     let t = Instant::now();

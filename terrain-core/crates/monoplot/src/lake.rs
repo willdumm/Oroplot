@@ -81,7 +81,7 @@ pub fn shoreline_control_points(
             }
         }
         if let Some(w) = best {
-            out.push(ControlPoint { px: q, world: w });
+            out.push(ControlPoint { map_sigma_m: 0.0, px: q, world: w });
         }
     }
     out

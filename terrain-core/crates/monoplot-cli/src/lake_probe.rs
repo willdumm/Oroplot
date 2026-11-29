@@ -250,7 +250,7 @@ pub fn run(a: Args) -> Res<()> {
         let step = (v.shore_px.len() / MAX_SHORE_CPS).max(1);
         let truth_cps: Vec<ControlPoint> = (0..v.shore_px.len())
             .step_by(step)
-            .map(|k| ControlPoint { px: v.shore_px[k], world: v.shore_world[k] })
+            .map(|k| ControlPoint { map_sigma_m: 0.0, px: v.shore_px[k], world: v.shore_world[k] })
             .collect();
         let variants: [(&str, Box<dyn Fn(&Camera) -> Vec<ControlPoint>>); 3] = [
             ("sky", Box::new(|_: &Camera| Vec::new())),
