@@ -31,7 +31,7 @@ use crate::lm::{self, LmOptions};
 use crate::solve::{ControlPoint, PoseSigma, SolveOptions};
 use crate::MonoplotError;
 use geo_util::{azimuth_radius, refraction_lift, EnuFrame, LocalSphere, LonLatAlt};
-use nalgebra::{DVector, Vector3};
+use nalgebra::{DVector, Matrix3, Vector3};
 use terrain::{Terrain, Track};
 
 #[derive(Debug, Clone)]
@@ -90,7 +90,8 @@ pub struct Ctrl1Input<'a> {
     pub terrain: &'a Terrain,
     pub prior: &'a Camera,
     pub sigma: PoseSigma,
-    pub point: ControlPoint,
+    /// One or two points; the rotation is slaved to the first.
+    pub points: &'a [ControlPoint],
     pub skyline: &'a [[f64; 2]],
     pub horizon: &'a HorizonOptions,
     pub solve: &'a SolveOptions,
@@ -104,7 +105,7 @@ pub struct JointCost {
     pub orientation: f64,
     pub height: f64,
     pub sight: f64,
-    /// Control-point reprojection error (px).
+    /// Largest control-point reprojection error (px).
     pub point_px: f64,
 }
 
@@ -147,6 +148,8 @@ const SEED_POINTS: usize = 48;
 /// Implied pitch further than this many prior σ from the prior is gated out.
 const GATE_SIGMA: f64 = 3.0;
 const FLOOR_SIGMA_PX: f64 = 1.0;
+/// Log-height steps of the scan for the heights where two points subtend their angle.
+const ANGLE_STEPS: usize = 40;
 
 fn wrap(a: f64) -> f64 {
     (a + 180.0).rem_euclid(360.0) - 180.0
@@ -203,7 +206,12 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn anchor(&self) -> Anchor {
-        Anchor { px: self.input.point.px, world: self.input.point.world }
+        let p = &self.input.points[0];
+        Anchor { px: p.px, world: p.world }
+    }
+    /// The second point, which fixes the roll and, with an unknown height, the height.
+    fn second(&self) -> Option<&ControlPoint> {
+        self.input.points.get(1)
     }
 }
 
@@ -214,6 +222,8 @@ struct Lv<'a> {
     obs: &'a Observed,
     anchor: Anchor,
     vw: Vector3<f64>,
+    /// The second point in the site's frame.
+    vw2: Option<Vector3<f64>>,
     prior_en: Vector3<f64>,
     trust_m: f64,
 }
@@ -227,6 +237,7 @@ impl<'a> Lv<'a> {
             obs,
             anchor,
             vw: hp.frame.geodetic_to_enu(anchor.world),
+            vw2: cx.second().map(|c| hp.frame.geodetic_to_enu(c.world)),
             prior_en: hp.frame.geodetic_to_enu(LonLatAlt::new(p.lon, p.lat, 0.0)),
             trust_m,
         }
@@ -239,22 +250,90 @@ impl<'a> Lv<'a> {
             .elevation(q.lon, q.lat)
             .unwrap_or(self.hp.z_top - TOP_AGL_M)
     }
-    /// Apparent ENU vector from the eye to the anchor.
-    fn to_anchor(&self, en: [f64; 2], z: f64) -> Vector3<f64> {
-        let mut v = Vector3::new(self.vw.x - en[0], self.vw.y - en[1], self.vw.z - z);
+    /// Apparent ENU vector from the eye to `vw` (in the site's frame).
+    fn to_world(&self, vw: &Vector3<f64>, en: [f64; 2], z: f64) -> Vector3<f64> {
+        let mut v = Vector3::new(vw.x - en[0], vw.y - en[1], vw.z - z);
         let d = v.x.hypot(v.y);
         let r = azimuth_radius(self.hp.origin.lat.to_radians(), v.x.atan2(v.y));
         v.z += refraction_lift(d, r, self.cx.input.prior.refraction_k);
         v
     }
-    fn bearing(&self, uv: [f64; 2]) -> Vector3<f64> {
-        let (x, y) = self
-            .cx
-            .input
-            .prior
-            .intrinsics
-            .from_pixel([self.anchor.px[0] + uv[0], self.anchor.px[1] + uv[1]]);
+    /// Apparent ENU vector from the eye to the anchor.
+    fn to_anchor(&self, en: [f64; 2], z: f64) -> Vector3<f64> {
+        self.to_world(&self.vw, en, z)
+    }
+    fn bearing_at(&self, px: [f64; 2]) -> Vector3<f64> {
+        let (x, y) = self.cx.input.prior.intrinsics.from_pixel(px);
         Vector3::new(x, y, 1.0).normalize()
+    }
+    fn bearing(&self, uv: [f64; 2]) -> Vector3<f64> {
+        self.bearing_at([self.anchor.px[0] + uv[0], self.anchor.px[1] + uv[1]])
+    }
+    /// The second point's pixel misfit `[dx, dy]` and distance (m) at orientation `o`.
+    fn second_misfit(&self, o: &Orientation, en: [f64; 2], z: f64) -> Option<([f64; 2], f64)> {
+        let (vw2, c) = (self.vw2.as_ref()?, self.cx.second()?);
+        let v = self.to_world(vw2, en, z);
+        let q = o.enu_from_cam().transpose() * v;
+        if q.z <= 0.0 {
+            return Some(([1e3; 2], v.norm()));
+        }
+        let p = self.cx.input.prior.intrinsics.to_pixel(q.x / q.z, q.y / q.z);
+        Some(([p[0] - c.px[0], p[1] - c.px[1]], v.norm()))
+    }
+    /// The roll (deg) that best maps both points' bearings at (`en`, `z`): the rotation
+    /// that takes the bisector of the two bearings to the bisector of the two directions.
+    fn roll_from_second(&self, en: [f64; 2], z: f64) -> Option<f64> {
+        let (vw2, c) = (self.vw2.as_ref()?, self.cx.second()?);
+        let w = [self.to_anchor(en, z).normalize(), self.to_world(vw2, en, z).normalize()];
+        let b = [self.bearing([0.0; 2]), self.bearing_at(c.px)];
+        let triad = |a: &Vector3<f64>, b: &Vector3<f64>| {
+            let s = (a + b).normalize();
+            let d = (a - b).normalize();
+            Matrix3::from_columns(&[s, d, s.cross(&d)])
+        };
+        let rot = triad(&w[0], &w[1]) * triad(&b[0], &b[1]).transpose();
+        Some(Orientation::from_enu_from_cam(&rot).roll)
+    }
+    /// Heights above the ground at `en` where the two points subtend the angle their
+    /// bearings do: the roots, or when none crosses, the closest height if within `tol` rad
+    /// plus what the angle changes over `step_m` (a node of a grid that steps over the
+    /// locus' edge still seeds it).
+    fn heights_from_second(&self, en: [f64; 2], g: f64, tol: f64, step_m: f64) -> Vec<f64> {
+        let (Some(vw2), Some(c)) = (self.vw2.as_ref(), self.cx.second()) else {
+            return Vec::new();
+        };
+        let reach = |v: Vector3<f64>| step_m / v.xy().norm().max(10.0);
+        let tol = tol + reach(self.to_anchor(en, g)) + reach(self.to_world(vw2, en, g));
+        let a = self.bearing([0.0; 2]).angle(&self.bearing_at(c.px));
+        let err = |l: f64| {
+            let z = g + agl_of(l);
+            self.to_anchor(en, z).angle(&self.to_world(vw2, en, z)) - a
+        };
+        let (l0, l1) = (l_of(MIN_AGL_M + 0.1), l_of(TOP_AGL_M));
+        let ls: Vec<f64> = (0..=ANGLE_STEPS).map(|k| l0 + (l1 - l0) * k as f64 / ANGLE_STEPS as f64).collect();
+        let es: Vec<f64> = ls.iter().map(|&l| err(l)).collect();
+        let mut out = Vec::new();
+        for k in 0..ANGLE_STEPS {
+            if es[k].signum() != es[k + 1].signum() {
+                let (mut lo, mut hi, elo) = (ls[k], ls[k + 1], es[k]);
+                for _ in 0..24 {
+                    let m = 0.5 * (lo + hi);
+                    if err(m).signum() == elo.signum() {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                out.push(agl_of(0.5 * (lo + hi)));
+            }
+        }
+        if out.is_empty() {
+            let k = (0..=ANGLE_STEPS).min_by(|&i, &j| es[i].abs().total_cmp(&es[j].abs())).expect("steps");
+            if es[k].abs() < tol {
+                out.push(agl_of(ls[k]));
+            }
+        }
+        out
     }
     fn orientation(&self, s: &State, z: f64) -> Option<Orientation> {
         let w = self.to_anchor(s.en, z);
@@ -318,11 +397,17 @@ impl<'a> Lv<'a> {
                 / n;
             let pr = ((o.pitch - o0.pitch) / sg.pitch_deg).powi(2)
                 + ((s.roll - o0.roll) / sg.roll_deg).powi(2);
-            let cost = sky + 0.02 * pr;
+            // A second point fixes the roll: no roll step, and its misfit (large off its
+            // locus when the height is given) is part of the cost.
+            let second = self.second_misfit(&o, s.en, z).map(|(e, d)| {
+                let su = point_sigma(self.cx.opts, 0.0, self.obs.f, d).0;
+                (e[0].hypot(e[1]) / (4.0 * su)).powi(2).ln_1p()
+            });
+            let cost = sky + 0.02 * pr + 0.1 * second.unwrap_or(0.0);
             if best.is_none_or(|b| cost < b.1) {
                 best = Some((s, cost));
             }
-            if step == 1 {
+            if step == 1 || second.is_some() {
                 break;
             }
             // Roll about the anchor tilts the misfit by (x − x_a)/f px per radian.
@@ -361,7 +446,7 @@ impl<'a> Lv<'a> {
         let c = sigma_px.max(sky_sigma) / sky_sigma;
         let miss = cauchy(SCORE_CAP_PX / sky_sigma, c);
         let (i, opts) = (self.cx.input, self.cx.opts);
-        let n_out = xs.len() + 3 + 2 + 4;
+        let n_out = xs.len() + 3 + 2 + 2 + 4;
         let unpack = |x: &DVector<f64>| State {
             uv: [x[0], x[1]],
             roll: x[2],
@@ -394,8 +479,15 @@ impl<'a> Lv<'a> {
                 .collect();
             r.extend(self.orientation_prior(&o));
             let d = self.to_anchor(s.en, z).norm();
-            let (su, sv) = point_sigma(opts, i.point.map_sigma_m, f, d);
+            let (su, sv) = point_sigma(opts, i.points[0].map_sigma_m, f, d);
             r.extend([cauchy(s.uv[0] / su, 3.0), cauchy(s.uv[1] / sv, 3.0)]);
+            match (self.second_misfit(&o, s.en, z), self.cx.second()) {
+                (Some((e, d)), Some(c)) => {
+                    let (su, sv) = point_sigma(opts, c.map_sigma_m, f, d);
+                    r.extend([cauchy(e[0] / su, 3.0), cauchy(e[1] / sv, 3.0)]);
+                }
+                _ => r.extend([0.0; 2]),
+            }
             let dn = (s.en[0] - self.prior_en.x).hypot(s.en[1] - self.prior_en.y);
             let out = (s.en[0].hypot(s.en[1]) - self.trust_m).max(0.0);
             let h = match opts.height {
@@ -503,23 +595,24 @@ fn joint(
         HeightMode::Prior => ((pos.alt - i.prior.position.alt) / opts.alt_sigma_m).powi(2),
     };
     let mut j = JointCost { skyline, orientation, height, ..JointCost::default() };
-    let c = &i.point;
     let cam = i.prior.with_pose(*pos, *o);
-    match cam.project(c.world) {
-        Some(p) => {
-            let (dx, dy) = (p[0] - c.px[0], p[1] - c.px[1]);
-            let d = cam.apparent_enu(c.world).norm();
-            let (su, sv) = point_sigma(opts, c.map_sigma_m, i.prior.intrinsics.fy, d);
-            j.point_px = dx.hypot(dy);
-            let q = (dx / su).powi(2) + (dy / sv).powi(2);
-            // Student-t in two dimensions: quadratic for small errors, capped growth.
-            j.point = 6.0 * (q / 4.0).ln_1p();
-            let occ = occlusion_px(i.terrain, &cam, c.world, opts.dem_sigma_m + 2.0);
-            j.sight = (occ / (2.0 * opts.click_px)).powi(2).min(25.0);
-        }
-        None => {
-            j.point = 100.0;
-            j.point_px = f64::INFINITY;
+    for c in i.points {
+        match cam.project(c.world) {
+            Some(p) => {
+                let (dx, dy) = (p[0] - c.px[0], p[1] - c.px[1]);
+                let d = cam.apparent_enu(c.world).norm();
+                let (su, sv) = point_sigma(opts, c.map_sigma_m, i.prior.intrinsics.fy, d);
+                j.point_px = j.point_px.max(dx.hypot(dy));
+                let q = (dx / su).powi(2) + (dy / sv).powi(2);
+                // Student-t in two dimensions: quadratic for small errors, capped growth.
+                j.point += 6.0 * (q / 4.0).ln_1p();
+                let occ = occlusion_px(i.terrain, &cam, c.world, opts.dem_sigma_m + 2.0);
+                j.sight += (occ / (2.0 * opts.click_px)).powi(2).min(25.0);
+            }
+            None => {
+                j.point += 100.0;
+                j.point_px = f64::INFINITY;
+            }
         }
     }
     j
@@ -581,6 +674,9 @@ struct Exact {
 
 /// Runs the search.
 pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1Result, MonoplotError> {
+    if !(1..=2).contains(&input.points.len()) {
+        return Err(MonoplotError::ControlPointCount(input.points.len()));
+    }
     let p = input.prior.position;
     input.terrain.elevation(p.lon, p.lat).ok_or(MonoplotError::NoTerrain(p.lon, p.lat))?;
     let prior_frame = EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0));
@@ -617,6 +713,8 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     };
     let xs: Vec<f64> = obs_seed.px.iter().map(|p| p[0]).collect();
     let blur = Blur::new(&xs, SEED_BLUR_DEG.to_radians() * obs_seed.f).expect("positive blur");
+    // Angle misfit (rad) still taken as on the locus of two points: three click σ.
+    let angle_tol = 3.0 * std::f64::consts::SQRT_2 * opts.click_px / obs.f;
     let mut hps: Vec<HeightPanorama> = Vec::new();
     let mut seeds: Vec<(usize, State, f64)> = Vec::new();
     for en in sites(opts.sites, opts.radius_m) {
@@ -637,12 +735,15 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
                     let lv = Lv::new(&cx, &hp, &obs_seed, anchor, spacing);
                     let g = lv.ground(sen);
                     let heights: Vec<f64> = match opts.height {
+                        // Two points: the heights where they subtend the observed angle.
+                        HeightMode::Unknown if lv.vw2.is_some() => lv.heights_from_second(sen, g, angle_tol, step),
                         HeightMode::Unknown => HEIGHTS_M.to_vec(),
                         HeightMode::Ground => vec![opts.eye_height_m],
                         HeightMode::Prior => vec![(p.alt - g).max(MIN_AGL_M + 0.1)],
                     };
                     for &h in &heights {
-                        let st = State { uv: [0.0; 2], roll: o0.roll, en: sen, l: l_of(h) };
+                        let roll = lv.roll_from_second(sen, g + h).unwrap_or(o0.roll);
+                        let st = State { uv: [0.0; 2], roll, en: sen, l: l_of(h) };
                         let z = g + h;
                         nodes += 1;
                         local.extend(lv.seed(st, z, &blur, &xs));
@@ -803,6 +904,21 @@ fn rank(cx: &Ctx<'_>, finals: Vec<Exact>) -> Vec<Place> {
     out
 }
 
+/// Horizontal position σ (m) of a point search: the east/north σ of `covariance` (over
+/// `[yaw, pitch, roll, east, north, up]`, at the best place) widened by the weighted spread
+/// of the places around the best one.
+pub fn horizontal_sigma_m(places: &[Place], covariance: &[[f64; 6]; 6]) -> f64 {
+    let Some(best) = places.first() else {
+        return f64::NAN;
+    };
+    let frame = best.camera.frame();
+    let spread: f64 = places
+        .iter()
+        .map(|q| q.weight * frame.geodetic_to_enu(q.camera.position).xy().norm_squared())
+        .sum();
+    (covariance[3][3] + covariance[4][4] + spread).max(0.0).sqrt()
+}
+
 fn near(a: &LonLatAlt, b: &LonLatAlt, sep: f64) -> bool {
     let v = EnuFrame::new(*a).geodetic_to_enu(*b);
     v.x.hypot(v.y) < sep && v.z.abs() < sep
@@ -927,7 +1043,7 @@ mod tests {
             terrain: &t,
             prior: &prior,
             sigma: PoseSigma::default(),
-            point: p,
+            points: std::slice::from_ref(&p),
             skyline: &sky,
             horizon: &HorizonOptions::default(),
             solve: &SolveOptions::default(),
@@ -1001,7 +1117,8 @@ mod tests {
             let (lon, lat) = cam.sphere().destination(r.az, r.d);
             let world = LonLatAlt::new(lon, lat, input.terrain.elevation(lon, lat).unwrap());
             let point = ControlPoint { px: cam.project(world).unwrap(), world, map_sigma_m: 0.0 };
-            let input = Ctrl1Input { point, ..*input };
+            let points = [point];
+            let input = Ctrl1Input { points: &points, ..*input };
             let opts = Ctrl1Options { sites: 19, ..Ctrl1Options::default() };
             let b = search_ctrl1(&input, &opts).unwrap().places.remove(0);
             let q = compare_joint(&input, &opts, &[b.camera.clone(), cam.clone()]);
@@ -1011,6 +1128,29 @@ mod tests {
             eprintln!("point at {:.0} m", r.d);
             let d = cam.frame().geodetic_to_enu(b.camera.position);
             assert!(d.x.hypot(d.y) < 30.0, "{d:?}");
+        });
+    }
+
+    #[test]
+    fn two_points_and_skyline_recover_position_height_and_roll() {
+        with_input(|input, cam| {
+            let t = input.terrain;
+            let second = (4..40)
+                .map(|k| {
+                    let (lon, lat) = cam.sphere().destination(0.45, 120.0 * k as f64);
+                    LonLatAlt::new(lon, lat, t.elevation(lon, lat).unwrap())
+                })
+                .find(|w| cam.project(*w).is_some_and(|p| cam.in_frame(p)) && occlusion_px(t, cam, *w, 0.0) == 0.0)
+                .unwrap();
+            let points = [input.points[0], ControlPoint { px: cam.project(second).unwrap(), world: second, map_sigma_m: 0.0 }];
+            let input = Ctrl1Input { points: &points, ..*input };
+            let r = search_ctrl1(&input, &quick()).unwrap();
+            let b = &r.places[0];
+            let d = cam.frame().geodetic_to_enu(b.camera.position);
+            assert!(d.norm() < 30.0, "{d:?}, {:?}", b.cost);
+            assert!((b.agl_m - 60.0).abs() < 20.0, "{}", b.agl_m);
+            assert!(b.cost.point_px < 3.0);
+            assert!((b.camera.orientation.roll - 1.0).abs() < 0.3);
         });
     }
 

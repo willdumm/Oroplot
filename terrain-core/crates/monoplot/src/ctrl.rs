@@ -117,6 +117,10 @@ impl Default for CtrlOptions {
     }
 }
 
+/// Horizontal σ (m) added in quadrature to the solved σ with two control points: the error
+/// the model leaves out (DEM, map), fitted on GeoPose3K (docs/methods.md §5, "Two points").
+pub const TWO_POINT_FLOOR_M: f64 = 10.0;
+
 /// The options of a control-point solve of `n_control` points, or `None` where
 /// [`crate::solve::solve`] is the better choice (docs/methods.md §5): three points
 /// determine the pose, two only with the skyline and a height, fewer never do. `height` is

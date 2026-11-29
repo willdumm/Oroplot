@@ -180,14 +180,14 @@ fix that is far off. With enough points `ctrl` solves the position too:
    point would help most (`suggest_point`).
 
 `ctrl::options_for` picks the solve by what is known; the wasm solve op and the CLI use it,
-and route one point with a skyline and a search radius to `ctrl1` (below).
+and route one or two points with a skyline and a search radius to `ctrl1` (below).
 The library `Session` runs `ctrl` only when `SessionOptions::ctrl` is set.
 
 | points | solve |
 |---|---|
 | 0 | the prior-position solve (or a height or location search) |
 | 1 | `ctrl1` with a skyline and a search radius; otherwise as above |
-| 2 | `ctrl` with a skyline and a height; otherwise as above |
+| 2 | `ctrl1` with a skyline and a search radius; else `ctrl` with a skyline and a height; otherwise as above |
 | 3 or more | `ctrl`, height unknown unless given |
 
 The experiments behind this are on the `experiments/pose-search` bookmark
@@ -276,6 +276,46 @@ search (one thread). In the browser engine every tile round reruns the whole sea
 scene (Gornergrat, point 50 m away, prior 500 m off) took 68 s of wasm over 4 rounds
 (location search 12 s, but 1.75 km off; `ctrl1` 120 m off, yaw 0.1°). A rerun that only
 polishes the previous places would cut that.
+
+Two points. `ctrl1` takes a second point (the rotation stays slaved to the first). With the
+height unknown, each grid node gets its candidate heights from the angle the two points
+subtend: the roots in log height of the misfit between that angle and the one of their
+pixels (a 40-step scan, then bisection), or, where none crosses, the closest height if it is
+within 3 click σ plus the angle's change over one grid step. Roll comes from the second
+point, so the seed has no roll step; the seed cost gets a second-point term (0.1 ln(1 +
+(e/4σ)²)) and the joint solve its two residuals. The reported horizontal σ
+(`position_sigma_m`) is the east/north σ of the zero-iteration solve, widened by the
+weighted spread of the places around the best one and by a 10 m floor in quadrature
+(`ctrl::TWO_POINT_FLOOR_M`, also added to the `ctrl` σ with two points): without the
+floor both were overconfident (median error / σ 1.7 for `ctrl1`, 1.3 for `ctrl`). Fitted
+on the dev successes, a σ' = √((kσ)² + f²) came out as k = 0.75 (`ctrl1`) or 0.5
+(`ctrl`) with f = 11 m: the floor carries the error the model leaves out (the z12 DEM,
+truth and map), and the solved σ (median 8 m) adds little to it.
+
+K = 2, radius 2500 m, the prior 0, 50 and 300 m off (n = 30 per cell, horizontal and yaw
+success; the 10 m map shift with σ given; `ctrl` with the height unknown and with
+`Ground`, both given the radius):
+
+| views | split | `ctrl1` | `ctrl` | `ctrl`, `Ground` | location search |
+|---|---|---|---|---|---|
+| ground, exact | dev | 77% | 63% | 70% | 73% |
+| ground, 10 m | dev | 67% | 57% | 67% | 70% |
+| aerial, exact | dev | 83% | 73% | 33% | 77% |
+| aerial, 10 m | dev | 83% | 57% | 23% | 77% |
+| ground, exact | held out | 77% | 63% | 67% | 77% |
+| ground, 10 m | held out | 77% | 57% | 63% | 77% |
+| aerial, exact | held out | 77% | 50% | 47% | 60% |
+| aerial, 10 m | held out | 70% | 43% | 37% | 60% |
+
+Pooled over the dev cells `ctrl1` succeeded where `ctrl` failed in 23 cases and the
+reverse in 5 (exact sign test p ≈ 0.001), 93/120 vs 75/120; against the location search 11
+and 7. Held out 28 and 2 against `ctrl` (90/120 vs 64/120), 14 and 6 against the location
+search (82/120). On ground views `ctrl1` with `Ground` tied it (dev 43/60 both, 8 and 8
+discordant; held out 44/60 vs 46/60, 6 and 8), so
+a known height is used when given, as with one point. With a 2σ test on the horizontal
+error the floored σ held 90/93 `ctrl1` successes (67/93 without) and 96/120 of all
+cases on dev, 90/90 and 98/118 held out (63/90 and 70/118 without); the misses are wrong places, which the returned places are for. Natively a case
+takes a median 10 s (`ctrl` under 2 s, the location search 26 s).
 
 ## 6. Session, projection and occlusion (`monoplot/src/session.rs`, `project.rs`)
 

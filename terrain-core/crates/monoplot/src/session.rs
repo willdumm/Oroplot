@@ -390,20 +390,24 @@ impl Session {
         Ok(result)
     }
 
-    /// Searches the position within `opts.radius_m` with the one control point in the
-    /// search from the start (see [`ctrl1::search_ctrl1`]), and keeps the best place as the
+    /// Searches the position within `opts.radius_m` with the one or two control points in
+    /// the search from the start (see [`ctrl1::search_ctrl1`]), and keeps the best place as the
     /// solution. Its quality and covariance are evaluated at that place without moving it.
     pub fn search_ctrl1(&mut self, opts: &Ctrl1Options) -> Result<Ctrl1Result, MonoplotError> {
-        let [c] = self.correspondences.as_slice() else {
+        if !(1..=2).contains(&self.correspondences.len()) {
             return Err(MonoplotError::ControlPointCount(self.correspondences.len()));
-        };
-        let point = self.resolve(c)?;
+        }
+        let points = self
+            .correspondences
+            .iter()
+            .map(|c| self.resolve(c))
+            .collect::<Result<Vec<_>, _>>()?;
         let result = ctrl1::search_ctrl1(
             &Ctrl1Input {
                 terrain: &self.terrain,
                 prior: &self.prior_camera,
                 sigma: self.prior.sigma,
-                point,
+                points: &points,
                 skyline: &self.skyline,
                 horizon: &self.opts.horizon,
                 solve: &self.opts.solve,
@@ -427,7 +431,7 @@ impl Session {
             &SolveInput {
                 prior: &self.prior_camera,
                 sigma: self.prior.sigma,
-                control: &[point],
+                control: &points,
                 skyline: &self.skyline,
                 panorama: Some(&pano),
             },

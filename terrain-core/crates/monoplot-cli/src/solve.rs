@@ -42,8 +42,8 @@ pub struct Args {
     /// Use the prior-position solve whatever the number of correspondences.
     #[arg(long)]
     classic: bool,
-    /// With one correspondence and a skyline, search the position within this radius (m)
-    /// with the point in the search from the start.
+    /// With one or two correspondences and a skyline, search the position within this radius (m)
+    /// with the points in the search from the start.
     #[arg(long)]
     location_radius: Option<f64>,
     /// Output `CameraParams` JSON.
@@ -144,7 +144,7 @@ pub fn run(a: Args) -> Res<()> {
     session.set_skyline(skyline_px);
     let ctrl1_radius = a
         .location_radius
-        .filter(|_| !a.classic && correspondences.len() == 1 && !skyline_empty);
+        .filter(|_| !a.classic && (1..=2).contains(&correspondences.len()) && !skyline_empty);
     let (result, secs) = timed(|| {
         if let Some(radius_m) = ctrl1_radius {
             session.add_correspondences(&correspondences);

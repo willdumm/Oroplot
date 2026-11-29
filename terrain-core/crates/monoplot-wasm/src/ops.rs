@@ -4,7 +4,7 @@ use crate::store::{StoreSource, TileStore};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
 use monoplot::altitude::{AltitudeOptions, HEIGHT_LADDER_M};
 use monoplot::ctrl::{self, HeightMode};
-use monoplot::ctrl1::Ctrl1Options;
+use monoplot::ctrl1::{self, Ctrl1Options};
 use monoplot::location::LocationOptions;
 use nalgebra::Vector3;
 use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
@@ -398,10 +398,10 @@ impl Core {
             Some(s) => return Err(format!("unknown solver {s:?}")),
         };
         let use_ctrl = opts.ctrl.is_some();
-        // One point with a skyline and a search radius: the point is in the location
-        // search from the start (docs/methods.md §5).
+        // One or two points with a skyline and a search radius: the points are in the
+        // location search from the start (docs/methods.md §5).
         let ctrl1_height = (matches!(args.get("solver").and_then(Value::as_str), None | Some("auto"))
-            && control.len() == 1
+            && (1..=2).contains(&control.len())
             && !skyline.is_empty()
             && radius.is_some())
         .then(|| height_known.unwrap_or(HeightMode::Unknown));
@@ -525,6 +525,9 @@ impl Core {
             .map_err(|e| e.to_string())?
             .clone();
             weakest_m = session.ctrl_result().map(|r| r.weakest.sigma_m);
+            if corr.len() == 2 {
+                weakest_m = weakest_m.map(|s| s.hypot(ctrl::TWO_POINT_FLOOR_M));
+            }
             extra_map_sigma_m = session.ctrl_result().map(|r| r.extra_map_sigma_m);
             solved
         } else if let (Some(height), Some(radius_m)) = (ctrl1_height, radius) {
@@ -545,7 +548,13 @@ impl Core {
                     json!({ "lon": q.lon, "lat": q.lat, "agl_m": p.agl_m, "weight": p.weight })
                 })
                 .collect();
-            session.solution().expect("search_ctrl1 keeps its solution").clone()
+            let solved = session.solution().expect("search_ctrl1 keeps its solution").clone();
+            // Calibrated only with two points (docs/methods.md §5).
+            if corr.len() == 2 {
+                let s = ctrl1::horizontal_sigma_m(&found.places, &solved.covariance);
+                weakest_m = Some(s.hypot(ctrl::TWO_POINT_FLOOR_M));
+            }
+            solved
         } else if let Some(radius_m) = radius {
             let mut heights_agl = if search_height {
                 LOCATION_HEIGHTS_M.to_vec()
