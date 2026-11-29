@@ -4,7 +4,7 @@
 // every op is a miss-and-retry loop: run the op, fetch the tiles it reported
 // missing from the DEM sources, add them, rerun. See PROTOCOL.md ("DEM sources").
 
-import { PMTiles, FileSource, SharedPromiseCache, EtagMismatch, findTile, zxyToTileId } from './vendor/pmtiles.js';
+import { FetchSource, PMTiles, FileSource, SharedPromiseCache, EtagMismatch, findTile, zxyToTileId } from './vendor/pmtiles.js';
 import initWasm, { Engine, detect_skyline_rgba, tile_image_size } from './pkg/monoplot_wasm.js';
 
 export const PMTILES_URL = 'https://download.mapterhorn.com/planet.pmtiles';
@@ -119,6 +119,17 @@ function tileRuns(tiles) {
   return runs;
 }
 
+/**
+ * A range-request source for an archive URL that bypasses the browser's HTTP cache.
+ * Chromium lets one request at a time use a URL's cache entry, so concurrent range reads
+ * of one archive would otherwise run one after another (~0.35 s apart).
+ */
+function uncachedSource(url) {
+  const source = new FetchSource(url);
+  source.chromeWindowsNoCache = true; // pmtiles' switch for fetching with cache: 'no-store'
+  return source;
+}
+
 /** Tile containing a lon/lat at a zoom. */
 function lonLatToTile(lon, lat, z) {
   const n = 2 ** z;
@@ -168,7 +179,7 @@ class PmtilesDemSource extends DemSource {
       this.archive = new PMTiles(new FileSource(file));
     } else {
       if (!url) throw new Error('no URL given');
-      this.archive = new PMTiles(url, cache);
+      this.archive = new PMTiles(uncachedSource(url), cache);
     }
     const h = await this.archive.getHeader();
     if (h.tileType !== TILE_TYPE_PNG && h.tileType !== TILE_TYPE_WEBP) {
@@ -228,7 +239,7 @@ class RegionalDemSource extends DemSource {
     let p = this.archives.get(key);
     if (!p) {
       p = (async () => {
-        const a = new PMTiles(this.urlFor(px, py), this.cache);
+        const a = new PMTiles(uncachedSource(this.urlFor(px, py)), this.cache);
         try {
           await a.getHeader();
           return a;
