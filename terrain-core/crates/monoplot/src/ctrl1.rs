@@ -32,6 +32,7 @@ use crate::solve::{ControlPoint, PoseSigma, SolveOptions};
 use crate::MonoplotError;
 use geo_util::{azimuth_radius, refraction_lift, EnuFrame, LocalSphere, LonLatAlt};
 use nalgebra::{DVector, Matrix3, Vector3};
+use std::cell::Cell;
 use terrain::{Terrain, Track};
 
 #[derive(Debug, Clone)]
@@ -453,7 +454,24 @@ impl<'a> Lv<'a> {
             en: [x[3], x[4]],
             l: x[5].clamp(-5.0, 9.5),
         };
-        let residuals = |x: &DVector<f64>| -> DVector<f64> {
+        // The search-area and height penalties; `z` (the eye altitude) is needed only for
+        // the prior height, which is 0 without it.
+        let penalties = |s: &State, z: Option<f64>| -> [f64; 4] {
+            let dn = (s.en[0] - self.prior_en.x).hypot(s.en[1] - self.prior_en.y);
+            let out = (s.en[0].hypot(s.en[1]) - self.trust_m).max(0.0);
+            let h = match opts.height {
+                HeightMode::Unknown => (s.l - 50f64.ln()) / 5.0,
+                HeightMode::Ground => (agl_of(s.l) - opts.eye_height_m) / opts.ground_sigma_m,
+                HeightMode::Prior => z.map_or(0.0, |z| (z - i.prior.position.alt) / opts.alt_sigma_m),
+            };
+            [
+                (dn - opts.radius_m).max(0.0) / (0.02 * opts.radius_m),
+                out / (0.1 * self.trust_m),
+                h,
+                (agl_of(s.l) - TOP_AGL_M).max(0.0) / (0.05 * TOP_AGL_M),
+            ]
+        };
+        let full = |x: &DVector<f64>| -> DVector<f64> {
             let s = unpack(x);
             let g = self.ground(s.en);
             let z = g + agl_of(s.l);
@@ -488,20 +506,27 @@ impl<'a> Lv<'a> {
                 }
                 _ => r.extend([0.0; 2]),
             }
-            let dn = (s.en[0] - self.prior_en.x).hypot(s.en[1] - self.prior_en.y);
-            let out = (s.en[0].hypot(s.en[1]) - self.trust_m).max(0.0);
-            let h = match opts.height {
-                HeightMode::Unknown => (s.l - 50f64.ln()) / 5.0,
-                HeightMode::Ground => (agl_of(s.l) - opts.eye_height_m) / opts.ground_sigma_m,
-                HeightMode::Prior => (z - i.prior.position.alt) / opts.alt_sigma_m,
-            };
-            r.extend([
-                (dn - opts.radius_m).max(0.0) / (0.02 * opts.radius_m),
-                out / (0.1 * self.trust_m),
-                h,
-                (agl_of(s.l) - TOP_AGL_M).max(0.0) / (0.05 * TOP_AGL_M),
-            ]);
+            r.extend(penalties(&s, Some(z)));
             DVector::from_vec(r)
+        };
+        // LM evaluates x0 first and accepts only steps that cost less, so the cost at x0
+        // bounds every cost it can accept. A step whose penalties alone cost that much is
+        // rejected whatever the rest adds, so it is not given the rest: its terrain, often
+        // far off the search area, is neither sampled nor fetched.
+        let start_cost = Cell::new(None::<f64>);
+        let residuals = |x: &DVector<f64>| -> DVector<f64> {
+            if let Some(c0) = start_cost.get() {
+                let mut v = DVector::zeros(n_out);
+                v.rows_mut(n_out - 4, 4).copy_from_slice(&penalties(&unpack(x), None));
+                if 0.5 * v.norm_squared() >= c0 {
+                    return v;
+                }
+            }
+            let r = full(x);
+            if start_cost.get().is_none() {
+                start_cost.set(Some(0.5 * r.norm_squared()));
+            }
+            r
         };
         let x0 = DVector::from_vec(vec![s.uv[0], s.uv[1], s.roll, s.en[0], s.en[1], s.l]);
         let out = lm::minimize(

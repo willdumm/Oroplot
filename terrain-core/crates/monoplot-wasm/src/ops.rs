@@ -17,9 +17,10 @@ use monoplot::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use skyline::{detect_skyline, DetectOptions, ImageRef, PixelFormat};
+use std::collections::HashSet;
 use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex};
-use terrain::{Encoding, Stitched256, Terrain, TileId, TileSource};
+use terrain::{tile, Encoding, Stitched256, Terrain, TileId, TileSource};
 
 /// Height of the camera above the ground when the caller gives none.
 const EYE_HEIGHT_M: f64 = 1.6;
@@ -37,6 +38,10 @@ const LOCATION_HEIGHTS_M: [f64; 4] = [1.6, 40.0, 300.0, 1500.0];
 /// this far (m), fetch the nearby tiles.
 const PREFETCH_RING_POINTS: usize = 6;
 const PREFETCH_NEAR_M: f64 = 8_000.0;
+/// ... and the ground at the finest zoom out to this far (m) past the circle, every this many m.
+const PREFETCH_GROUND_MARGIN_M: f64 = 1_200.0;
+const PREFETCH_GROUND_STEP_M: f64 = 100.0;
+const PREFETCH_GROUND_TILES: usize = 200;
 /// Decoded-tile cache of the terrain (512 px f32 tiles are 1 MiB each).
 const DECODED_CACHE_BYTES: usize = 384 << 20;
 
@@ -522,6 +527,27 @@ impl Core {
                     let g = terrain.elevation(q.lon, q.lat).unwrap_or(ground);
                     let pos = LonLatAlt::new(q.lon, q.lat, g + heights[0]);
                     Panorama::render(terrain, pos, cam.refraction_k, &near);
+                }
+                // The search also samples the ground at the finest zoom under its sites
+                // and steps, which reach a little past the circle, behind the view too.
+                // Only for a circle small enough that the prefetch stays well within the
+                // stores (a wider search overflows them anyway).
+                let reach = r + PREFETCH_GROUND_MARGIN_M;
+                let n = (reach / PREFETCH_GROUND_STEP_M).ceil() as i32;
+                let grid: Vec<LonLatAlt> = (-n..=n)
+                    .flat_map(|i| (-n..=n).map(move |j| [i as f64, j as f64].map(|k| k * PREFETCH_GROUND_STEP_M)))
+                    .filter(|en| en[0].hypot(en[1]) <= reach)
+                    .map(|en| frame.enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0)))
+                    .collect();
+                let world = (1u64 << terrain.max_zoom()) as f64;
+                let tiles: HashSet<[u64; 2]> = grid
+                    .iter()
+                    .map(|q| [tile::mercator_x(q.lon), tile::mercator_y(q.lat)].map(|m| (m * world) as u64))
+                    .collect();
+                if tiles.len() <= PREFETCH_GROUND_TILES {
+                    for q in &grid {
+                        terrain.elevation(q.lon, q.lat);
+                    }
                 }
             }
             if self.wanted_count() > 0 {
