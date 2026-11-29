@@ -271,6 +271,9 @@ fn march(
     let mut profile = Vec::new();
     let mut ridges = Vec::new();
     let mut max_tan = f64::NEG_INFINITY;
+    // atan(max_tan) and its cosine (NaN until needed), for the stopping test.
+    let (mut max_el, mut cos_el) = (f64::NAN, f64::NAN);
+    let re = track.effective_radius();
     let mut run_end: Option<HorizonStep> = None; // last sample of the current visible run
     let mut pending: Option<HorizonStep> = None; // run end awaiting its depth jump
     let mut d = opts.min_dist;
@@ -281,12 +284,13 @@ fn march(
         // line is higher than any terrain and climbing (checked periodically; it
         // costs a cos). From an aircraft the line starts above all terrain but
         // descends, so it must be past its lowest point (el + d/R ≥ 0) first.
-        if n.is_multiple_of(16) && max_tan.is_finite() && {
-            let el = max_tan.atan();
-            el + d / sphere.effective_radius(az) >= 0.0
-                && sphere
-                    .ray_height(az, el, d)
-                    .is_none_or(|h| h > opts.max_terrain_height)
+        // Inlines `sphere.ray_height(az, el, d)`, whose radius is the track's.
+        if n.is_multiple_of(16) && max_tan.is_finite() && max_el + d / re >= 0.0 && {
+            let c = (max_el + d / re).cos();
+            if cos_el.is_nan() {
+                cos_el = max_el.cos();
+            }
+            !(c > 1e-9) || (re + sphere.origin.alt) * cos_el / c - re > opts.max_terrain_height
         } {
             break;
         }
@@ -294,9 +298,10 @@ fn march(
             let t = track.tan_elevation(d, h);
             if t > max_tan {
                 max_tan = t;
+                (max_el, cos_el) = (t.atan(), f64::NAN);
                 let step = HorizonStep {
                     d: d as f32,
-                    el: t.atan() as f32,
+                    el: max_el as f32,
                 };
                 if let Some(p) = pending.take() {
                     if d >= p.d as f64 * opts.ridge_depth_ratio {
