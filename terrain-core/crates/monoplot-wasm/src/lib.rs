@@ -9,7 +9,7 @@ mod ops;
 mod store;
 
 pub use ops::{detect, ridge_lines, CameraJson, Core, RidgeLine, SourceConfig};
-pub use store::{StoreSource, TileStore};
+pub use store::{StoreSource, TilePool, TileStore};
 
 use terrain::TileId;
 use wasm_bindgen::prelude::*;

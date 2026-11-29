@@ -1,6 +1,6 @@
 //! The engine operations, as pure functions over JSON values.
 
-use crate::store::{StoreSource, TileStore};
+use crate::store::{StoreSource, TilePool, TileStore};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
 use monoplot::altitude::{AltitudeOptions, HEIGHT_LADDER_M};
 use monoplot::ctrl::{self, HeightMode};
@@ -134,13 +134,15 @@ struct Slot {
     store: Arc<TileStore>,
 }
 
-/// Total number of encoded tiles kept, shared by the sources.
-const STORE_CAPACITY: usize = 1500;
+/// Bytes of encoded tiles kept, shared by the sources (Mapterhorn tiles average ~165 KB).
+const STORE_BYTES: usize = 320 << 20;
 
 /// Terrain over per-source tile stores (in priority order), plus the operations on it.
 #[derive(Default)]
 pub struct Core {
     slots: Vec<Slot>,
+    /// Storage of the slots' tiles, created with the first sources.
+    pool: Option<Arc<TilePool>>,
     terrain: Option<Arc<Terrain>>,
     /// Arguments and found cameras (best first; the places of a point search) of the last
     /// height, location or control-point search, so that the rerun after a tile round only
@@ -156,7 +158,7 @@ impl Core {
     /// Replaces the source list. Tiles (and wanted sets) of sources that are
     /// no longer listed, or whose settings changed, are dropped.
     pub fn set_sources(&mut self, cfgs: Vec<SourceConfig>) -> Res<()> {
-        let capacity = (STORE_CAPACITY / cfgs.len().max(1)).max(200);
+        let pool = self.pool.get_or_insert_with(|| TilePool::new(STORE_BYTES)).clone();
         let mut old: Vec<Slot> = std::mem::take(&mut self.slots);
         let mut slots = Vec::new();
         for cfg in cfgs {
@@ -179,7 +181,7 @@ impl Core {
             let store = reused.map_or_else(
                 || {
                     let encoding = Encoding::parse(&cfg.encoding_or_default()).unwrap_or_default();
-                    Arc::new(TileStore::new(capacity, encoding))
+                    Arc::new(TileStore::in_pool(&pool, encoding))
                 },
                 |s| s.store,
             );
