@@ -8,6 +8,8 @@
 //! wait for the other tiles of the round instead of running after it. The
 //! decoded tile is handed to the first lookup; later lookups (after the
 //! terrain's decoded-tile cache has dropped it) decode the stored bytes again.
+//! A host that decodes tiles off the engine's thread adds the elevations with
+//! the bytes ([`TileStore::add_decoded`]), which spares the decode on arrival.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -50,6 +52,21 @@ impl TileStore {
         let decoded = (!bytes.is_empty())
             .then(|| decode_dem_image(bytes, self.encoding).ok())
             .flatten();
+        self.insert(id, bytes, decoded);
+    }
+
+    /// Adds an encoded tile with its elevations, decoded elsewhere (the rows of a square
+    /// tile). The bytes are kept for lookups after the decoded tile is dropped.
+    pub fn add_decoded(&self, id: TileId, bytes: &[u8], elevations: Vec<f32>) {
+        let size = (elevations.len() as f64).sqrt() as u32;
+        let decoded = (size > 0 && (size * size) as usize == elevations.len()).then_some(ElevationTile {
+            size,
+            data: elevations,
+        });
+        self.insert(id, bytes, decoded);
+    }
+
+    fn insert(&self, id: TileId, bytes: &[u8], decoded: Option<ElevationTile>) {
         let mut s = self.inner.lock().unwrap();
         s.wanted.remove(&id);
         s.decoded.retain(|(d, _)| *d != id);
@@ -215,6 +232,29 @@ mod tests {
         let again = src.fetch(id).unwrap().unwrap();
         assert_eq!(first.data, tile.data);
         assert_eq!(again.data, tile.data);
+    }
+
+    #[test]
+    fn tile_added_decoded_is_handed_to_the_first_lookup() {
+        let store = Arc::new(TileStore::new(10, Encoding::Terrarium));
+        let src = StoreSource {
+            store: store.clone(),
+            min_zoom: 0,
+            max_zoom: 12,
+            encoding: Encoding::Terrarium,
+            tile_size: 512,
+        };
+        let tile = ElevationTile {
+            size: 512,
+            data: (0..512 * 512).map(|i| (i % 4000) as f32 - 100.0).collect(),
+        };
+        let bytes = terrain::tile::encode_dem_png(&tile, Encoding::Terrarium).unwrap();
+        let id = TileId::new(4, 1, 2);
+        store.add_decoded(id, &bytes, tile.data.clone());
+        assert_eq!(store.inner.lock().unwrap().decoded.len(), 1);
+        assert_eq!(src.fetch(id).unwrap().unwrap().data, tile.data);
+        // A later lookup decodes the stored bytes.
+        assert_eq!(src.fetch(id).unwrap().unwrap().data, tile.data);
     }
 
     #[test]

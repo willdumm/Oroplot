@@ -57,6 +57,13 @@ impl Engine {
             .add_tile(source as usize, TileId::new(z, x, y), bytes);
     }
 
+    /// Like `add_tile`, with the tile's elevations from [`decode_tile`] (run elsewhere, e.g.
+    /// in another worker), which spares the engine the decode on arrival.
+    pub fn add_tile_decoded(&self, source: u32, z: u8, x: u32, y: u32, bytes: &[u8], elevations: Vec<f32>) {
+        self.core
+            .add_tile_decoded(source as usize, TileId::new(z, x, y), bytes, elevations);
+    }
+
     /// Tiles the last run lacked, as flat `[source, z, x, y, ...]`; clears the sets.
     pub fn take_wanted(&self) -> Vec<u32> {
         self.core
@@ -92,6 +99,17 @@ pub fn tile_image_size(bytes: &[u8]) -> u32 {
         Ok((w, h)) if w == h => w,
         _ => 0,
     }
+}
+
+/// Elevations (m, the rows of a square tile) of a PNG or WebP DEM tile in `encoding`
+/// ("terrarium" or "mapbox"), as the engine itself decodes it.
+#[wasm_bindgen]
+pub fn decode_tile(bytes: &[u8], encoding: &str) -> Result<Vec<f32>, JsError> {
+    let encoding = terrain::Encoding::parse(encoding)
+        .ok_or_else(|| JsError::new(&format!("unknown encoding '{encoding}'")))?;
+    terrain::tile::decode_dem_image(bytes, encoding)
+        .map(|t| t.data)
+        .map_err(|e| JsError::new(&e.to_string()))
 }
 
 /// Skyline detection on an RGBA image; returns `{"rows": [...]}` as JSON.

@@ -224,6 +224,13 @@ impl Core {
         }
     }
 
+    /// Like [`Self::add_tile`], with the tile's elevations decoded elsewhere.
+    pub fn add_tile_decoded(&self, source: usize, id: TileId, bytes: &[u8], elevations: Vec<f32>) {
+        if let Some(s) = self.slots.get(source) {
+            s.store.add_decoded(id, bytes, elevations);
+        }
+    }
+
     /// Tiles lacked by the last run, as (source index, tile); clears the sets.
     pub fn take_wanted(&self) -> Vec<(usize, TileId)> {
         self.slots

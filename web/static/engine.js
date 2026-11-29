@@ -130,6 +130,58 @@ function uncachedSource(url) {
   return source;
 }
 
+/** Most tile-decoding workers (see DecodePool); fewer on machines with fewer cores. */
+const DECODE_WORKERS = 4;
+
+/**
+ * Workers that decode tiles with the engine's own decoder (decode-worker.js), so that tiles
+ * decode in parallel and off the engine's thread while the rest of a round downloads.
+ * Only where workers can start workers (browsers); elsewhere the engine decodes on arrival.
+ */
+class DecodePool {
+  static create() {
+    if (typeof Worker !== 'function' || typeof navigator === 'undefined') return null;
+    const n = Math.max(1, Math.min(DECODE_WORKERS, (navigator.hardwareConcurrency ?? 2) - 1));
+    return new DecodePool(n);
+  }
+
+  constructor(n) {
+    /** Request id -> [worker, resolve]. */
+    this.pending = new Map();
+    this.nextId = 0;
+    this.broken = false;
+    this.workers = Array.from({ length: n }, () => {
+      const w = new Worker(new URL('./decode-worker.js', import.meta.url), { type: 'module' });
+      w.onmessage = ({ data }) => {
+        this.pending.get(data.id)?.[1](data.elevations);
+        this.pending.delete(data.id);
+      };
+      // A worker that fails (e.g. cannot load) answers null for its tiles, and the pool stops.
+      w.onerror = () => {
+        this.broken = true;
+        for (const [id, [pw, resolve]] of this.pending) {
+          if (pw === w) {
+            resolve(null);
+            this.pending.delete(id);
+          }
+        }
+      };
+      return w;
+    });
+  }
+
+  /** Elevations of a non-empty tile (Float32Array), or null if it was not decoded. */
+  decode(bytes, encoding) {
+    if (this.broken) return Promise.resolve(null);
+    const id = this.nextId++;
+    const w = this.workers[id % this.workers.length];
+    return new Promise((resolve) => {
+      this.pending.set(id, [w, resolve]);
+      w.postMessage({ id, bytes, encoding });
+    });
+  }
+}
+
 /** Tile containing a lon/lat at a zoom. */
 function lonLatToTile(lon, lat, z) {
   const n = 2 ** z;
@@ -332,6 +384,8 @@ export class Runner {
     this.wasmPromise = null;
     /** Cumulative counters, for diagnostics. */
     this.stats = { tilesFetched: 0, fetchMs: 0, tileBytes: 0, byZoom: {} };
+    /** Tile-decoding workers (DecodePool), started at the first fetch; null where unavailable. */
+    this.decoder = undefined;
   }
 
   /** Loads the wasm module once. */
@@ -463,8 +517,10 @@ export class Runner {
     });
     let done = 0;
     progress(`fetching ${total} terrain tiles`);
-    const add = (t, bytes) => {
-      this.engine.add_tile(t.s, t.z, t.x, t.y, bytes);
+    if (this.decoder === undefined) this.decoder = DecodePool.create();
+    const add = (t, bytes, elevations = null) => {
+      if (elevations) this.engine.add_tile_decoded(t.s, t.z, t.x, t.y, bytes, elevations);
+      else this.engine.add_tile(t.s, t.z, t.x, t.y, bytes);
       this.stats.tilesFetched++;
       this.stats.tileBytes += bytes.length;
       const zs = (this.stats.byZoom[t.z] ??= { tiles: 0, present: 0, bytes: 0 });
@@ -473,7 +529,9 @@ export class Runner {
       zs.bytes += bytes.length;
       if (++done % 32 === 0 && done < total) progress(`fetching ${total} terrain tiles (${done} done)`);
     };
-    const getOne = async (t) => add(t, await withRetries(t.what, () => t.source.get(t.z, t.x, t.y)));
+    const decodeAndAdd = async (t, bytes) =>
+      add(t, bytes, bytes.length && this.decoder ? await this.decoder.decode(bytes, t.source.encoding) : null);
+    const getOne = async (t) => decodeAndAdd(t, await withRetries(t.what, () => t.source.get(t.z, t.x, t.y)));
 
     const located = tiles.filter((t) => t.source.locate);
     await eachLimit(located, FETCH_CONCURRENCY, async (t) => {
@@ -481,6 +539,7 @@ export class Runner {
     });
     for (const t of located) if (!t.at) add(t, EMPTY);
 
+    const decoding = [];
     const readRun = async (run) => {
       const { archive, header } = run.at;
       const res = await withRetries(`${run.tiles[0].source.name}: ${run.tiles.length} tiles`, async () => {
@@ -500,7 +559,8 @@ export class Runner {
       for (const t of run.tiles) {
         const start = t.at.offset - run.offset;
         const data = await archive.decompress(res.data.slice(start, start + t.at.length), header.tileCompression);
-        add(t, new Uint8Array(data));
+        // Decoding does not hold up the next request.
+        decoding.push(decodeAndAdd(t, new Uint8Array(data)));
       }
     };
     // Largest runs first, so that the last requests to finish are short ones.
@@ -510,5 +570,6 @@ export class Runner {
       ...tiles.filter((t) => !t.source.locate).map((t) => () => getOne(t)),
     ];
     await eachLimit(jobs, FETCH_CONCURRENCY, (job) => job());
+    await Promise.all(decoding);
   }
 }
