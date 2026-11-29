@@ -62,6 +62,11 @@ impl MaxPyramid {
     pub fn bytes(&self) -> usize {
         self.levels.iter().map(|l| l.len() * 4).sum()
     }
+
+    /// The tile the pyramid was built from.
+    pub fn tile(&self) -> &Arc<ElevationTile> {
+        &self.tile
+    }
 }
 
 const RECENT: usize = 8;

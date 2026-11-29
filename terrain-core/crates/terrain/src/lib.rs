@@ -82,6 +82,11 @@ impl Terrain {
                 "all sources must share one tile size".into(),
             ));
         }
+        if !tile_size.is_power_of_two() {
+            return Err(TerrainError::Config(format!(
+                "tile size {tile_size} is not a power of two"
+            )));
+        }
         let min_zoom = sources.iter().map(|s| s.min_zoom()).min().unwrap_or(0);
         let max_zoom = sources.iter().map(|s| s.max_zoom()).max().unwrap_or(0);
         let tile_bytes = (tile_size * tile_size * 4) as usize;
@@ -120,7 +125,12 @@ impl Terrain {
         if let Some(t) = self.cache.lock().unwrap().get(&id) {
             return t.clone();
         }
-        let loaded = self.load(id).map(Arc::new);
+        // A tile dropped from the cache may still be held by its max pyramid.
+        let kept = match self.pyramids.lock().unwrap().peek(&id) {
+            Some(Some(p)) => Some(p.tile().clone()),
+            _ => None,
+        };
+        let loaded = kept.or_else(|| self.load(id).map(Arc::new));
         self.cache.lock().unwrap().put(id, loaded.clone());
         loaded
     }
@@ -206,8 +216,8 @@ impl Terrain {
         // Smallest z with pixel_size(z) <= target.
         let max = self.lod.max_zoom.min(self.max_zoom);
         let target = d.max(1.0) * self.lod.angle;
-        let z = (pixel_size(lat, 0, self.tile_size) / target).log2().ceil();
-        z.clamp(self.min_zoom as f64, max as f64) as u8
+        let z = tile::ceil_log2(pixel_size(lat, 0, self.tile_size) / target);
+        z.clamp(self.min_zoom as i32, max as i32) as u8
     }
 }
 
@@ -292,34 +302,37 @@ impl<'a> Sampler<'a> {
         }
     }
 
+    /// Pixel (`i`, `j`) (non-negative) of the zoom-`z` world.
     fn pixel(&mut self, z: u8, i: i64, j: i64) -> Option<f32> {
-        let s = self.terrain.tile_size as i64;
-        let slot = self.tile_slot(TileId::new(z, (i / s) as u32, (j / s) as u32))?;
+        // The tile size is a power of two (checked in `Terrain::new`): shifts and masks
+        // instead of 64-bit division, which is slow in wasm.
+        let (sh, m) = (self.terrain.tile_size.trailing_zeros(), self.terrain.tile_size as i64 - 1);
+        let slot = self.tile_slot(TileId::new(z, (i >> sh) as u32, (j >> sh) as u32))?;
         let tile = self.recent[slot].1.as_deref()?;
-        Some(tile.get((i % s) as u32, (j % s) as u32))
+        Some(tile.get((i & m) as u32, (j & m) as u32))
     }
 
     /// Bilinear elevation at zoom-0 Web Mercator (`mx`, `my`) from zoom `z`
     /// exactly; `None` if any needed tile is absent.
     #[inline]
     fn sample_zoom(&mut self, mx: f64, my: f64, z: u8) -> Option<f64> {
-        let s = self.terrain.tile_size as i64;
-        let world = s << z;
+        let (sh, m) = (self.terrain.tile_size.trailing_zeros(), self.terrain.tile_size as i64 - 1);
+        let world = 1i64 << (sh + z as u32);
         let gx = mx * world as f64 - 0.5;
         let gy = my * world as f64 - 0.5;
         let (i0, j0) = (gx.floor() as i64, gy.floor() as i64);
         let (tx, ty) = (gx - i0 as f64, gy - j0 as f64);
-        let (ia, ib) = (i0.rem_euclid(world), (i0 + 1).rem_euclid(world));
+        let (ia, ib) = (i0 & (world - 1), (i0 + 1) & (world - 1));
         let (ja, jb) = (j0.clamp(0, world - 1), (j0 + 1).clamp(0, world - 1));
-        let v = if ia / s == ib / s && ja / s == jb / s && ib > ia {
+        let v = if ia >> sh == ib >> sh && ja >> sh == jb >> sh && ib > ia {
             // Fast path: all four pixels in one tile.
-            let slot = self.tile_slot(TileId::new(z, (ia / s) as u32, (ja / s) as u32))?;
+            let slot = self.tile_slot(TileId::new(z, (ia >> sh) as u32, (ja >> sh) as u32))?;
             let t = self.recent[slot].1.as_deref()?;
             let (ca, cb, ra, rb) = (
-                (ia % s) as u32,
-                (ib % s) as u32,
-                (ja % s) as u32,
-                (jb % s) as u32,
+                (ia & m) as u32,
+                (ib & m) as u32,
+                (ja & m) as u32,
+                (jb & m) as u32,
             );
             [t.get(ca, ra), t.get(cb, ra), t.get(ca, rb), t.get(cb, rb)]
         } else {

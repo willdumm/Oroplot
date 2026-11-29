@@ -379,7 +379,7 @@ impl Camera {
 pub fn az_el(v: &Vector3<f64>) -> (f64, f64) {
     (
         v.x.atan2(v.y).rem_euclid(std::f64::consts::TAU),
-        v.z.atan2(v.x.hypot(v.y)),
+        v.z.atan2(geo_util::hypot(v.x, v.y)),
     )
 }
 

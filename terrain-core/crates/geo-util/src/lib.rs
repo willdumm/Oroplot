@@ -8,8 +8,10 @@
 //! ellipsoid are converted to orthometric with a [`GeoidModel`] at the boundary.
 
 pub mod datum;
+mod hypot;
 pub mod sphere;
 
+pub use hypot::hypot;
 pub use datum::{GeoidModel, GridGeoid, VerticalDatum, ZeroGeoid};
 pub use sphere::LocalSphere;
 

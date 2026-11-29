@@ -91,10 +91,8 @@ impl Track {
 
     #[inline]
     pub fn zoom(&self, d: f64) -> u8 {
-        (self.zoom_scale / d.max(1.0))
-            .log2()
-            .ceil()
-            .clamp(self.min_zoom as f64, self.max_zoom as f64) as u8
+        crate::tile::ceil_log2(self.zoom_scale / d.max(1.0))
+            .clamp(self.min_zoom as i32, self.max_zoom as i32) as u8
     }
 
     /// Terrain height at ground distance `d`, with level of detail by distance.

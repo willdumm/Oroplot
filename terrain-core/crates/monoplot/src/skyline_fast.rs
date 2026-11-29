@@ -212,7 +212,7 @@ impl<'a> Marcher<'a> {
             let (xa, ya) = (pa.0 * world - 0.5, pa.1 * world - 0.5);
             let (xb, yb) = (pb.0 * world - 0.5, pb.1 * world - 0.5);
             // In Mercator pixels the bow is len² · pixel_m(equator) · sin(lat) / (8 R).
-            let len_px = (xb - xa).hypot(yb - ya);
+            let len_px = geo_util::hypot(xb - xa, yb - ya);
             let pixel_m = terrain::tile::EARTH_CIRCUMFERENCE / world;
             let m = CHORD_BOW_SAFETY * len_px * len_px * pixel_m / (8.0 * BOW_RADIUS_M)
                 + CHORD_SLACK_PX;

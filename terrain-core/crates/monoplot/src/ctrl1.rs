@@ -470,7 +470,7 @@ impl<'a> Lv<'a> {
                 .map(|k| {
                     let w = scale.map_or(1.0, |v| v[k]);
                     if eb[k].is_finite() {
-                        let sk = sky_sigma.hypot(sg[k]);
+                        let sk = geo_util::hypot(sky_sigma, sg[k]);
                         w * cauchy(eb[k] / (1.0 + sl[k] * sl[k]).sqrt() / sk, c)
                     } else {
                         w * miss
@@ -584,7 +584,7 @@ fn joint(
             .zip(sg)
             .map(|(r, s)| {
                 // Normalised by the DEM-widened σ, with the Gaussian term's log σ ratio.
-                let w = sigma.hypot(*s);
+                let w = geo_util::hypot(sigma, *s);
                 deviance(*r, w) + 2.0 * (w / sigma).ln()
             })
             .sum::<f64>();
