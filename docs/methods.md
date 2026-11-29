@@ -179,12 +179,14 @@ fix that is far off. With enough points `ctrl` solves the position too:
    the data-only and posterior sigma, the weakest position direction, and where another
    point would help most (`suggest_point`).
 
-`ctrl::options_for` picks the solve by what is known; the wasm solve op and the CLI use it.
+`ctrl::options_for` picks the solve by what is known; the wasm solve op and the CLI use it,
+and route one point with a skyline and a search radius to `ctrl1` (below).
 The library `Session` runs `ctrl` only when `SessionOptions::ctrl` is set.
 
 | points | solve |
 |---|---|
-| 0-1 | the prior-position solve (or a height or location search) |
+| 0 | the prior-position solve (or a height or location search) |
+| 1 | `ctrl1` with a skyline and a search radius; otherwise as above |
 | 2 | `ctrl` with a skyline and a height; otherwise as above |
 | 3 or more | `ctrl`, height unknown unless given |
 
@@ -232,6 +234,48 @@ A given σ is the large gain at 30 m (+30 points from 3 points up). The estimate
 aerial views but 27% vs 33% on the ground, and it costs nothing on exact points (90% and
 100% either way). With σ given, it changes little (63% vs 60% on the ground at K = 4-6,
 30 m). A cell's 95% interval is about ±17 points.
+
+One point (`monoplot/src/ctrl1.rs`, `Session::search_ctrl1`). The location search finds
+places by the skyline and adds the point afterwards; `ctrl1` has the point in the search from
+the start. At each of 37 coarse sites within the radius, a panorama stack over the height
+ladder gives, per candidate position and height, the rotation that maps the point's bearing
+exactly (yaw and pitch slaved to the point, roll free); the skyline misfit ranks the seeds,
+the best are solved jointly (skyline, point, priors) and re-rendered, and the last few are
+polished at full resolution. Distinct places (> 60 m apart, at most 3) come back with
+softmax weights. The point's pixel σ is its click noise widened by its map σ over the
+distance (half of it vertically), a cheaper form of the J Jᵀ term above. The kept solution
+is evaluated in place: its quality and a covariance with the position free come from one
+zero-iteration pass of the prior-position solve at the best place.
+
+K = 1, radius 2500 m, the prior 0, 50 and 300 m off (10 cases each; n = 30 per cell;
+horizontal and yaw success; map shifts as above, σ given):
+
+| views | split | `ctrl1` | location search | prior-position solve |
+|---|---|---|---|---|
+| ground, exact | dev | 47% | 50% | 47% |
+| ground, 10 m | dev | 43% | 43% | 37% |
+| ground, 30 m | dev | 33% | 20% | 27% |
+| aerial, exact | dev | 60% | 50% | 23% |
+| aerial, 10 m | dev | 57% | 50% | 20% |
+| aerial, 30 m | dev | 47% | 23% | 20% |
+| ground, exact | held out | 40% | 43% | 37% |
+| ground, 10 m | held out | 53% | 47% | 40% |
+| ground, 30 m | held out | 40% | 27% | 27% |
+| aerial, exact | held out | 73% | 60% | 20% |
+| aerial, 10 m | held out | 73% | 53% | 20% |
+| aerial, 30 m | held out | 57% | 37% | 17% |
+
+Pooled over the dev cells `ctrl1` succeeded where the location search failed in 30 cases
+and the reverse in 15 (exact sign test p ≈ 0.04); held out 39 and 18 (p ≈ 0.007), 101/180
+vs 80/180. Against the prior-position solve 55 and 21 (dev), 66 and 13 (held out).
+The prior-position solve wins only with the prior at the truth (0 m: 100% on the ground).
+On ground views the height fixed at the ground did not help reliably (dev 10 vs 7
+discordant cases for it, held out 7 vs 9 against), so `Ground` is used only when asked for
+and `Unknown` otherwise. Natively one case takes a median 11 s vs 28 s for the location
+search (one thread). In the browser engine every tile round reruns the whole search: one
+scene (Gornergrat, point 50 m away, prior 500 m off) took 68 s of wasm over 4 rounds
+(location search 12 s, but 1.75 km off; `ctrl1` 120 m off, yaw 0.1°). A rerun that only
+polishes the previous places would cut that.
 
 ## 6. Session, projection and occlusion (`monoplot/src/session.rs`, `project.rs`)
 

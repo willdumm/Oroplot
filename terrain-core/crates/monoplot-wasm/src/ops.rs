@@ -4,6 +4,7 @@ use crate::store::{StoreSource, TileStore};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
 use monoplot::altitude::{AltitudeOptions, HEIGHT_LADDER_M};
 use monoplot::ctrl::{self, HeightMode};
+use monoplot::ctrl1::Ctrl1Options;
 use monoplot::location::LocationOptions;
 use nalgebra::Vector3;
 use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
@@ -397,6 +398,14 @@ impl Core {
             Some(s) => return Err(format!("unknown solver {s:?}")),
         };
         let use_ctrl = opts.ctrl.is_some();
+        // One point with a skyline and a search radius: the point is in the location
+        // search from the start (docs/methods.md §5).
+        let ctrl1_height = (matches!(args.get("solver").and_then(Value::as_str), None | Some("auto"))
+            && control.len() == 1
+            && !skyline.is_empty()
+            && radius.is_some())
+        .then(|| height_known.unwrap_or(HeightMode::Unknown));
+        let search_height = search_height || ctrl1_height == Some(HeightMode::Unknown);
         if let (Some(c), Some(r)) = (opts.ctrl.as_mut(), radius) {
             c.radius_m = r;
         }
@@ -429,7 +438,7 @@ impl Core {
             };
             alt = Some(ground + agl);
         }
-        if let (Some(h), false) = (&hint, use_ctrl) {
+        if let (Some(h), false, None) = (&hint, use_ctrl, ctrl1_height) {
             let h = h.position;
             (lon, lat, alt) = (h.lon, h.lat, Some(h.alt));
             radius = None;
@@ -507,6 +516,7 @@ impl Core {
         let mut weakest_m = None;
         let mut extra_map_sigma_m = None;
         let mut debug_trials: Vec<[f64; 7]> = Vec::new();
+        let mut places: Vec<Value> = Vec::new();
         let solved = if use_ctrl {
             let solved = match hint {
                 Some(h) => session.solve_from(h),
@@ -517,6 +527,25 @@ impl Core {
             weakest_m = session.ctrl_result().map(|r| r.weakest.sigma_m);
             extra_map_sigma_m = session.ctrl_result().map(|r| r.extra_map_sigma_m);
             solved
+        } else if let (Some(height), Some(radius_m)) = (ctrl1_height, radius) {
+            let found = session
+                .search_ctrl1(&Ctrl1Options {
+                    radius_m,
+                    height,
+                    eye_height_m: EYE_HEIGHT_M,
+                    starts: hint.iter().cloned().collect(),
+                    ..Ctrl1Options::default()
+                })
+                .map_err(|e| e.to_string())?;
+            places = found
+                .places
+                .iter()
+                .map(|p| {
+                    let q = p.camera.position;
+                    json!({ "lon": q.lon, "lat": q.lat, "agl_m": p.agl_m, "weight": p.weight })
+                })
+                .collect();
+            session.solution().expect("search_ctrl1 keeps its solution").clone()
         } else if let Some(radius_m) = radius {
             let mut heights_agl = if search_height {
                 LOCATION_HEIGHTS_M.to_vec()
@@ -581,7 +610,8 @@ impl Core {
             "height_searched": search_height,
             "location_searched": location_searched,
             "moved_m": moved_m,
-            "solver": if use_ctrl { "points" } else { "classic" },
+            "solver": if use_ctrl { "points" } else if ctrl1_height.is_some() { "point-search" } else { "classic" },
+            "places": places,
             "position_sigma_m": weakest_m,
             "extra_map_sigma_m": extra_map_sigma_m,
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),

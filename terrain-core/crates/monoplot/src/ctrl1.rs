@@ -947,6 +947,49 @@ mod tests {
         });
     }
 
+    #[test]
+    fn session_keeps_the_place_and_evaluates_it_in_place() {
+        use crate::session::{Session, SessionOptions};
+        use crate::solve::{Correspondence, PosePrior};
+        use geo_util::ZeroGeoid;
+        let (t, cam, sky, p) = scene();
+        let q = cam.frame().enu_to_geodetic(&Vector3::new(500.0, -500.0, 0.0));
+        let prior = PosePrior {
+            lat: q.lat,
+            lon: q.lon,
+            alt: None,
+            alt_datum: Default::default(),
+            yaw_deg: 55.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            sigma: PoseSigma::default(),
+        };
+        let mut s = Session::new(
+            std::sync::Arc::new(t),
+            cam.intrinsics,
+            cam.width,
+            cam.height,
+            prior,
+            &ZeroGeoid,
+            SessionOptions::default(),
+        )
+        .unwrap();
+        s.set_skyline(sky);
+        let w = p.world;
+        s.add_correspondences(&[Correspondence::PixelToLonLatAlt { px: p.px, lon: w.lon, lat: w.lat, alt: w.alt, map_sigma_m: 0.0 }]);
+        let r = s.search_ctrl1(&quick()).unwrap();
+        let solved = s.solution().unwrap();
+        let best = &r.places[0].camera;
+        assert!(best.frame().geodetic_to_enu(solved.camera.position).norm() < 1e-6);
+        assert!(wrap(solved.camera.orientation.yaw - best.orientation.yaw).abs() < 1e-6);
+        let d = cam.frame().geodetic_to_enu(solved.camera.position);
+        assert!(d.x.hypot(d.y) < 30.0, "{d:?}");
+        assert!(solved.quality.reprojection_rms_px.unwrap() < 3.0);
+        assert!(solved.quality.skyline_points > 0);
+        // The position is free in the covariance, bounded by the data and the prior.
+        assert!((3..6).all(|i| solved.covariance[i][i] > 0.0 && solved.covariance[i][i].is_finite()));
+    }
+
     /// The case the solver does not solve (docs/experiments/ctrl1.md): a point on the far
     /// skyline of a smooth noise-free scene. The joint cost is flat for tens of metres.
     #[test]

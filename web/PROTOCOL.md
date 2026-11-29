@@ -92,8 +92,12 @@ wins, and coarser zooms fill gaps. Each entry is:
     control-point solve: the points place the camera without the prior position, up to 5 km
     (or `location_radius_m`) from it, and it replaces the height and location searches. With
     2 points, a search that was asked for (`altitude: "search"`, `location_radius_m`) is run
-    instead. `"classic"` always uses the solve around the prior position. The result carries
-    `solver` (`"points"` or `"classic"`) and `position_sigma_m` (local 1σ of the least
+    instead. With 1 point, a skyline and `location_radius_m`, `"auto"` runs the point search
+    instead of the location search: the point is in the search from the start, and the height
+    is searched unless given (docs/methods.md §5); the result carries `places` (up to 3
+    distinct places, `{lon, lat, agl_m, weight}`, best first; empty otherwise).
+    `"classic"` always uses the solve around the prior position. The result carries
+    `solver` (`"points"`, `"point-search"` or `"classic"`) and `position_sigma_m` (local 1σ of the least
     certain position direction, else null; it does not cover a wrong basin or DEM error, so
     it can be far too small with 2 points). After a control-point solve `location_searched` is true,
     and `height_searched` is true if no height was assumed. With 2 or more points beyond the six of the

@@ -4,6 +4,7 @@ use crate::common::{load_photo, read_json, timed, write_json, Res, TerrainArgs};
 use clap::Args as ClapArgs;
 use geo_util::ZeroGeoid;
 use monoplot::ctrl::{self, HeightMode};
+use monoplot::ctrl1::Ctrl1Options;
 use monoplot::{Correspondence, Intrinsics, PosePrior, Session, SessionOptions};
 use skyline::{
     detect_skyline, skyline_from_mask, DetectOptions, ImageRef, MaskOptions, MaskRef, PixelFormat,
@@ -41,6 +42,10 @@ pub struct Args {
     /// Use the prior-position solve whatever the number of correspondences.
     #[arg(long)]
     classic: bool,
+    /// With one correspondence and a skyline, search the position within this radius (m)
+    /// with the point in the search from the start.
+    #[arg(long)]
+    location_radius: Option<f64>,
     /// Output `CameraParams` JSON.
     #[arg(long)]
     out: PathBuf,
@@ -135,9 +140,19 @@ pub fn run(a: Args) -> Res<()> {
         &ZeroGeoid,
         opts,
     )?;
+    let skyline_empty = skyline_px.is_empty();
     session.set_skyline(skyline_px);
+    let ctrl1_radius = a
+        .location_radius
+        .filter(|_| !a.classic && correspondences.len() == 1 && !skyline_empty);
     let (result, secs) = timed(|| {
-        if correspondences.is_empty() {
+        if let Some(radius_m) = ctrl1_radius {
+            session.add_correspondences(&correspondences);
+            let height = if prior.alt.is_some() { HeightMode::Prior } else { HeightMode::Unknown };
+            session
+                .search_ctrl1(&Ctrl1Options { radius_m, height, ..Ctrl1Options::default() })
+                .map(|_| session.solution().expect("search_ctrl1 keeps its solution").clone())
+        } else if correspondences.is_empty() {
             session.solve().cloned()
         } else {
             session.refine(&correspondences).cloned()

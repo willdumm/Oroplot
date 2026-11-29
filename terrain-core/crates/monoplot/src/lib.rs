@@ -32,4 +32,6 @@ pub enum MonoplotError {
     UnknownModel(u64),
     #[error("model pixel {0:?} does not hit terrain")]
     NoTerrainHit([f64; 2]),
+    #[error("the search needs exactly one control point, not {0}")]
+    ControlPointCount(usize),
 }

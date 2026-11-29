@@ -3,11 +3,13 @@
 use crate::altitude::{self, AltitudeInput, AltitudeOptions, AltitudeResult};
 use crate::camera::{Camera, Intrinsics, Orientation};
 use crate::ctrl::{self, CtrlInput, CtrlOptions, CtrlResult, Suggestion};
+use crate::ctrl1::{self, Ctrl1Input, Ctrl1Options, Ctrl1Result};
 use crate::horizon::{self, HorizonOptions, Panorama};
 use crate::location::{self, LocationOptions, LocationResult};
 use crate::project::{self, LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun};
 use crate::solve::{
-    self, ControlPoint, Correspondence, PosePrior, SolveInput, SolveOptions, SolvedCamera,
+    self, ControlPoint, Correspondence, PosePrior, PositionMode, SolveInput, SolveOptions,
+    SolvedCamera,
 };
 use crate::MonoplotError;
 use geo_util::{GeoidModel, LonLatAlt, DEFAULT_REFRACTION_K};
@@ -385,6 +387,56 @@ impl Session {
             opts,
         )?;
         self.solution = Some(result.solved.clone());
+        Ok(result)
+    }
+
+    /// Searches the position within `opts.radius_m` with the one control point in the
+    /// search from the start (see [`ctrl1::search_ctrl1`]), and keeps the best place as the
+    /// solution. Its quality and covariance are evaluated at that place without moving it.
+    pub fn search_ctrl1(&mut self, opts: &Ctrl1Options) -> Result<Ctrl1Result, MonoplotError> {
+        let [c] = self.correspondences.as_slice() else {
+            return Err(MonoplotError::ControlPointCount(self.correspondences.len()));
+        };
+        let point = self.resolve(c)?;
+        let result = ctrl1::search_ctrl1(
+            &Ctrl1Input {
+                terrain: &self.terrain,
+                prior: &self.prior_camera,
+                sigma: self.prior.sigma,
+                point,
+                skyline: &self.skyline,
+                horizon: &self.opts.horizon,
+                solve: &self.opts.solve,
+            },
+            opts,
+        )?;
+        let best = result.places[0].camera.clone();
+        let pano = Arc::new(Panorama::render(
+            &self.terrain,
+            best.position,
+            self.opts.refraction_k,
+            &HorizonOptions {
+                sector: horizon::camera_sector(&best, 3f64.to_radians()),
+                ..self.horizon_for(&best)
+            },
+        ));
+        let mut solve_opts = self.opts.solve;
+        solve_opts.position = PositionMode::Free;
+        solve_opts.lm.max_iters = 0;
+        let solved = solve::solve(
+            &SolveInput {
+                prior: &self.prior_camera,
+                sigma: self.prior.sigma,
+                control: &[point],
+                skyline: &self.skyline,
+                panorama: Some(&pano),
+            },
+            Some(&best),
+            &solve_opts,
+        );
+        self.camera_panorama = Some(pano);
+        self.ctrl_result = None;
+        self.solution = Some(solved);
         Ok(result)
     }
 
