@@ -137,9 +137,10 @@ const STORE_CAPACITY: usize = 1500;
 pub struct Core {
     slots: Vec<Slot>,
     terrain: Option<Arc<Terrain>>,
-    /// Arguments and found camera of the last height, location or control-point search,
-    /// so that the rerun after a tile round only polishes that result.
-    last_search: Mutex<Option<(String, Camera)>>,
+    /// Arguments and found cameras (best first; the places of a point search) of the last
+    /// height, location or control-point search, so that the rerun after a tile round only
+    /// polishes them.
+    last_search: Mutex<Option<(String, Vec<Camera>)>>,
 }
 
 impl Core {
@@ -412,13 +413,15 @@ impl Core {
         // A search that lacked a few tiles despite the prefetch is rerun after the tile
         // round; the rerun (same arguments) starts where the search ended and only polishes.
         let key = args.to_string();
-        let hint = self
+        let hints = self
             .last_search
             .lock()
             .unwrap()
             .take()
             .filter(|(k, _)| *k == key)
-            .map(|(_, h)| h);
+            .map(|(_, h)| h)
+            .unwrap_or_default();
+        let hint = hints.first().cloned();
         if let (Some(c), Some(_)) = (opts.ctrl.as_mut(), &hint) {
             c.only_starts = true;
         }
@@ -517,6 +520,7 @@ impl Core {
         let mut extra_map_sigma_m = None;
         let mut debug_trials: Vec<[f64; 7]> = Vec::new();
         let mut places: Vec<Value> = Vec::new();
+        let mut found_cameras: Vec<Camera> = Vec::new();
         let solved = if use_ctrl {
             let solved = match hint {
                 Some(h) => session.solve_from(h),
@@ -531,15 +535,20 @@ impl Core {
             extra_map_sigma_m = session.ctrl_result().map(|r| r.extra_map_sigma_m);
             solved
         } else if let (Some(height), Some(radius_m)) = (ctrl1_height, radius) {
-            let found = session
-                .search_ctrl1(&Ctrl1Options {
-                    radius_m,
-                    height,
-                    eye_height_m: EYE_HEIGHT_M,
-                    starts: hint.iter().cloned().collect(),
-                    ..Ctrl1Options::default()
-                })
-                .map_err(|e| e.to_string())?;
+            let mut ctrl1_opts = Ctrl1Options {
+                radius_m,
+                height,
+                eye_height_m: EYE_HEIGHT_M,
+                ..Ctrl1Options::default()
+            };
+            if !hints.is_empty() {
+                // A rerun only polishes the places found before the tile round.
+                ctrl1_opts.sites = 0;
+                ctrl1_opts.solves = 0;
+                ctrl1_opts.starts = hints.clone();
+            }
+            let found = session.search_ctrl1(&ctrl1_opts).map_err(|e| e.to_string())?;
+            found_cameras = found.places.iter().map(|p| p.camera.clone()).collect();
             places = found
                 .places
                 .iter()
@@ -591,7 +600,10 @@ impl Core {
             session.solve().map_err(|e| e.to_string())?.clone()
         };
         if (use_ctrl || radius.is_some() || search_height) && self.wanted_count() > 0 {
-            *self.last_search.lock().unwrap() = Some((key, solved.camera.clone()));
+            if found_cameras.is_empty() {
+                found_cameras.push(solved.camera.clone());
+            }
+            *self.last_search.lock().unwrap() = Some((key, found_cameras));
         }
         // Moved from the photo's own prior, also across a polishing rerun.
         let p = solved.camera.position;

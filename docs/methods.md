@@ -272,10 +272,12 @@ The prior-position solve wins only with the prior at the truth (0 m: 100% on the
 On ground views the height fixed at the ground did not help reliably (dev 10 vs 7
 discordant cases for it, held out 7 vs 9 against), so `Ground` is used only when asked for
 and `Unknown` otherwise. Natively one case takes a median 11 s vs 28 s for the location
-search (one thread). In the browser engine every tile round reruns the whole search: one
-scene (Gornergrat, point 50 m away, prior 500 m off) took 68 s of wasm over 4 rounds
-(location search 12 s, but 1.75 km off; `ctrl1` 120 m off, yaw 0.1°). A rerun that only
-polishes the previous places would cut that.
+search (one thread). In the browser engine a search that lacked tiles is rerun after each
+tile round; the rerun only polishes the places found before (no sites, no seed solves).
+One scene (Gornergrat, point 50 m away, prior 500 m off; headless Chromium 157, three runs)
+took 53 s of wasm over 4 rounds when every rerun searched afresh, 25 s over 3 rounds with
+the polishing rerun (solve 81-91 s vs 110-116 s with the tile fetches; `ctrl1` 121 vs 127 m
+off; the location search, in node, 12 s but 1.75 km off).
 
 Two points. `ctrl1` takes a second point (the rotation stays slaved to the first). With the
 height unknown, each grid node gets its candidate heights from the angle the two points
