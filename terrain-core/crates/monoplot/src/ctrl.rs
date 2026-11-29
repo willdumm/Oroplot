@@ -86,6 +86,11 @@ pub struct CtrlOptions {
     /// With enough redundant points (≥ 2 beyond the pose's parameters), estimate a map σ
     /// common to all points from their misfits, add it to each point's own and re-solve.
     pub estimate_map_sigma: bool,
+    /// When the control points alone determine the pose and the joint solution lies more
+    /// than [`CtrlOptions::conflict_sigma`] of their σ from theirs, double the skyline σ
+    /// until it does not (up to [`MAX_SKYLINE_SCALE`]): a skyline that disagrees with the
+    /// DEM then gives way to the points rather than pulling them.
+    pub balance_skyline: bool,
     /// Refine only [`CtrlInput::starts`] (when there are any), without generating hypotheses:
     /// a rerun that polishes an earlier result, e.g. once missing terrain tiles arrived.
     pub only_starts: bool,
@@ -106,6 +111,7 @@ impl Default for CtrlOptions {
             max_triples: 120,
             map_sigma_m: 0.0,
             estimate_map_sigma: true,
+            balance_skyline: true,
             only_starts: false,
         }
     }
@@ -428,6 +434,8 @@ const MAP_STEP_M: f64 = 20.0;
 const MIN_MAP_REDUNDANCY: usize = 2;
 /// Largest extra map σ (m) estimated: a misfit beyond it is an outlier, not a map error.
 const MAX_EXTRA_MAP_SIGMA_M: f64 = 1000.0;
+/// The largest factor [`CtrlOptions::balance_skyline`] scales the skyline σ by.
+const MAX_SKYLINE_SCALE: f64 = 64.0;
 
 /// A control point with its map σ and its neighbours on the terrain, [`MAP_STEP_M`] east
 /// and north.
@@ -689,6 +697,16 @@ impl Model<'_> {
             control: self.control.clone(),
             skyline: &[],
             pano: None,
+            ..*self
+        }
+    }
+
+    /// The same model with skyline σ `sigma` (px).
+    fn with_skyline_sigma(&self, sigma: f64) -> Model<'_> {
+        Model {
+            reference: self.reference.clone(),
+            control: self.control.clone(),
+            skyline_sigma: sigma,
             ..*self
         }
     }
@@ -966,6 +984,9 @@ struct Fit {
     source: Source,
     priors: Priors,
     prior_conflict: bool,
+    /// The skyline σ of the fit (px), raised from the solve's where it conflicted with the
+    /// points ([`CtrlOptions::balance_skyline`]).
+    skyline_sigma: f64,
     score: f64,
     /// CP χ² + ground + priors: ranks hypotheses before any render.
     cost: f64,
@@ -1172,6 +1193,46 @@ impl<'a> Solver<'a> {
         DVector::from_vec(v)
     }
 
+    /// [`CtrlOptions::balance_skyline`]: when the control points alone determine the pose,
+    /// fits them alone from `a` and doubles the skyline σ while the joint solution lies more
+    /// than [`CtrlOptions::conflict_sigma`] from theirs in their own metric (the largest
+    /// difference along any direction, in σ). Returns the re-weighted model, if any, and its
+    /// solution.
+    fn balance_skyline<'m>(
+        &self,
+        model: &'m Model<'m>,
+        a: lm::LmOutcome,
+        weak: &Priors,
+        lm_opts: &LmOptions,
+    ) -> (Option<Model<'m>>, lm::LmOutcome) {
+        if !self.opts.balance_skyline || model.pano.is_none() {
+            return (None, a);
+        }
+        let pts = model.points_only();
+        let p = pts.minimize(a.x.clone(), weak, lm_opts);
+        let info_p = pts.data_information(&p.x);
+        if rank(&info_p) < model.n {
+            return (None, a);
+        }
+        let vf = pts.variance_factor(&p.x, &info_p);
+        let info_p = info_p / vf;
+        let k2 = self.opts.conflict_sigma.powi(2);
+        let conflicts = |x: &DVector<f64>| {
+            let mut d = x - &p.x;
+            d[0] = wrap_deg(d[0]);
+            (d.transpose() * &info_p * &d)[(0, 0)] > k2
+        };
+        let (mut out, mut a) = (None, a);
+        let mut scale = 1.0;
+        while conflicts(&a.x) && scale < MAX_SKYLINE_SCALE {
+            scale *= 2.0;
+            let m = model.with_skyline_sigma(model.skyline_sigma * scale);
+            a = m.minimize(a.x.clone(), weak, lm_opts);
+            out = Some(m);
+        }
+        (out, a)
+    }
+
     /// The two-pass solve of one model from `cam`: weak priors, then the tested priors.
     fn solve_model(&self, model: &Model<'_>, cam: &Camera, inliers: &[bool], source: Source) -> Fit {
         // Forward differences: half the residual evaluations, as accurate here (a skyline
@@ -1183,6 +1244,8 @@ impl<'a> Solver<'a> {
         let x0 = self.x0(&model.reference, cam);
         let weak = self.weak_priors(&model.reference);
         let a = model.minimize(x0, &weak, &lm_opts);
+        let (balanced, a) = self.balance_skyline(model, a, &weak, &lm_opts);
+        let model = balanced.as_ref().unwrap_or(model);
         let info_d = model.data_information(&a.x);
         let cov_d = covariance(&info_d) * model.variance_factor(&a.x, &info_d);
         let pts = model.points_only();
@@ -1201,6 +1264,7 @@ impl<'a> Solver<'a> {
             source,
             priors,
             prior_conflict: conflict,
+            skyline_sigma: model.skyline_sigma,
             out_iterations: a.iterations + b.iterations,
             converged: b.converged,
         }
@@ -1706,6 +1770,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
                     source: h.source,
                     priors: solver.weak_priors(&h.camera),
                     prior_conflict: false,
+                    skyline_sigma: input.solve.skyline_sigma_px,
                     score: f64::INFINITY,
                     cost: f64::INFINITY,
                     out_iterations: 0,
@@ -1826,6 +1891,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
 
     // Covariances at the solution, referenced to it.
     let model = solver.model(&best.camera, &best.inliers, pano.as_deref());
+    let model = model.with_skyline_sigma(best.skyline_sigma);
     let x = solver.x0(&best.camera, &best.camera);
     let info_d = model.data_information(&x);
     let cov_d = covariance(&info_d);

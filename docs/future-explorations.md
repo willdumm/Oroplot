@@ -192,8 +192,10 @@ every result.
 3. **K = 1 with the point in the search from the start** (`ctrl1`): +22 points on held-out
    ground views with an exact point; needs the map-error model first.
 4. **Evidence independent of the skyline**, at any K: interior summits, clicked labelled peaks.
-5. **A skyline weight that falls with K.** On ground photos with 6 points, 97-100% without
-   the skyline against 87% with it.
+5. **A skyline weight that falls with K (done; methods.md §5, `balance_skyline`).** The
+   skyline σ is doubled while the joint solution conflicts with points that determine the
+   pose: +13 points on the ground with 3 points, never worse. Open: the score that ranks
+   hypotheses still weighs skyline and points equally.
 
 **Speed** (across all of these; profile first):
 

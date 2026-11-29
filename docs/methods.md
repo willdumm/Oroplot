@@ -160,6 +160,18 @@ fix that is far off. With enough points `ctrl` solves the position too:
    from the prior are dropped.
 2. Each is refined with all parameters free against the points, the skyline (re-rendered
    as the solve moves, keeping the best-scoring round), and the ground constraint or a floor.
+   When the points alone determine the pose (K ≥ 3), they are also fitted alone, and while
+   the joint solution lies more than 3 σ (of the points' own fit, along any direction) from
+   theirs, the skyline σ is doubled, up to 64× (`CtrlOptions::balance_skyline`). A skyline at
+   odds with the DEM then gives way to the points instead of pulling them. Exact points, dev
+   split, n = 30, horizontal and yaw success, with vs without: ground views 93% vs 80% with
+   3 points, 80% vs 80% with 4, 90% vs 90% with 6 (median horizontal error 8 m vs 15 m);
+   aerial views 93% vs 90%, 93% vs 93%, 100% vs 100%; with 6 points 30 m off and σ given,
+   67% vs 63% (ground) and 97% vs 90% (aerial). A fixed skyline σ × √max(1, K − 2) did
+   no better (80%, 77%, 80% on the ground). Held out: ground 93% vs 83% with 3 points, 80%
+   vs 83% with 6, 60% vs 53% with 6 points 30 m off; aerial equal with exact points, 67% vs
+   73% with 6 points 30 m off. Only the 3-point gain stands out from the noise (±17 points).
+   With 6 ground points it raised the estimated map σ (22 m vs 8 m held out), not yet understood.
 3. A prior (per parameter, or per principal direction of the position) is kept only if it is
    consistent with the data within 3 combined sigma and the points alone determine that
    direction less well than it does. So over-determining points are not pulled by a prior.
