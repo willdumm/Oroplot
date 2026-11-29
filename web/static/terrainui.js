@@ -2,6 +2,7 @@
 // height, reset / re-solve, attribution, and the pose gestures. Owns the Terrain3D instance (created on demand, destroyed when not in use).
 import { Terrain3D, STYLE_KINDS } from './terrain3d.js';
 import { PoseControl } from './posecontrol.js';
+import { clickSigma } from './geo.js';
 
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -15,7 +16,7 @@ function h(tag, props = {}, ...kids) {
 
 /**
  * api: { S, $, notify, busy, paint(), getCamera(), setCamera(cam, final), ensureCamera(): Promise<bool>,
- *        resetPose(), resolveHere(btn), setStep(n), finishControl(lon, lat), unproject(cam, px), elevation(lon, lat) }
+ *        resetPose(), resolveHere(btn), setStep(n), finishControl(lon, lat, sigmaM), unproject(cam, px), elevation(lon, lat) }
  * Returns { syncVis, stepChanged, poseChanged, reset, linesCanvas }.
  */
 export function initTerrainUI(api) {
@@ -78,7 +79,8 @@ export function initTerrainUI(api) {
   // Only where the 3D view is a surface apart from the photo: the pane (side by side) or the whole stage (3D only).
   // In overlay the click is the photo pick itself (same pixel, and the render comes from the pose being checked).
   const separate = () => !!t3 && (mode === 'split' || mode === 'only');
-  async function pickAt(px) {
+  /** `px`: photo pixel; `screenW`: CSS width of the clicked view (for the click's σ). */
+  async function pickAt(px, screenW) {
     const cam = api.getCamera();
     if (!cam || !S.pending) return;
     try {
@@ -86,15 +88,17 @@ export function initTerrainUI(api) {
       if (!S.pending) return;
       if (!hit) { notify('That is sky: click the terrain.', 'info', 3000); return; }
       // A hit at the camera's own spot means the ray started inside the terrain (camera below the DEM).
-      if (Math.hypot((hit.lon - cam.lon) * Math.cos(cam.lat * Math.PI / 180), hit.lat - cam.lat) * 111320 < 5) { notify('The camera is inside the terrain here: raise the height, then click again.', 'info', 4000); return; }
-      api.finishControl(hit.lon, hit.lat);
+      const dist = Math.hypot((hit.lon - cam.lon) * Math.cos(cam.lat * Math.PI / 180), hit.lat - cam.lat) * 111320;
+      if (dist < 5) { notify('The camera is inside the terrain here: raise the height, then click again.', 'info', 4000); return; }
+      // Across the view, a screen pixel spans the distance times its angle.
+      api.finishControl(hit.lon, hit.lat, clickSigma((dist * cam.hfov_deg * Math.PI) / 180 / screenW));
     } catch (e) { notify(`Could not read the terrain there (${e.message}).`, 'warn', 5000); }
   }
   let down = null;
   const dragged = (e) => down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4; // a drag turns the camera, it does not pick
   const pickEvent = (e, el) => {
     const r = el.getBoundingClientRect();
-    pickAt([((e.clientX - r.left) / r.width) * S.photo.W, ((e.clientY - r.top) / r.height) * S.photo.H]);
+    pickAt([((e.clientX - r.left) / r.width) * S.photo.W, ((e.clientY - r.top) / r.height) * S.photo.H], r.width);
   };
   for (const el of [lines, overlay]) el.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; }, true);
   lines.addEventListener('click', (e) => { if (S.pending && separate() && !dragged(e)) pickEvent(e, lines); });

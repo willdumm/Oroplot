@@ -25,6 +25,13 @@ export function bearingTo(a, b) {
 /** Metres per CSS pixel on a MapLibre map (512px tiles) at a latitude and zoom. */
 export const metersPerPixel = (lat, zoom) => (78271.517 * Math.cos(lat * DEG)) / 2 ** zoom;
 
+/** Screen pixels of error in a click on a feature (aim and identification). */
+const CLICK_PX = 4;
+/** σ (m) floor of a map position: the base map's own error. */
+const MAP_FLOOR_M = 3;
+/** σ (m, per axis) of a point clicked where one screen pixel spans `mPerPx` metres. */
+export const clickSigma = (mPerPx) => Math.hypot(CLICK_PX * mPerPx, MAP_FLOOR_M);
+
 /** Closed GeoJSON ring for a view cone (or full circle when yaw is null). */
 export function conePolygon(lon, lat, yaw, hfov, radius) {
   const ring = [];

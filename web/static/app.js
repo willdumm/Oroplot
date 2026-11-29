@@ -425,10 +425,10 @@ $('detectBtn').addEventListener('click', async () => {
 });
 
 // ---------- control points ----------
-/** The pending photo pixel gets its world point (from a map or 3D-view click). */
-function finishControl(lon, lat) {
+/** The pending photo pixel gets its world point (from a map or 3D-view click) with its σ (m) from the click's scale. */
+function finishControl(lon, lat, sigmaM) {
   if (!S.pending) return;
-  S.control.push({ px: S.pending, lon, lat }); S.pending = null;
+  S.control.push({ px: S.pending, lon, lat, sigmaM }); S.pending = null;
   setMapMode('view'); syncPicking(); notify('');
   syncControls();
 }
@@ -438,7 +438,7 @@ function syncControls() {
   const ol = $('ctrlList'); ol.replaceChildren();
   S.control.forEach((c, i) => {
     const li = document.createElement('li');
-    li.append(`${c.lat.toFixed(4)}, ${c.lon.toFixed(4)} `);
+    li.append(`${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}${c.sigmaM ? ` ±${fmt(c.sigmaM, 0)} m` : ''} `);
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'btn small'; b.textContent = 'Delete'; b.setAttribute('aria-label', `Delete control point ${i + 1}`);
     b.addEventListener('click', () => { S.control.splice(i, 1); syncControls(); });
@@ -456,6 +456,7 @@ $('ctrlAdd').addEventListener('click', () => {
 });
 
 // ---------- solve ----------
+const controlArgs = () => S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null, map_sigma_m: c.sigmaM || 0 }));
 function skylinePoints() {
   const pts = [];
   for (let x = 0; x < S.rows.length; x += 4) if (S.rows[x] != null) pts.push([x, S.rows[x]]);
@@ -481,7 +482,7 @@ $('solveBtn').addEventListener('click', async () => {
   try {
     const r = await call('solve', {
       prior, skyline,
-      control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
+      control: controlArgs(),
       yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
       altitude: $('altMode').value, location_radius_m: radius,
     }, { onProgress: (m) => { prog.textContent = m; } });
@@ -514,6 +515,7 @@ function showResult(r) {
     ['Roll', `${fmt(c.roll, 1)}°`],
     ['FOV', `${fmt(c.hfov_deg, 1)}°`],
     ['Misfit', `${fmt(r.misfit_px, 1)} px`],
+    ...(r.extra_map_sigma_m > 0 ? [['Map error', `about ${fmt(r.extra_map_sigma_m, 0)} m beyond the clicks (from the points' misfits)`]] : []),
     // inliers: control points kept when there are any, else the skyline points the engine used (it subsamples).
     [S.control.length ? 'Control points kept' : 'Skyline points used', r.inliers == null ? '-' : S.control.length ? `${r.inliers} / ${S.control.length}` : String(r.inliers)],
     ['Time', r.ms != null ? `${(r.ms / 1000).toFixed(1)} s solving, ${((r.fetch_ms || 0) / 1000).toFixed(1)} s fetching terrain` : '-'],
@@ -629,7 +631,7 @@ async function resolveHere(btn) {
   try {
     const r = await call('solve', {
       prior: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
-      skyline, control: S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null })),
+      skyline, control: controlArgs(),
       yaw_search_deg: 5, pitch_search_deg: 5, altitude: 'ground',
       // Fewer points would search for the position away from the pose set by hand.
       solver: S.control.length >= 3 ? 'auto' : 'classic',

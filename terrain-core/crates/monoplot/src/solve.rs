@@ -55,13 +55,23 @@ pub struct PosePrior {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Correspondence {
     /// A photo pixel matched to a map point; its height comes from the DEM.
-    PixelToLonLat { px: [f64; 2], lon: f64, lat: f64 },
+    PixelToLonLat {
+        px: [f64; 2],
+        lon: f64,
+        lat: f64,
+        /// See [`ControlPoint::map_sigma_m`].
+        #[serde(default)]
+        map_sigma_m: f64,
+    },
     /// A photo pixel matched to a feature of known height (DEM datum).
     PixelToLonLatAlt {
         px: [f64; 2],
         lon: f64,
         lat: f64,
         alt: f64,
+        /// See [`ControlPoint::map_sigma_m`].
+        #[serde(default)]
+        map_sigma_m: f64,
     },
     /// A photo pixel aligned with a pixel of a rendered model overlay.
     PixelToModelPixel {
@@ -76,6 +86,10 @@ pub enum Correspondence {
 pub struct ControlPoint {
     pub px: [f64; 2],
     pub world: LonLatAlt,
+    /// σ (m, per horizontal axis) of the map position, e.g. from the map zoom of the click;
+    /// 0 for an exact point, or to take [`crate::ctrl::CtrlOptions::map_sigma_m`].
+    #[serde(default)]
+    pub map_sigma_m: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

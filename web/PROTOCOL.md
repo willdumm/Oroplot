@@ -68,8 +68,11 @@ wins, and coarser zooms fill gaps. Each entry is:
   - `prior`: a Camera JSON whose `alt` may be `null` (= ground + 1.6 m) and
     whose `yaw` may be `null` (= unknown heading: search the full 360°).
   - `skyline`: `[[x, y], …]` points (e.g. every 4th detected column).
-  - `control`: `[{px: [x, y], lon, lat, alt: number|null}]` (may be empty; a
-    null `alt` means on the ground).
+  - `control`: `[{px: [x, y], lon, lat, alt: number|null, map_sigma_m?}]` (may be
+    empty; a null `alt` means on the ground). `map_sigma_m` (optional, default 0 = exact) is the
+    σ (m, per horizontal axis) of the map position; the page derives it from the zoom of the
+    map click (or the distance of a 3D-view click). It downweights near points, whose image
+    moves most with a map error.
   - `yaw_search_deg`: half-width of the heading search around the prior yaw.
   - `pitch_search_deg` (optional, default 35, max 60): half-width of the pitch search around
     the prior pitch. The page cannot know how far up a photo looks, so it sends pitch 0.
@@ -93,7 +96,10 @@ wins, and coarser zooms fill gaps. Each entry is:
     `solver` (`"points"` or `"classic"`) and `position_sigma_m` (local 1σ of the least
     certain position direction, else null; it does not cover a wrong basin or DEM error, so
     it can be far too small with 2 points). After a control-point solve `location_searched` is true,
-    and `height_searched` is true if no height was assumed.
+    and `height_searched` is true if no height was assumed. With 2 or more points beyond the six of the
+    pose, the control-point solve also estimates a map σ common to all points from their
+    misfits, adds it to each point's own and re-solves; `extra_map_sigma_m` reports it (0 when
+    the points fit within their σ, null for the classic solve).
 - `render {camera}` → `{skyline: Array<number|null>, ridges: [{pts: [[x, y],
   …], dist_m}], }`: what the terrain model looks like from `camera`. The skyline
   has one row per column, and the ridge lines are visible ridge crests as pixel

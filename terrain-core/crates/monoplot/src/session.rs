@@ -226,7 +226,7 @@ impl Session {
 
     fn resolve(&self, c: &Correspondence) -> Result<ControlPoint, MonoplotError> {
         match *c {
-            Correspondence::PixelToLonLat { px, lon, lat } => {
+            Correspondence::PixelToLonLat { px, lon, lat, map_sigma_m } => {
                 let alt = self
                     .terrain
                     .elevation(lon, lat)
@@ -234,11 +234,19 @@ impl Session {
                 Ok(ControlPoint {
                     px,
                     world: LonLatAlt::new(lon, lat, alt),
+                    map_sigma_m,
                 })
             }
-            Correspondence::PixelToLonLatAlt { px, lon, lat, alt } => Ok(ControlPoint {
+            Correspondence::PixelToLonLatAlt {
+                px,
+                lon,
+                lat,
+                alt,
+                map_sigma_m,
+            } => Ok(ControlPoint {
                 px,
                 world: LonLatAlt::new(lon, lat, alt),
+                map_sigma_m,
             }),
             Correspondence::PixelToModelPixel {
                 photo_px,
@@ -255,6 +263,7 @@ impl Session {
                 Ok(ControlPoint {
                     px: photo_px,
                     world,
+                    map_sigma_m: 0.0,
                 })
             }
         }

@@ -51,7 +51,11 @@ fn points(at: &[(f64, f64)]) -> Vec<ControlPoint> {
             let world = unproject(&cam, &range(), px, &RayCastOptions::default())?;
             // The pixel of the world point exactly (unproject is a ray march).
             let px = cam.project(world)?;
-            Some(ControlPoint { px, world })
+            Some(ControlPoint {
+                px,
+                world,
+                map_sigma_m: 0.0,
+            })
         })
         .collect()
 }
@@ -239,7 +243,11 @@ fn two_points_next_to_the_camera_recover_the_position() {
         .iter()
         .filter_map(|&px| {
             let world = unproject(&cam, &t, px, &RayCastOptions::default())?;
-            Some(ControlPoint { px: cam.project(world)?, world })
+            Some(ControlPoint {
+                px: cam.project(world)?,
+                world,
+                map_sigma_m: 0.0,
+            })
         })
         .collect();
     assert_eq!(control.len(), 2);
@@ -330,6 +338,7 @@ fn session_keeps_the_old_solve_by_default() {
             lon: c.world.lon,
             lat: c.world.lat,
             alt: c.world.alt,
+            map_sigma_m: c.map_sigma_m,
         })
         .collect();
     let session = |ctrl: Option<CtrlOptions>| {

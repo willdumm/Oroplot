@@ -187,24 +187,39 @@ the browser engine 3-4 points took 5-10 s and 2 points 22-44 s, plus tile fetchi
 scene; every tile round reruns the solve). Those points had 2 px
 noise and exact map positions.
 
-Map errors (every point moved 10 or 30 m in a random direction; dev split, n = 10 per cell;
-horizontal and yaw success, `ctrl` vs the `PositionMode::Auto` solve it replaces):
+Map errors. Each point carries a map σ (`ControlPoint::map_sigma_m`, m per horizontal
+axis): its pixel covariance is σ_px² I + σ_map² J Jᵀ, J the projection's derivative along
+the DEM surface, so a map error weighs on near points and hardly on far ones. It enters the
+residual weights, the inlier test and the covariances that decide which priors are kept.
+The web app sets it from the map zoom of each click (4 screen pixels in metres, at least
+3 m; a pick in the 3D view from its distance and the view's angular pixel size). With ≥ 2
+residuals beyond the pose's parameters (K ≥ 4), a map σ common to all points is also
+estimated: the one that, added in quadrature to each point's own, brings the inliers' χ² at
+a points-only fit to its degrees of freedom; the final fit is then re-solved with it
+(`CtrlOptions::estimate_map_sigma`, `CtrlResult::extra_map_sigma_m`). The χ² is taken at the
+points' own fit, not the joint one: there a skyline, right or at odds with the DEM, makes
+the points look worse than they are (on exact GeoPose3K points the joint-fit estimate read
+26 m, the points-only one 10-13 m).
 
-| views, points | prior off by | exact | 10 m | 30 m |
-|---|---|---|---|---|
-| ground, 3 | 0 m | 100 vs 90% | 90 vs 90% | 40 vs 50% |
-| ground, 3 | 50 m | 70 vs 60% | 80 vs 70% | 30 vs 40% |
-| ground, 3 | 300 m | 70 vs 0% | 40 vs 0% | 30 vs 0% |
-| ground, 2 (`Ground`) | 0 m | 80 vs 90% | 90 vs 90% | 70 vs 90% |
-| ground, 2 (`Ground`) | 50 m | 60 vs 0% | 60 vs 0% | 30 vs 0% |
-| ground, 2 (`Ground`) | 300 m | 60 vs 0% | 50 vs 0% | 30 vs 0% |
-| aerial, 3 | 0 m | 80 vs 70% | 90 vs 80% | 60 vs 50% |
-| aerial, 3 | 50 m | 90 vs 10% | 90 vs 10% | 60 vs 10% |
-| aerial, 3 | 300 m | 100 vs 0% | 90 vs 0% | 40 vs 0% |
+Every point moved 10 or 30 m in a random direction (dev split, n = 30 per cell, 10 each with
+the prior 0, 50 and 300 m off; horizontal and yaw success; "σ given" is the true σ, shift/√2):
 
-With a good prior (0 m off is exact, which flatters a solve that holds it) and poor
-points on the ground, `ctrl` is no better, and its worst cases are larger (90th percentile
-136 m vs 56 m horizontally with 3 points, 30 m map error and the prior 50 m off).
+| views, points | exact | 10 m | 30 m | 10 m, σ given | 30 m, σ given |
+|---|---|---|---|---|---|
+| ground, 2 (`Ground`) | 70% | 73% | 47% | 67% | 47% |
+| ground, 3 | 80% | 70% | 30% | 80% | 63% |
+| ground, 4 | 80% | 63% | 33% | 77% | 63% |
+| ground, 6 | 90% | 77% | 27% | 70% | 63% |
+| aerial, 2 | 73% | 60% | 37% | 57% | 63% |
+| aerial, 3 | 90% | 90% | 50% | 90% | 83% |
+| aerial, 4 | 93% | 93% | 60% | 97% | 87% |
+| aerial, 6 | 100% | 90% | 77% | 100% | 90% |
+
+A given σ is the large gain at 30 m (+30 points from 3 points up). The estimate alone (the
+"10 m" and "30 m" columns at K ≥ 4) helps less: at K = 6 and 30 m, 77% vs 47% without it on
+aerial views but 27% vs 33% on the ground, and it costs nothing on exact points (90% and
+100% either way). With σ given, it changes little (63% vs 60% on the ground at K = 4-6,
+30 m). A cell's 95% interval is about ±17 points.
 
 ## 6. Session, projection and occlusion (`monoplot/src/session.rs`, `project.rs`)
 

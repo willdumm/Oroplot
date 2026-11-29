@@ -1,5 +1,5 @@
 // MapLibre map: camera prior (marker, view-cone, heading handle), solved cone, drawing tools.
-import { bearingTo, conePolygon, destination, metersPerPixel } from './geo.js';
+import { bearingTo, clickSigma, conePolygon, destination, metersPerPixel } from './geo.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -229,7 +229,7 @@ export class MapView {
     const ll = [e.lngLat.lng, e.lngLat.lat];
     switch (this.#mode) {
       case 'place': this.#h.onPlace?.(ll[0], ll[1]); break;
-      case 'pick': this.#h.onPick?.(ll[0], ll[1]); break;
+      case 'pick': this.#h.onPick?.(ll[0], ll[1], clickSigma(metersPerPixel(ll[1], this.#map.getZoom()))); break;
       case 'delete': { const id = this.#hit(e.point); if (id) this.#h.onDelete?.(id); break; }
       case 'point': this.#h.onDraw?.({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: ll } }); break;
       case 'line': case 'polygon': this.#draft.push(ll); this.#drawDraft(); break;

@@ -181,13 +181,11 @@ rest on measurements: `docs/experiments/ctrl.md`, `ctrl1.md` and `mipmap.md` on 
 speed both count: report the time per case, native and in the browser engine, with
 every result.
 
-1. **Map-error model (first).** Points carry 2 px of click noise and no map error, yet
-   30 m map errors cut success at K = 2-4 to 30-70%, and make K = 1 worse than no point.
-   Give each point a map σ. Its effect in the image is f·σ/d, so it downweights near points
-   and leaves far ones alone. Use it in the residual weights, the inlier test, the P3P RANSAC
-   and the covariances that decide which priors are kept. A fixed 20 m σ for K = 1 (`ctrl1-map20`)
-   gained 15-20 points at a 30 m error, but lost 8-10 on exact points and did no better
-   than no point. So estimate σ (from redundancy, K ≥ 4) or take it from the map zoom of the click.
+1. **Map-error model (done; methods.md §5).** Each point has a map σ, set in the web app
+   from the map zoom of the click, and with K ≥ 4 a common extra σ is estimated from the
+   points' redundancy. A given σ gains about 30 points at a 30 m error from K = 3 up. Still
+   open: the estimate is weak with few redundant points (K = 4-6 on the ground: no gain),
+   and K = 1-2 have no redundancy, so they rely on the click σ alone (item 3).
 2. **K = 2 as a true 1-D search** along the locus with the skyline, with an unknown
    height as a second dimension, returning several places when they are ambiguous.
    Targets: 22-44 s in the browser, and a 0.3 m reported σ for a 37 m error.

@@ -308,6 +308,10 @@ impl Core {
             lat: f64,
             #[serde(default)]
             alt: Option<f64>,
+            /// σ (m) of the map position (e.g. from the zoom of the map click); 0 or absent
+            /// for an exact point.
+            #[serde(default)]
+            map_sigma_m: f64,
         }
         let prior_json: CameraJson = parse(&args["prior"])?;
         let skyline: Vec<[f64; 2]> = parse(&args["skyline"])?;
@@ -347,11 +351,13 @@ impl Core {
                     lon: c.lon,
                     lat: c.lat,
                     alt,
+                    map_sigma_m: c.map_sigma_m,
                 },
                 None => Correspondence::PixelToLonLat {
                     px: c.px,
                     lon: c.lon,
                     lat: c.lat,
+                    map_sigma_m: c.map_sigma_m,
                 },
             })
             .collect();
@@ -499,6 +505,7 @@ impl Core {
         }
         session.add_correspondences(&corr);
         let mut weakest_m = None;
+        let mut extra_map_sigma_m = None;
         let mut debug_trials: Vec<[f64; 7]> = Vec::new();
         let solved = if use_ctrl {
             let solved = match hint {
@@ -508,6 +515,7 @@ impl Core {
             .map_err(|e| e.to_string())?
             .clone();
             weakest_m = session.ctrl_result().map(|r| r.weakest.sigma_m);
+            extra_map_sigma_m = session.ctrl_result().map(|r| r.extra_map_sigma_m);
             solved
         } else if let Some(radius_m) = radius {
             let mut heights_agl = if search_height {
@@ -575,6 +583,7 @@ impl Core {
             "moved_m": moved_m,
             "solver": if use_ctrl { "points" } else { "classic" },
             "position_sigma_m": weakest_m,
+            "extra_map_sigma_m": extra_map_sigma_m,
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),
         }))
     }

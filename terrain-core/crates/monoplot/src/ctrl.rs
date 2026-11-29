@@ -83,6 +83,9 @@ pub struct CtrlOptions {
     /// σ_px² I + σ_map² J Jᵀ, with J the projection's derivative along the DEM surface: large
     /// for near points, small for far ones.
     pub map_sigma_m: f64,
+    /// With enough redundant points (≥ 2 beyond the pose's parameters), estimate a map σ
+    /// common to all points from their misfits, add it to each point's own and re-solve.
+    pub estimate_map_sigma: bool,
     /// Refine only [`CtrlInput::starts`] (when there are any), without generating hypotheses:
     /// a rerun that polishes an earlier result, e.g. once missing terrain tiles arrived.
     pub only_starts: bool,
@@ -102,6 +105,7 @@ impl Default for CtrlOptions {
             rerender_m: 10.0,
             max_triples: 120,
             map_sigma_m: 0.0,
+            estimate_map_sigma: true,
             only_starts: false,
         }
     }
@@ -184,6 +188,9 @@ pub struct CtrlResult {
     /// The position prior conflicted with well-determined data and was dropped.
     pub prior_conflict: bool,
     pub focal_solved: bool,
+    /// The map σ (m) estimated from the points' misfits and added to each point's own
+    /// ([`CtrlOptions::estimate_map_sigma`]); 0 when none was.
+    pub extra_map_sigma_m: f64,
     pub hypotheses: usize,
     pub renders: usize,
     /// Posterior information matrix over `[yaw°, pitch°, roll°, e, n, u (, ln f)]` at the
@@ -416,68 +423,149 @@ pub fn p2p_vertical(
 /// slope is the one a map error moves along.
 const MAP_STEP_M: f64 = 20.0;
 
-/// A control point with its neighbours on the terrain, [`MAP_STEP_M`] east and north.
+/// Points beyond the pose's parameters (2 residuals each) needed to estimate an extra map
+/// σ from their misfits.
+const MIN_MAP_REDUNDANCY: usize = 2;
+/// Largest extra map σ (m) estimated: a misfit beyond it is an outlier, not a map error.
+const MAX_EXTRA_MAP_SIGMA_M: f64 = 1000.0;
+
+/// A control point with its map σ and its neighbours on the terrain, [`MAP_STEP_M`] east
+/// and north.
 #[derive(Debug, Clone, Copy)]
 struct MapPoint {
     point: ControlPoint,
-    neighbours: Option<[LonLatAlt; 2]>,
+    /// σ (m) of the map position: the point's own, or the solve's default.
+    sigma_m: f64,
+    neighbours: [LonLatAlt; 2],
 }
 
 impl MapPoint {
-    fn new(terrain: &Terrain, point: ControlPoint, map_sigma_m: f64) -> Self {
-        let neighbours = (map_sigma_m > 0.0).then(|| {
-            let frame = EnuFrame::new(point.world);
-            let dem = |q: LonLatAlt| terrain.elevation(q.lon, q.lat);
-            [Vector3::x(), Vector3::y()].map(|axis| {
-                let q = frame.enu_to_geodetic(&(axis * MAP_STEP_M));
-                let dh = match (dem(q), dem(point.world)) {
-                    (Some(a), Some(b)) => a - b,
-                    _ => 0.0,
-                };
-                LonLatAlt::new(q.lon, q.lat, point.world.alt + dh)
-            })
+    fn new(terrain: &Terrain, point: ControlPoint, default_sigma_m: f64) -> Self {
+        let frame = EnuFrame::new(point.world);
+        let dem = |q: LonLatAlt| terrain.elevation(q.lon, q.lat);
+        let neighbours = [Vector3::x(), Vector3::y()].map(|axis| {
+            let q = frame.enu_to_geodetic(&(axis * MAP_STEP_M));
+            let dh = match (dem(q), dem(point.world)) {
+                (Some(a), Some(b)) => a - b,
+                _ => 0.0,
+            };
+            LonLatAlt::new(q.lon, q.lat, point.world.alt + dh)
         });
-        Self { point, neighbours }
+        let sigma_m = if point.map_sigma_m > 0.0 {
+            point.map_sigma_m
+        } else {
+            default_sigma_m
+        };
+        Self {
+            point,
+            sigma_m,
+            neighbours,
+        }
     }
 
-    fn all(terrain: &Terrain, control: &[ControlPoint], map_sigma_m: f64) -> Vec<Self> {
+    fn all(terrain: &Terrain, control: &[ControlPoint], default_sigma_m: f64) -> Vec<Self> {
         control
             .iter()
-            .map(|&c| Self::new(terrain, c, map_sigma_m))
+            .map(|&c| Self::new(terrain, c, default_sigma_m))
             .collect()
     }
 
+    /// The pixel residual, and its derivative (px per m) along the terrain east and north,
+    /// as seen from `cam`.
+    fn residual(&self, cam: &Camera) -> Option<(Vector2<f64>, Matrix2<f64>)> {
+        let [e, n] = self.neighbours;
+        let (p, pe, pn) = (
+            cam.project(self.point.world)?,
+            cam.project(e)?,
+            cam.project(n)?,
+        );
+        let d = Vector2::new(p[0] - self.point.px[0], p[1] - self.point.px[1]);
+        let j = Matrix2::new(pe[0] - p[0], pn[0] - p[0], pe[1] - p[1], pn[1] - p[1]) / MAP_STEP_M;
+        Some((d, j))
+    }
+
+    /// The pixel covariance σ_px² I + σ_map² J Jᵀ of a residual with derivative `j`.
+    fn pixel_cov(&self, j: &Matrix2<f64>, pixel_sigma: f64, extra_sigma_m: f64) -> Matrix2<f64> {
+        let s2 = self.sigma_m.powi(2) + extra_sigma_m.powi(2);
+        Matrix2::identity() * pixel_sigma * pixel_sigma + j * j.transpose() * s2
+    }
+
     /// The matrix that whitens this point's pixel residual as seen from `cam`.
-    fn whitener(&self, cam: &Camera, pixel_sigma: f64, map_sigma_m: f64) -> Matrix2<f64> {
+    fn whitener(&self, cam: &Camera, pixel_sigma: f64) -> Matrix2<f64> {
         let iso = Matrix2::identity() / pixel_sigma;
-        let Some([e, n]) = self.neighbours else {
+        if self.sigma_m <= 0.0 {
+            return iso;
+        }
+        let Some((_, j)) = self.residual(cam) else {
             return iso;
         };
-        let (Some(p), Some(pe), Some(pn)) =
-            (cam.project(self.point.world), cam.project(e), cam.project(n))
-        else {
-            return iso;
-        };
-        let s = map_sigma_m / MAP_STEP_M;
-        let j = Matrix2::new(pe[0] - p[0], pn[0] - p[0], pe[1] - p[1], pn[1] - p[1]) * s;
-        let cov = Matrix2::identity() * pixel_sigma * pixel_sigma + j * j.transpose();
-        cov.cholesky()
+        self.pixel_cov(&j, pixel_sigma, 0.0)
+            .cholesky()
             .and_then(|c| c.l().try_inverse())
             .unwrap_or(iso)
     }
 
     /// Misfit at `cam` in px, scaled so that the point's σ is `pixel_sigma` (the plain
     /// distance without a map error).
-    fn misfit(&self, cam: &Camera, pixel_sigma: f64, map_sigma_m: f64) -> f64 {
+    fn misfit(&self, cam: &Camera, pixel_sigma: f64) -> f64 {
         let Some(p) = cam.project(self.point.world) else {
             return f64::INFINITY;
         };
         let d = Vector2::new(p[0] - self.point.px[0], p[1] - self.point.px[1]);
-        if self.neighbours.is_none() {
+        if self.sigma_m <= 0.0 {
             return d.norm();
         }
-        (self.whitener(cam, pixel_sigma, map_sigma_m) * d).norm() * pixel_sigma
+        (self.whitener(cam, pixel_sigma) * d).norm() * pixel_sigma
     }
+}
+
+/// The map σ (m) that, added in quadrature to each inlier's own, brings the points' χ² at
+/// `cam` down to their degrees of freedom (2 per point less the pose's `params`); 0 when
+/// they already fit within their σ, or when too few points are redundant
+/// ([`MIN_MAP_REDUNDANCY`]). `cam` should be the points' own fit.
+fn extra_map_sigma(
+    points: &[MapPoint],
+    inliers: &[bool],
+    cam: &Camera,
+    pixel_sigma: f64,
+    params: usize,
+) -> f64 {
+    let res: Vec<(&MapPoint, Vector2<f64>, Matrix2<f64>)> = points
+        .iter()
+        .zip(inliers)
+        .filter(|(_, &k)| k)
+        .filter_map(|(c, _)| c.residual(cam).map(|(d, j)| (c, d, j)))
+        .collect();
+    let Some(dof) = (2 * res.len()).checked_sub(params).filter(|&d| d >= MIN_MAP_REDUNDANCY) else {
+        return 0.0;
+    };
+    let chi2 = |s: f64| -> f64 {
+        res.iter()
+            .map(|(c, d, j)| {
+                c.pixel_cov(j, pixel_sigma, s)
+                    .try_inverse()
+                    .map_or(0.0, |ci| (d.transpose() * ci * d)[0])
+            })
+            .sum()
+    };
+    let dof = dof as f64;
+    if chi2(0.0) <= dof {
+        return 0.0;
+    }
+    if chi2(MAX_EXTRA_MAP_SIGMA_M) > dof {
+        return MAX_EXTRA_MAP_SIGMA_M;
+    }
+    // χ² falls with s: bisect.
+    let (mut lo, mut hi) = (0.0, MAX_EXTRA_MAP_SIGMA_M);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if chi2(mid) > dof {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -933,7 +1021,7 @@ impl<'a> Solver<'a> {
                 .iter()
                 .zip(inliers)
                 .filter(|(_, &k)| k)
-                .map(|(c, _)| (c.point, c.whitener(reference, s.pixel_sigma, self.opts.map_sigma_m)))
+                .map(|(c, _)| (c.point, c.whitener(reference, s.pixel_sigma)))
                 .collect(),
             skyline: if pano.is_some() { &self.skyline } else { &[] },
             pano,
@@ -1170,7 +1258,7 @@ impl<'a> Solver<'a> {
             }
         }
         for c in &self.control {
-            let e = c.misfit(cam, self.input.solve.pixel_sigma, self.opts.map_sigma_m);
+            let e = c.misfit(cam, self.input.solve.pixel_sigma);
             sum += e.min(SCORE_CAP_PX);
             n += 1;
         }
@@ -1189,7 +1277,7 @@ impl<'a> Solver<'a> {
         let next: Vec<bool> = self
             .control
             .iter()
-            .map(|c| c.misfit(cam, sigma, self.opts.map_sigma_m) < thr)
+            .map(|c| c.misfit(cam, sigma) < thr)
             .collect();
         if next.iter().filter(|&&k| k).count() >= inliers.iter().filter(|&&k| k).count().min(2) {
             next
@@ -1321,7 +1409,7 @@ fn p3p_hypotheses(
                 let cam = base.with_pose(pos, o);
                 let errs: Vec<f64> = points
                     .iter()
-                    .map(|c| c.misfit(&cam, input.solve.pixel_sigma, opts.map_sigma_m))
+                    .map(|c| c.misfit(&cam, input.solve.pixel_sigma))
                     .collect();
                 let inliers: Vec<bool> = errs.iter().map(|&e| e < thr).collect();
                 let k = inliers.iter().filter(|&&b| b).count();
@@ -1556,7 +1644,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         .terrain
         .elevation(p.lon, p.lat)
         .ok_or(MonoplotError::NoTerrain(p.lon, p.lat))?;
-    let solver = Solver::new(input, opts);
+    let mut solver = Solver::new(input, opts);
     let has_sky = !solver.skyline.is_empty();
     let n_ctl = input.control.len();
     let all = vec![true; n_ctl];
@@ -1696,6 +1784,46 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         (f, None)
     };
 
+    // With redundant points, a map error common to all of them, then a re-solve with it.
+    // Their misfits are taken at a points-only fit from the solution: at the joint one, a
+    // skyline that disagrees with the DEM would pass for map error.
+    let extra = if opts.estimate_map_sigma {
+        let at = solver.fit_points(&Hypothesis {
+            camera: best.camera.clone(),
+            inliers: best.inliers.clone(),
+            source: best.source,
+            orient_from_sky: false,
+        });
+        extra_map_sigma(
+            &solver.control,
+            &best.inliers,
+            &at.camera,
+            input.solve.pixel_sigma,
+            solver.n(),
+        )
+    } else {
+        0.0
+    };
+    let (best, pano) = if extra > 0.0 {
+        for c in &mut solver.control {
+            c.sigma_m = c.sigma_m.hypot(extra);
+        }
+        let h = Hypothesis {
+            camera: best.camera.clone(),
+            inliers: best.inliers.clone(),
+            source: best.source,
+            orient_from_sky: false,
+        };
+        if has_sky {
+            let (fit, pano) = solver.fit_skyline(&h, 1.0);
+            (fit, Some(pano))
+        } else {
+            (solver.fit_points(&h), None)
+        }
+    } else {
+        (best, pano)
+    };
+
     // Covariances at the solution, referenced to it.
     let model = solver.model(&best.camera, &best.inliers, pano.as_deref());
     let x = solver.x0(&best.camera, &best.camera);
@@ -1774,6 +1902,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         position_priors_kept: pr.position.len(),
         prior_conflict: best.prior_conflict,
         focal_solved: solver.focal_free,
+        extra_map_sigma_m: extra,
         hypotheses: n_hyps,
         renders: solver.renders.get(),
         information: info,
@@ -1814,7 +1943,7 @@ pub fn information_at(
         n: if focal { 7 } else { 6 },
         control: MapPoint::all(terrain, control, map_sigma_m)
             .iter()
-            .map(|c| (c.point, c.whitener(cam, solve.pixel_sigma, map_sigma_m)))
+            .map(|c| (c.point, c.whitener(cam, solve.pixel_sigma)))
             .collect(),
         skyline,
         pano,
@@ -1872,8 +2001,12 @@ pub fn suggest_point(
             let Some(world) = project::unproject(cam, terrain, px, &ray) else {
                 continue;
             };
-            let whiten = MapPoint::new(terrain, ControlPoint { px, world }, map_sigma_m)
-                .whitener(cam, pixel_sigma, map_sigma_m);
+            let point = ControlPoint {
+                px,
+                world,
+                map_sigma_m,
+            };
+            let whiten = MapPoint::new(terrain, point, map_sigma_m).whitener(cam, pixel_sigma);
             let f = |x: &DVector<f64>| {
                 let pos = cam.frame().enu_to_geodetic(&Vector3::new(x[3], x[4], x[5]));
                 let mut c = cam.with_pose(pos, Orientation::new(x[0], x[1], x[2]));
@@ -1945,9 +2078,12 @@ mod tests {
             .enumerate()
             .map(|(i, world)| {
                 let px = [200.0 + 250.0 * i as f64, 480.0];
-                let w = MapPoint::new(&t, ControlPoint { px, world }, 20.0)
-                    .whitener(&reference, 2.0, 20.0);
-                (ControlPoint { px, world }, w)
+                let point = ControlPoint {
+                    px,
+                    world,
+                    map_sigma_m: 20.0,
+                };
+                (point, MapPoint::new(&t, point, 0.0).whitener(&reference, 2.0))
             })
             .collect();
         assert_eq!(control.len(), 3);
@@ -1998,6 +2134,51 @@ mod tests {
     /// Control points a few metres from the camera put the locus on a curve only metres
     /// across around them; the scan still finds a place on it next to the truth, from a
     /// prior 300 m away.
+    /// Points moved 20 m on the map give an extra map σ of about the per-axis RMS of the
+    /// move (14 m); exact ones none.
+    #[test]
+    fn extra_map_sigma_matches_the_map_error() {
+        let t = terrain_from_fn(peaks_fn(500.0, test_range(8.0, 46.0)), 13);
+        let (lon, lat) = (8.0, 46.0);
+        let ground = t.elevation(lon, lat).unwrap();
+        let cam = Camera::with_refraction(
+            LonLatAlt::new(lon, lat, ground + 300.0),
+            Orientation::new(8.0, -8.0, 1.0),
+            Intrinsics::pinhole(900.0, 900.0, 512.0, 340.0),
+            1024,
+            680,
+            DEFAULT_REFRACTION_K,
+        );
+        let mut exact = Vec::new();
+        let mut moved = Vec::new();
+        for (i, py) in [420.0, 520.0, 640.0].into_iter().enumerate() {
+            for (k, px) in [150.0, 400.0, 650.0, 900.0].into_iter().enumerate() {
+                let Some(world) = project::unproject(&cam, &t, [px, py], &RayCastOptions::default())
+                else {
+                    continue;
+                };
+                let point = ControlPoint {
+                    px: cam.project(world).unwrap(),
+                    world,
+                    map_sigma_m: 0.0,
+                };
+                exact.push(MapPoint::new(&t, point, 0.0));
+                let a = (4 * i + k) as f64 * 2.4;
+                let q = EnuFrame::new(world).enu_to_geodetic(&Vector3::new(20.0 * a.cos(), 20.0 * a.sin(), 0.0));
+                let world = LonLatAlt::new(q.lon, q.lat, t.elevation(q.lon, q.lat).unwrap());
+                moved.push(MapPoint::new(&t, ControlPoint { world, ..point }, 0.0));
+            }
+        }
+        assert!(exact.len() >= 10);
+        let all = vec![true; exact.len()];
+        assert_eq!(extra_map_sigma(&exact, &all, &cam, 1.0, 6), 0.0);
+        let s = extra_map_sigma(&moved, &all, &cam, 1.0, 6);
+        // 20 m in a random direction is 14 m per axis.
+        assert!((8.0..25.0).contains(&s), "{s}");
+        // Too few points to tell.
+        assert_eq!(extra_map_sigma(&moved[..3], &all[..3], &cam, 1.0, 6), 0.0);
+    }
+
     #[test]
     fn locus_finds_a_curve_next_to_the_points() {
         let t = terrain_from_fn(peaks_fn(500.0, test_range(8.0, 46.0)), 13);
@@ -2015,7 +2196,11 @@ mod tests {
             .iter()
             .filter_map(|&px| {
                 let world = project::unproject(&truth, &t, px, &RayCastOptions::default())?;
-                Some(ControlPoint { px: truth.project(world)?, world })
+                Some(ControlPoint {
+                    px: truth.project(world)?,
+                    world,
+                    map_sigma_m: 0.0,
+                })
             })
             .collect();
         assert_eq!(control.len(), 2);
