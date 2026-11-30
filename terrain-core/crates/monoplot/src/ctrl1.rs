@@ -151,6 +151,17 @@ const GATE_SIGMA: f64 = 3.0;
 const FLOOR_SIGMA_PX: f64 = 1.0;
 /// Log-height steps of the scan for the heights where two points subtend their angle.
 const ANGLE_STEPS: usize = 40;
+/// Search radius (m) up to which `sites` and `solves` are used as given. Beyond it both
+/// grow with the area, so the sites stay as far apart as at this radius: with the counts
+/// fixed, a 5 km search missed places it would have scored better (docs/methods.md §5).
+const SITE_RADIUS_M: f64 = 2500.0;
+
+/// `opts` with `sites` and `solves` grown with the search area beyond [`SITE_RADIUS_M`].
+fn scaled_to_radius(opts: &Ctrl1Options) -> Ctrl1Options {
+    let k = (opts.radius_m / SITE_RADIUS_M).max(1.0).powi(2);
+    let grow = |n: usize| if n == 0 { 0 } else { ((n - 1) as f64 * k).round() as usize + 1 };
+    Ctrl1Options { sites: grow(opts.sites), solves: grow(opts.solves), ..opts.clone() }
+}
 
 fn wrap(a: f64) -> f64 {
     (a + 180.0).rem_euclid(360.0) - 180.0
@@ -694,6 +705,7 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     if !(1..=2).contains(&input.points.len()) {
         return Err(MonoplotError::ControlPointCount(input.points.len()));
     }
+    let opts = &scaled_to_radius(opts);
     let p = input.prior.position;
     input.terrain.elevation(p.lon, p.lat).ok_or(MonoplotError::NoTerrain(p.lon, p.lat))?;
     let prior_frame = EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0));
@@ -1225,6 +1237,18 @@ mod tests {
             let (a, b) = (q[0].as_ref().unwrap(), q[1].as_ref().unwrap());
             assert!(b.cost.total() + 10.0 < a.cost.total(), "{:?} {:?}", b.cost, a.cost);
         });
+    }
+
+    #[test]
+    fn site_and_solve_counts_grow_with_the_area_beyond_2500_m() {
+        let d = Ctrl1Options::default();
+        let o = scaled_to_radius(&Ctrl1Options { radius_m: 1500.0, ..d.clone() });
+        assert_eq!((o.sites, o.solves), (d.sites, d.solves));
+        let o = scaled_to_radius(&Ctrl1Options { radius_m: 5000.0, ..d.clone() });
+        assert_eq!((o.sites, o.solves), (145, 477));
+        // A rerun that only polishes stays one.
+        let o = scaled_to_radius(&Ctrl1Options { radius_m: 5000.0, sites: 0, solves: 0, ..d });
+        assert_eq!((o.sites, o.solves), (0, 0));
     }
 
     #[test]

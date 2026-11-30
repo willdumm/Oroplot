@@ -279,6 +279,25 @@ took 53 s of wasm over 4 rounds when every rerun searched afresh, 25 s over 3 ro
 the polishing rerun (solve 81-91 s vs 110-116 s with the tile fetches; `ctrl1` 121 vs 127 m
 off; the location search, in node, 12 s but 1.75 km off).
 
+Beyond 2.5 km the radius covers more ground than 37 sites can, so the sites and the seed
+solves grow with the area, (n − 1)·(R / 2500)² + 1 (at 5 km 145 sites and 477 solves). On
+ground views at R = 5 km (K = 1, mixed map shifts, the prior 0, 1 and 3 km off; n = 30 per
+split) the misses were search coverage: each wrong place scored worse than the right place
+that a denser search found.
+
+| sites, solves | split | > 200 m off | horizontal p90 | native s / case |
+|---|---|---|---|---|
+| 37, 120 | dev | 5 | 474 m | 6.3 |
+| 145, 470 | dev | 2 | 114 m | 15.6 |
+| 401, 120 | dev | 1 | 103 m | 23.0 |
+| 37, 120 | held out | 2 | 96 m | 6.5 |
+| 145, 477 | held out | 0 | 101 m | 15.7 |
+
+Horizontal and yaw success did not change (dev 40-43%, held out 50% in both), and at 2.5 km
+101 sites did no better than 37. In the browser engine (serial wasm) the 5 km search takes
+about twice as long (Gornergrat scene 25 s vs 13.5 s), and that scene stays about 3 km off,
+so its miss is not one of coverage alone.
+
 Two points. `ctrl1` takes a second point (the rotation stays slaved to the first). With the
 height unknown, each grid node gets its candidate heights from the angle the two points
 subtend: the roots in log height of the misfit between that angle and the one of their
