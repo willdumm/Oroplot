@@ -79,6 +79,19 @@ pub fn minimize(
     steps: &[f64],
     opts: &LmOptions,
 ) -> LmOutcome {
+    minimize_bounded(f, |_: &DVector<f64>| f64::NEG_INFINITY, x0, steps, opts)
+}
+
+/// [`minimize`] given a cheap lower bound of ½‖f(x)‖²: a trial step whose bound already
+/// reaches the current cost would be rejected, so `f` is not evaluated there. The steps
+/// taken, and so the outcome, are those of [`minimize`].
+pub fn minimize_bounded(
+    f: impl Fn(&DVector<f64>) -> DVector<f64>,
+    bound: impl Fn(&DVector<f64>) -> f64,
+    x0: DVector<f64>,
+    steps: &[f64],
+    opts: &LmOptions,
+) -> LmOutcome {
     let jac = |x: &DVector<f64>, r: &DVector<f64>| {
         if opts.forward {
             forward_jacobian(&f, x, r, steps)
@@ -86,7 +99,7 @@ pub fn minimize(
             jacobian(&f, x, r.len(), steps)
         }
     };
-    minimize_with(&f, jac, x0, opts)
+    minimize_with(&f, bound, jac, x0, opts)
 }
 
 /// Minimises ½‖f(x)‖² with the Jacobian from `jac` (`f` and its derivative at `x`).
@@ -96,11 +109,13 @@ pub fn minimize_analytic(
     x0: DVector<f64>,
     opts: &LmOptions,
 ) -> LmOutcome {
-    minimize_with(&f, |x: &DVector<f64>, _: &DVector<f64>| jac(x), x0, opts)
+    let jac = |x: &DVector<f64>, _: &DVector<f64>| jac(x);
+    minimize_with(&f, |_: &DVector<f64>| f64::NEG_INFINITY, jac, x0, opts)
 }
 
 fn minimize_with(
     f: &impl Fn(&DVector<f64>) -> DVector<f64>,
+    bound: impl Fn(&DVector<f64>) -> f64,
     jac: impl Fn(&DVector<f64>, &DVector<f64>) -> DMatrix<f64>,
     x0: DVector<f64>,
     opts: &LmOptions,
@@ -127,6 +142,10 @@ fn minimize_with(
                 continue;
             };
             let xn = &x + &delta;
+            if bound(&xn) >= c {
+                lambda *= 4.0;
+                continue;
+            }
             let rn = f(&xn);
             let cn = cost(&rn);
             if cn < c {

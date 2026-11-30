@@ -33,7 +33,6 @@ use crate::par::*;
 use crate::MonoplotError;
 use geo_util::{azimuth_radius, refraction_lift, EnuFrame, LocalSphere, LonLatAlt};
 use nalgebra::{DVector, Matrix3, Vector3};
-use std::cell::Cell;
 use terrain::{Terrain, Track};
 
 #[derive(Debug, Clone)]
@@ -510,28 +509,20 @@ impl<'a> Lv<'a> {
             r.extend(penalties(&s, Some(z)));
             DVector::from_vec(r)
         };
-        // LM evaluates x0 first and accepts only steps that cost less, so the cost at x0
-        // bounds every cost it can accept. A step whose penalties alone cost that much is
-        // rejected whatever the rest adds, so it is not given the rest: its terrain, often
-        // far off the search area, is neither sampled nor fetched.
-        let start_cost = Cell::new(None::<f64>);
-        let residuals = |x: &DVector<f64>| -> DVector<f64> {
-            if let Some(c0) = start_cost.get() {
-                let mut v = DVector::zeros(n_out);
-                v.rows_mut(n_out - 4, 4).copy_from_slice(&penalties(&unpack(x), None));
-                if 0.5 * v.norm_squared() >= c0 {
-                    return v;
-                }
-            }
-            let r = full(x);
-            if start_cost.get().is_none() {
-                start_cost.set(Some(0.5 * r.norm_squared()));
-            }
-            r
+        // A lower bound of the cost: the penalties alone (in place in an otherwise zero
+        // vector, summed as the cost is), or the cost without an orientation if that is less.
+        // LM rejects a trial step whose bound reaches the current cost without evaluating
+        // it, so its terrain, often far off the search area, is neither sampled nor fetched.
+        let no_orientation = 0.5 * DVector::from_element(n_out, 100.0).norm_squared();
+        let bound = |x: &DVector<f64>| -> f64 {
+            let mut v = DVector::zeros(n_out);
+            v.rows_mut(n_out - 4, 4).copy_from_slice(&penalties(&unpack(x), None));
+            (0.5 * v.norm_squared()).min(no_orientation)
         };
         let x0 = DVector::from_vec(vec![s.uv[0], s.uv[1], s.roll, s.en[0], s.en[1], s.l]);
-        let out = lm::minimize(
-            residuals,
+        let out = lm::minimize_bounded(
+            full,
+            bound,
             x0,
             &[0.02, 0.02, 1e-3, 0.05, 0.05, 1e-3],
             &LmOptions { max_iters: 20, rel_tol: 1e-5, forward: true, ..LmOptions::default() },
