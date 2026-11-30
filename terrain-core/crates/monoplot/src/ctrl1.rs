@@ -29,6 +29,7 @@ use crate::heightpano::{
 use crate::horizon::{self, HorizonOptions};
 use crate::lm::{self, LmOptions};
 use crate::solve::{ControlPoint, PoseSigma, SolveOptions};
+use crate::par::*;
 use crate::MonoplotError;
 use geo_util::{azimuth_radius, refraction_lift, EnuFrame, LocalSphere, LonLatAlt};
 use nalgebra::{DVector, Matrix3, Vector3};
@@ -797,16 +798,18 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     let n_seeds = seeds.len();
     seeds.truncate(opts.solves);
 
-    // 2. Solve on the site panoramas.
-    let mut cands: Vec<Cand> = Vec::new();
-    for (si, s, _) in seeds {
-        let lv = Lv::new(&cx, &hps[si], &obs, anchor, spacing);
-        let mut s = s;
-        for sd in [1.0, 0.25, 0.0] {
-            s = lv.solve(s, sd);
-        }
-        cands.extend(lv.cand(s));
-    }
+    // 2. Solve on the site panoramas (in parallel, collected in seed order).
+    let cands: Vec<Cand> = seeds
+        .into_par_iter()
+        .flat_map_iter(|(si, s, _)| {
+            let lv = Lv::new(&cx, &hps[si], &obs, anchor, spacing);
+            let mut s = s;
+            for sd in [1.0, 0.25, 0.0] {
+                s = lv.solve(s, sd);
+            }
+            lv.cand(s)
+        })
+        .collect();
     drop(hps);
     let pick = |mut v: Vec<Cand>, n: usize, sep: f64| -> Vec<Cand> {
         v.sort_by(|a, b| a.cost.total_cmp(&b.cost));
@@ -835,13 +838,17 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     }
 
     // 3. Polish.
-    let polish = |c: Cand, coarse: f64, levels: &[f64], rounds: usize, renders: &mut usize| -> Option<Cand> {
+    // Returns the best candidate and the number of renders.
+    let polish = |c: Cand, coarse: f64, levels: &[f64], rounds: usize| -> (Option<Cand>, usize) {
+        let mut renders = 0;
         let mut best: Option<Cand> = None;
         let mut c = c;
         for _ in 0..rounds {
             let top = (1.5 * c.agl).max(c.agl + 150.0);
-            let hp = site_hp(c.pos, top, Some(polish_stack(c.agl, top, 8)), coarse, &c.o, 10.0)?;
-            *renders += 1;
+            let Some(hp) = site_hp(c.pos, top, Some(polish_stack(c.agl, top, 8)), coarse, &c.o, 10.0) else {
+                return (None, renders);
+            };
+            renders += 1;
             let lv = Lv::new(&cx, &hp, &obs, cx.anchor(), 300.0);
             let mut s = State { en: [0.0; 2], l: l_of(c.agl), ..c.st };
             // The score of the pose as it arrived, on this render.
@@ -853,7 +860,7 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
             for &sd in levels {
                 s = lv.solve(s, sd);
             }
-            let n = lv.cand(s)?;
+            let Some(n) = lv.cand(s) else { return (None, renders) };
             let moved = s.en[0].hypot(s.en[1]);
             c = n;
             if best.as_ref().is_none_or(|b| c.cost < b.cost) {
@@ -863,16 +870,21 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
                 break;
             }
         }
-        best
+        (best, renders)
     };
+    let polished: Vec<(Option<Cand>, usize)> =
+        picked.into_par_iter().map(|c| polish(c, POLISH_COARSE, &[0.5, 0.0], 2)).collect();
     let mut mids: Vec<Cand> = Vec::new();
-    for c in picked {
-        mids.extend(polish(c, POLISH_COARSE, &[0.5, 0.0], 2, &mut renders));
+    for (c, n) in polished {
+        renders += n;
+        mids.extend(c);
     }
     let n_full = opts.full + opts.starts.len();
     let mut finals: Vec<Exact> = Vec::new();
     for c in pick(mids, n_full, 30.0) {
-        let Some(c) = polish(c, 1.0, &[0.0], 2, &mut renders) else { continue };
+        let (c, n) = polish(c, 1.0, &[0.0], 2);
+        renders += n;
+        let Some(c) = c else { continue };
         renders += 1;
         finals.extend(exact(&cx, &c, opts));
     }

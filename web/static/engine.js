@@ -5,7 +5,12 @@
 // missing from the DEM sources, add them, rerun. See PROTOCOL.md ("DEM sources").
 
 import { FetchSource, PMTiles, FileSource, SharedPromiseCache, EtagMismatch, findTile, zxyToTileId } from './vendor/pmtiles.js';
-import initWasm, { Engine, detect_skyline_rgba, tile_image_size } from './pkg/monoplot_wasm.js';
+// A cross-origin isolated page (SharedArrayBuffer) gets the multi-threaded build (pkg-mt/:
+// rayon over a pool of nested workers); anywhere else, the single-threaded one. Imported
+// in Runner.loadWasm, not at the top level: a top-level await would hold up worker.js's
+// onmessage and lose the first requests.
+const threaded = globalThis.crossOriginIsolated === true;
+let Engine, detect_skyline_rgba, tile_image_size;
 
 export const PMTILES_URL = 'https://download.mapterhorn.com/planet.pmtiles';
 /** High-resolution (z13 and finer) tiles live in one archive per z6 parent tile. */
@@ -370,7 +375,7 @@ export class Runner {
   /**
    * @param {object} [o]
    * @param {BufferSource|URL|string|WebAssembly.Module} [o.wasm] wasm module or bytes;
-   *   by default fetched next to pkg/monoplot_wasm.js.
+   *   by default fetched next to pkg/monoplot_wasm.js (pkg-mt/ when cross-origin isolated).
    * @param {object[]} [o.sources] initial DEM sources (default: defaultSources()).
    */
   constructor({ wasm, sources } = {}) {
@@ -391,7 +396,10 @@ export class Runner {
   /** Loads the wasm module once. */
   loadWasm() {
     this.wasmPromise ??= (async () => {
-      await initWasm(this.wasm === undefined ? undefined : { module_or_path: this.wasm });
+      const m = await (threaded ? import('./pkg-mt/monoplot_wasm.js') : import('./pkg/monoplot_wasm.js'));
+      ({ Engine, detect_skyline_rgba, tile_image_size } = m);
+      await m.default(this.wasm === undefined ? undefined : { module_or_path: this.wasm });
+      if (threaded) await m.initThreadPool(Math.max(1, navigator.hardwareConcurrency || 1));
       this.engine = new Engine();
     })().catch((e) => {
       this.wasmPromise = null;

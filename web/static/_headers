@@ -1,0 +1,5 @@
+# Cross-origin isolation, for SharedArrayBuffer and so the multi-threaded engine
+# (pkg-mt/). Cross-origin fetches still work through CORS (tiles, basemap, fonts).
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp

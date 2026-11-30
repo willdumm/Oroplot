@@ -12,17 +12,33 @@ cd "$root/terrain-core"
 RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128" \
   cargo build --release --target wasm32-unknown-unknown -p monoplot-wasm
 
-rm -rf "$dist"
-mkdir -p "$dist/pkg"
-wasm-bindgen --target web --out-dir "$dist/pkg" \
-  target/wasm32-unknown-unknown/release/monoplot_wasm.wasm
+# The multi-threaded build (pkg-mt/, used on cross-origin isolated pages: see
+# static/_headers): shared memory needs a std built with atomics, so build-std from the
+# dev shell's rust-src (RUSTC_BOOTSTRAP for -Z on the stable toolchain; cargo looks for
+# the sources in the sysroot, which nix keeps apart). Memory may grow to 4 GiB.
+__CARGO_TESTS_ONLY_SRC_ROOT="$RUST_SRC_PATH" RUSTC_BOOTSTRAP=1 \
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=4294967296 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base" \
+  cargo build --release --target wasm32-unknown-unknown -p monoplot-wasm --features threads \
+  -Z build-std=panic_abort,std --target-dir target/mt
 
-wasm="$dist/pkg/monoplot_wasm_bg.wasm"
-before=$(stat -c %s "$wasm")
-wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-  --enable-mutable-globals --enable-simd -o "$wasm.opt" "$wasm"
-mv "$wasm.opt" "$wasm"
-echo "wasm: $before -> $(stat -c %s "$wasm") bytes"
+rm -rf "$dist"
+for v in pkg pkg-mt; do
+  target=target
+  [[ $v == pkg-mt ]] && target=target/mt
+  mkdir -p "$dist/$v"
+  wasm-bindgen --target web --out-dir "$dist/$v" \
+    $target/wasm32-unknown-unknown/release/monoplot_wasm.wasm
+  wasm="$dist/$v/monoplot_wasm_bg.wasm"
+  before=$(stat -c %s "$wasm")
+  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+    --enable-mutable-globals --enable-simd --enable-threads -o "$wasm.opt" "$wasm"
+  mv "$wasm.opt" "$wasm"
+  echo "$v wasm: $before -> $(stat -c %s "$wasm") bytes"
+done
+# wasm-bindgen-rayon's thread workers import the package by directory, as a bundler resolves
+# it; without one, name the module.
+sed -i "s|import('../../..')|import('../../../monoplot_wasm.js')|" "$dist"/pkg-mt/snippets/wasm-bindgen-rayon-*/src/workerHelpers.js
+grep -q "../../../monoplot_wasm.js" "$dist"/pkg-mt/snippets/wasm-bindgen-rayon-*/src/workerHelpers.js
 
 cp -r "$web/static/." "$dist/"
 

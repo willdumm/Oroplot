@@ -10,6 +10,8 @@ mod store;
 
 pub use ops::{detect, ridge_lines, CameraJson, Core, RidgeLine, SourceConfig};
 pub use store::{StoreSource, TilePool, TileStore};
+#[cfg(feature = "threads")]
+pub use wasm_bindgen_rayon::init_thread_pool;
 
 use terrain::TileId;
 use wasm_bindgen::prelude::*;
