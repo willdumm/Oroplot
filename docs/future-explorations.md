@@ -194,8 +194,11 @@ every result.
    peaks. Not started.
 5. **A skyline weight that falls with K (done; methods.md §5, `balance_skyline`).** The
    skyline σ is doubled while the joint solution conflicts with points that determine the
-   pose: +13 points on the ground with 3 points, never worse. Open: the score that ranks
-   hypotheses still weighs skyline and points equally.
+   pose: +13 points on the ground with 3 points, never worse. The score that ranks the
+   rendered hypotheses (every skyline and control point counted once, so the skyline
+   dominates) was checked and left as it is: it picked a good place whenever one was
+   rendered in all but 13 of 720 cases (methods.md §5), and no other weighting did better
+   on both splits.
 6. **Wrong places the result does not flag.** With two points 20-50 m from the camera the
    search once settled 160 m off with a 255 px point misfit. The web app now warns when a
    point misses by more than 5 σ (`Session::point_misfits`). Open: a point that close

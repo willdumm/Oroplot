@@ -175,7 +175,14 @@ fix that is far off. With enough points `ctrl` solves the position too:
 3. A prior (per parameter, or per principal direction of the position) is kept only if it is
    consistent with the data within 3 combined sigma and the points alone determine that
    direction less well than it does. So over-determining points are not pulled by a prior.
-4. The hypothesis with the most inliers, then the lowest misfit, wins. The result carries
+4. The hypothesis with the most inliers, then the lowest misfit, wins. The misfit is the
+   mean capped pixel error over skyline and control points together, so the skyline
+   dominates it. Re-ranking the rendered hypotheses offline (K = 3, 4, 6; exact and 30 m map
+   error, σ given; ground and aerial; dev and held out, n = 30 each, 720 cases) found few
+   cases to gain: the rule picked one within 30 m and 1° whenever any was rendered, except in
+   6 dev and 7 held-out cases. Weighing the skyline and point means equally recovered 4 dev
+   cases and lost 2 net held out; the skyline weighted down by its balance factor, or the points
+   alone, did no better. The result carries
    the data-only and posterior sigma, the weakest position direction, and where another
    point would help most (`suggest_point`).
 
