@@ -676,6 +676,7 @@ impl Core {
             "places": places,
             "position_sigma_m": weakest_m,
             "extra_map_sigma_m": extra_map_sigma_m,
+            "point_misfits": session.point_misfits().iter().map(|&(px, sigma_px)| json!({ "px": px, "sigma_px": sigma_px })).collect::<Vec<_>>(),
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),
         }))
     }

@@ -444,6 +444,25 @@ impl Session {
         Ok(result)
     }
 
+    /// Each control point's reprojection error (px) at the current solution, and the error
+    /// its click and map σ allow (px, the larger axis; the point search's model): an error
+    /// many times that means the pose disagrees with the point.
+    pub fn point_misfits(&self) -> Vec<(f64, f64)> {
+        let Some(s) = &self.solution else { return Vec::new() };
+        let cam = &s.camera;
+        let opts = Ctrl1Options::default();
+        self.correspondences
+            .iter()
+            .filter_map(|c| self.resolve(c).ok())
+            .map(|p| {
+                let d = cam.apparent_enu(p.world).norm();
+                let (su, sv) = ctrl1::point_sigma(&opts, p.map_sigma_m, cam.intrinsics.fy, d);
+                let e = cam.project(p.world).map_or(f64::INFINITY, |q| (q[0] - p.px[0]).hypot(q[1] - p.px[1]));
+                (e, su.max(sv))
+            })
+            .collect()
+    }
+
     /// Diagnostics of the last solve with [`SessionOptions::ctrl`]: the source of the pose,
     /// data-only and posterior σ, the weakest position direction and the priors kept.
     pub fn ctrl_result(&self) -> Option<&CtrlResult> {

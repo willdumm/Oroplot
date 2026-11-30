@@ -545,7 +545,7 @@ impl<'a> Lv<'a> {
 
 /// Pixel σ (horizontal, vertical) of a control point at distance `d` with map σ `map_m`:
 /// click, DEM and map error.
-fn point_sigma(opts: &Ctrl1Options, map_m: f64, f: f64, d: f64) -> (f64, f64) {
+pub(crate) fn point_sigma(opts: &Ctrl1Options, map_m: f64, f: f64, d: f64) -> (f64, f64) {
     let px = |m: f64| opts.click_px.hypot(m * f / d.max(10.0));
     (px(map_m), px(opts.dem_sigma_m.hypot(0.5 * map_m)))
 }
@@ -1146,6 +1146,15 @@ mod tests {
         assert!(solved.quality.skyline_points > 0);
         // The position is free in the covariance, bounded by the data and the prior.
         assert!((3..6).all(|i| solved.covariance[i][i] > 0.0 && solved.covariance[i][i].is_finite()));
+        // The point fits within its σ; the same pixel on a map point 300 m away does not.
+        let m = s.point_misfits();
+        assert_eq!(m.len(), 1);
+        assert!(m[0].0 < 3.0 * m[0].1, "{m:?}");
+        let (lon, lat) = cam.sphere().destination(0.0, 300.0);
+        s.clear_correspondences();
+        s.add_correspondences(&[Correspondence::PixelToLonLat { px: p.px, lon, lat, map_sigma_m: 0.0 }]);
+        let m = s.point_misfits();
+        assert!(m[0].0 > 5.0 * m[0].1, "{m:?}");
     }
 
     /// The case the solver does not solve (docs/experiments/ctrl1.md): a point on the far

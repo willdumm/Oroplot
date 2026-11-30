@@ -523,7 +523,14 @@ function showResult(r) {
   $('resultBox').hidden = false;
   buildTune();
   const frac = r.inliers == null || !S.control.length ? 1 : r.inliers / S.control.length;
-  if (r.misfit_px > 8 || frac < 0.5) {
+  // A point missed by many times the error its click and map σ allow: the pose (often a
+  // wrong place found by the search) disagrees with it, or the point itself is wrong.
+  // px is null when the point is behind the camera.
+  const bad = (r.point_misfits || []).map((m, i) => ({ ...m, i })).filter(m => m.px == null || (m.px > 5 * m.sigma_px && m.px > 10));
+  if (bad.length) {
+    const list = bad.map(m => `point ${m.i + 1} by ${m.px == null ? 'a lot (it is behind the camera)' : `${fmt(m.px, 0)} px`}, against a σ of ${fmt(m.sigma_px, 0)} px`).join('; ');
+    notify(`Low confidence: the solution misses ${list}. The search may have found the wrong place, or the point's map location or pixel is off. Check the points, narrow the search radius, or add a point further away.`, 'warn');
+  } else if (r.misfit_px > 8 || frac < 0.5) {
     notify(`Low confidence: the model skyline only loosely matches (misfit ${fmt(r.misfit_px, 1)} px${S.control.length ? `, ${r.inliers} of ${S.control.length} control points kept` : ''}). Check the overlay, fix the skyline or location and solve again, or use the fine-tune sliders.`, 'warn');
   } else {
     notify(`Solved. Misfit ${fmt(r.misfit_px, 1)} px. Compare the model with the photo and fine-tune if needed.`, 'info', 8000);

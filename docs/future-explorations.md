@@ -185,27 +185,30 @@ every result.
    from the map zoom of the click, and with K ≥ 4 a common extra σ is estimated from the
    points' redundancy. A given σ gains about 30 points at a 30 m error from K = 3 up. Still
    open: the estimate is weak with few redundant points (K = 4-6 on the ground: no gain),
-   and K = 1-2 have no redundancy, so they rely on the click σ alone (item 3).
-2. **K = 2 as a true 1-D search** along the locus with the skyline, with an unknown
-   height as a second dimension, returning several places when they are ambiguous.
-   Targets: 22-44 s in the browser, and a 0.3 m reported σ for a 37 m error.
-3. **K = 1 with the point in the search from the start** (`ctrl1`): +22 points on held-out
-   ground views with an exact point; needs the map-error model first.
-4. **Evidence independent of the skyline**, at any K: interior summits, clicked labelled peaks.
+   and K = 1-2 have no redundancy, so they rely on the click σ alone.
+2. **K = 2 (done; methods.md §5).** `ctrl1` takes a second point: the height comes from
+   the angle the two points subtend and the roll from the second point. `ctrl` scans the
+   locus with the skyline when the height is given.
+3. **K = 1 with the point in the search from the start (done; `ctrl1`, methods.md §5).**
+4. **Evidence independent of the skyline**, at any K: interior summits, clicked labelled
+   peaks. Not started.
 5. **A skyline weight that falls with K (done; methods.md §5, `balance_skyline`).** The
    skyline σ is doubled while the joint solution conflicts with points that determine the
    pose: +13 points on the ground with 3 points, never worse. Open: the score that ranks
    hypotheses still weighs skyline and points equally.
+6. **Wrong places the result does not flag.** With two points 20-50 m from the camera the
+   search once settled 160 m off with a 255 px point misfit. The web app now warns when a
+   point misses by more than 5 σ (`Session::point_misfits`). Open: a point that close
+   barely constrains the position, so the search itself could still do better.
 
 **Speed** (across all of these; profile first):
 
-- Port the skyline-only renderer (`skyline_fast.rs`, `terrain/maxmip.rs`; experiments
-  bookmark). Its skyline matches the full one, and renders probably dominate K = 2.
-- Every tile round in the browser reruns the whole solve (3-5 rounds). Prefetch what
-  the hypotheses need, or reuse the hypotheses between rounds.
+Done: the skyline-only renderer is ported, a rerun after a tile round only polishes the
+places found, and the browser engine is multi-threaded (methods.md §10). The remaining
+large cost is the per-site panorama renders (about 36% of a K = 1 search in the browser);
+a big further gain needs an approximation such as sharing the far field between nearby
+sites, with its error checked on GeoPose3K. Smaller open items:
+
 - Fewer residual evaluations: forward differences (`LmOptions::forward`), or analytic
   derivatives (section 4).
 - Prune hypotheses on a coarse score before rendering for each one.
-
-Also open: the classic wasm solve adds each control point twice (`add_correspondences`
-followed by `refine`).
