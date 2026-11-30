@@ -443,11 +443,13 @@ shown in the demo.
   archive).
 - On a cross-origin isolated page (COOP/COEP in `web/static/_headers`) the engine loads a
   multi-threaded build (`pkg-mt/`, the `threads` feature: rayon through
-  `wasm-bindgen-rayon`, std rebuilt with atomics) that runs the per-bin marches, the seed
-  solves and the polishes in parallel, merged in a fixed order so the answers are
-  bit-identical to the single-threaded build (`pkg/`, used anywhere else). Gornergrat K=1
-  at R=1.5 km, headless Chromium on 4 cores shared with other load (load average 3.7-5.7):
-  solve wasm 6.6-12.2 s vs 13.3 s single-threaded.
+  `wasm-bindgen-rayon`, std rebuilt with atomics) that runs the per-bin marches, the
+  per-site panoramas and seeding, the seed solves and the polishes in parallel, merged in a
+  fixed order so the answers are bit-identical to the single-threaded build (`pkg/`, used
+  anywhere else). Gornergrat K=1 at R=1.5 km, headless Chromium on 4 cores shared with
+  other load (load average 3-6): solve wasm 5.3-10.7 s vs 13.3 s single-threaded, with all
+  four pool threads busy through the search. Headless Firefox 160 runs it too (cross-origin
+  isolated, same answer).
 - 3D view (`web/static/terrain3d.js`, `terrainui.js`, `posecontrol.js`): a second,
   non-interactive MapLibre GL map with terrain, driven from the solved camera so it sits
   exactly over the photo. The horizontal FOV is converted to MapLibre's vertical one,

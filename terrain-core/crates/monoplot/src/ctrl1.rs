@@ -741,56 +741,63 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     let blur = Blur::new(&xs, SEED_BLUR_DEG.to_radians() * obs_seed.f).expect("positive blur");
     // Angle misfit (rad) still taken as on the locus of two points: three click σ.
     let angle_tol = 3.0 * std::f64::consts::SQRT_2 * opts.click_px / obs.f;
-    let mut hps: Vec<HeightPanorama> = Vec::new();
-    let mut seeds: Vec<(usize, State, f64)> = Vec::new();
-    for en in sites(opts.sites, opts.radius_m) {
-        let q = cx.prior_frame.enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
-        let Some(hp) = site_hp(q, TOP_AGL_M, None, SITE_COARSE, &o0, input.solve.yaw_search_deg) else {
-            continue;
-        };
-        renders += 1;
-        let si = hps.len();
-        let mut local: Vec<(State, f64)> = Vec::new();
-        {
-            let sub = opts.sub.max(1);
-            let step = spacing / sub as f64;
-            for a in 0..sub {
-                for b in 0..sub {
-                    let c = (sub as f64 - 1.0) / 2.0;
-                    let sen = [(a as f64 - c) * step, (b as f64 - c) * step];
-                    let lv = Lv::new(&cx, &hp, &obs_seed, anchor, spacing);
-                    let g = lv.ground(sen);
-                    let heights: Vec<f64> = match opts.height {
-                        // Two points: the heights where they subtend the observed angle.
-                        HeightMode::Unknown if lv.vw2.is_some() => lv.heights_from_second(sen, g, angle_tol, step),
-                        HeightMode::Unknown => HEIGHTS_M.to_vec(),
-                        HeightMode::Ground => vec![opts.eye_height_m],
-                        HeightMode::Prior => vec![(p.alt - g).max(MIN_AGL_M + 0.1)],
-                    };
-                    for &h in &heights {
-                        let roll = lv.roll_from_second(sen, g + h).unwrap_or(o0.roll);
-                        let st = State { uv: [0.0; 2], roll, en: sen, l: l_of(h) };
-                        let z = g + h;
-                        nodes += 1;
-                        local.extend(lv.seed(st, z, &blur, &xs));
+    // Each site's panorama and kept seeds (in parallel), then merged in site order.
+    let per_site: Vec<Option<(HeightPanorama, Vec<(State, f64)>, usize)>> = sites(opts.sites, opts.radius_m)
+        .into_par_iter()
+        .map(|en| {
+            let q = cx.prior_frame.enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
+            let hp = site_hp(q, TOP_AGL_M, None, SITE_COARSE, &o0, input.solve.yaw_search_deg)?;
+            let mut nodes = 0usize;
+            let mut local: Vec<(State, f64)> = Vec::new();
+            {
+                let sub = opts.sub.max(1);
+                let step = spacing / sub as f64;
+                for a in 0..sub {
+                    for b in 0..sub {
+                        let c = (sub as f64 - 1.0) / 2.0;
+                        let sen = [(a as f64 - c) * step, (b as f64 - c) * step];
+                        let lv = Lv::new(&cx, &hp, &obs_seed, anchor, spacing);
+                        let g = lv.ground(sen);
+                        let heights: Vec<f64> = match opts.height {
+                            // Two points: the heights where they subtend the observed angle.
+                            HeightMode::Unknown if lv.vw2.is_some() => lv.heights_from_second(sen, g, angle_tol, step),
+                            HeightMode::Unknown => HEIGHTS_M.to_vec(),
+                            HeightMode::Ground => vec![opts.eye_height_m],
+                            HeightMode::Prior => vec![(p.alt - g).max(MIN_AGL_M + 0.1)],
+                        };
+                        for &h in &heights {
+                            let roll = lv.roll_from_second(sen, g + h).unwrap_or(o0.roll);
+                            let st = State { uv: [0.0; 2], roll, en: sen, l: l_of(h) };
+                            let z = g + h;
+                            nodes += 1;
+                            local.extend(lv.seed(st, z, &blur, &xs));
+                        }
                     }
                 }
             }
-        }
-        local.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut kept: Vec<(State, f64)> = Vec::new();
-        for s in local {
-            if kept.len() == opts.keep_per_site {
-                break;
+            local.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut kept: Vec<(State, f64)> = Vec::new();
+            for s in local {
+                if kept.len() == opts.keep_per_site {
+                    break;
+                }
+                let dup = kept.iter().any(|k| {
+                    (k.0.l - s.0.l).abs() < 0.3
+                        && (k.0.en[0] - s.0.en[0]).hypot(k.0.en[1] - s.0.en[1]) < 1.0
+                });
+                if !dup {
+                    kept.push(s);
+                }
             }
-            let dup = kept.iter().any(|k| {
-                (k.0.l - s.0.l).abs() < 0.3
-                    && (k.0.en[0] - s.0.en[0]).hypot(k.0.en[1] - s.0.en[1]) < 1.0
-            });
-            if !dup {
-                kept.push(s);
-            }
-        }
+            Some((hp, kept, nodes))
+        })
+        .collect();
+    let mut hps: Vec<HeightPanorama> = Vec::new();
+    let mut seeds: Vec<(usize, State, f64)> = Vec::new();
+    for (hp, kept, n) in per_site.into_iter().flatten() {
+        renders += 1;
+        nodes += n;
+        let si = hps.len();
         seeds.extend(kept.into_iter().map(|(s, c)| (si, s, c)));
         hps.push(hp);
     }
@@ -880,13 +887,20 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
         mids.extend(c);
     }
     let n_full = opts.full + opts.starts.len();
+    let full: Vec<(Option<Exact>, usize)> = pick(mids, n_full, 30.0)
+        .into_par_iter()
+        .map(|c| {
+            let (c, n) = polish(c, 1.0, &[0.0], 2);
+            match c {
+                Some(c) => (exact(&cx, &c, opts), n + 1),
+                None => (None, n),
+            }
+        })
+        .collect();
     let mut finals: Vec<Exact> = Vec::new();
-    for c in pick(mids, n_full, 30.0) {
-        let (c, n) = polish(c, 1.0, &[0.0], 2);
+    for (e, n) in full {
         renders += n;
-        let Some(c) = c else { continue };
-        renders += 1;
-        finals.extend(exact(&cx, &c, opts));
+        finals.extend(e);
     }
     if finals.is_empty() {
         return Err(MonoplotError::NoTerrain(p.lon, p.lat));
