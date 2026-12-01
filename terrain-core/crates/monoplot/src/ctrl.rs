@@ -85,6 +85,8 @@ pub struct CtrlOptions {
     pub map_sigma_m: f64,
     /// With enough redundant points (≥ 2 beyond the pose's parameters), estimate a map σ
     /// common to all points from their misfits, add it to each point's own and re-solve.
+    /// With ≥ 2 beyond them even with one point left out, the estimate is the smallest
+    /// leave-one-out one over all points and the whole search is rerun with it.
     pub estimate_map_sigma: bool,
     /// When the control points alone determine the pose and the joint solution lies more
     /// than [`CtrlOptions::conflict_sigma`] of their σ from theirs, double the skyline σ
@@ -1853,10 +1855,56 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
         (f, None)
     };
 
-    // With redundant points, a map error common to all of them, then a re-solve with it.
-    // Their misfits are taken at a points-only fit from the solution: at the joint one, a
-    // skyline that disagrees with the DEM would pass for map error.
-    let extra = if opts.estimate_map_sigma {
+    // With redundant points, a map error common to all of them. Their misfits are taken at a
+    // points-only fit from the solution: at the joint one, a skyline that disagrees with the
+    // DEM would pass for map error.
+    //
+    // When the points stay redundant with any one of them left out, the estimate is the
+    // smallest over the leave-one-out fits of all points (a single blunder is then left
+    // out), and the whole search is rerun with it: the search's inlier test and ranking ran
+    // without it and dropped points that a map error had moved, which an estimate from the
+    // inliers alone then misses (docs/methods.md §5, "Map errors").
+    let leave_one_out = opts.estimate_map_sigma
+        && n_ctl >= 1
+        && (2 * (n_ctl - 1)).saturating_sub(solver.n()) >= MIN_MAP_REDUNDANCY;
+    if leave_one_out {
+        let extra = (0..n_ctl)
+            .map(|j| {
+                let inl: Vec<bool> = (0..n_ctl).map(|i| i != j).collect();
+                let model = solver.model(&best.camera, &inl, None);
+                let at = solver.solve_model(&model, &best.camera, &inl, best.source);
+                extra_map_sigma(&solver.control, &inl, &at.camera, input.solve.pixel_sigma, solver.n())
+            })
+            .fold(f64::INFINITY, f64::min);
+        if extra > 0.0 {
+            let control: Vec<ControlPoint> = input
+                .control
+                .iter()
+                .map(|c| {
+                    let own = if c.map_sigma_m > 0.0 { c.map_sigma_m } else { opts.map_sigma_m };
+                    ControlPoint {
+                        map_sigma_m: own.hypot(extra),
+                        ..*c
+                    }
+                })
+                .collect();
+            let mut r = solve_ctrl(
+                &CtrlInput {
+                    control: &control,
+                    ..*input
+                },
+                &CtrlOptions {
+                    estimate_map_sigma: false,
+                    ..*opts
+                },
+            )?;
+            r.extra_map_sigma_m = extra;
+            r.hypotheses += n_hyps;
+            r.renders += solver.renders.get();
+            return Ok(r);
+        }
+    }
+    let extra = if opts.estimate_map_sigma && !leave_one_out {
         let at = solver.fit_points(&Hypothesis {
             camera: best.camera.clone(),
             inliers: best.inliers.clone(),

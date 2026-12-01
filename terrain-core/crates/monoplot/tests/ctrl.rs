@@ -411,3 +411,47 @@ fn options_follow_the_number_of_points() {
     assert_eq!(height(3, false, None), Some(HeightMode::Unknown));
     assert_eq!(height(3, true, Some(HeightMode::Ground)), Some(HeightMode::Ground));
 }
+
+/// Seven points each moved 20 m on the map, plus one pixel blunder: the leave-one-out
+/// estimate of the map σ leaves the blunder out, so it reads the map error rather than the
+/// blunder (every set with the blunder in reads the 1000 m cap), and the rerun with it keeps
+/// the moved points. The moves are 14 m per axis; on this steep terrain some act beyond the
+/// linear map term, so the estimate comes out larger.
+#[test]
+fn map_sigma_estimate_leaves_a_blunder_out() {
+    let t = range();
+    let exact = points(&[
+        (200.0, 30.0),
+        (500.0, 250.0),
+        (800.0, 80.0),
+        (1100.0, 120.0),
+        (1400.0, 50.0),
+        (650.0, 120.0),
+        (950.0, 180.0),
+        (350.0, 150.0),
+    ]);
+    assert_eq!(exact.len(), 8);
+    let mut control: Vec<ControlPoint> = exact
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let a = i as f64 * 2.4;
+            let q = geo_util::EnuFrame::new(c.world).enu_to_geodetic(&Vector3::new(20.0 * a.cos(), 20.0 * a.sin(), 0.0));
+            let world = geo_util::LonLatAlt::new(q.lon, q.lat, t.elevation(q.lon, q.lat).unwrap());
+            ControlPoint { world, ..*c }
+        })
+        .collect();
+    control[0].px[0] += 300.0;
+    let prior = prior_at([150.0, -100.0, 0.0], [5.0, 1.0, 0.0]);
+    let (h, so) = (HorizonOptions::default(), SolveOptions::default());
+    let opts = CtrlOptions {
+        height: HeightMode::Unknown,
+        ..CtrlOptions::default()
+    };
+    let r = solve_ctrl(&input(&prior, &control, &[], &h, &so, &t), &opts).unwrap();
+    let (dh, dz, dor) = errors(&r.solved.camera, &truth());
+    println!("extra {:.1} m, {:?}, inliers {:?}", r.extra_map_sigma_m, (dh, dz, dor), r.solved.quality.inliers);
+    assert!((8.0..60.0).contains(&r.extra_map_sigma_m), "{}", r.extra_map_sigma_m);
+    assert!(!r.solved.quality.inliers[0]);
+    assert!(dh < 60.0, "{dh} m");
+}

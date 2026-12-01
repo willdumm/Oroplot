@@ -215,9 +215,13 @@ residual weights, the inlier test and the covariances that decide which priors a
 The web app sets it from the map zoom of each click (4 screen pixels in metres, at least
 3 m; a pick in the 3D view from its distance and the view's angular pixel size). With ≥ 2
 residuals beyond the pose's parameters (K ≥ 4), a map σ common to all points is also
-estimated: the one that, added in quadrature to each point's own, brings the inliers' χ² at
-a points-only fit to its degrees of freedom; the final fit is then re-solved with it
-(`CtrlOptions::estimate_map_sigma`, `CtrlResult::extra_map_sigma_m`). The χ² is taken at the
+estimated: the one that, added in quadrature to each point's own, brings the χ² at a
+points-only fit to its degrees of freedom (`CtrlOptions::estimate_map_sigma`,
+`CtrlResult::extra_map_sigma_m`). With ≥ 2 such residuals left after dropping a point
+(K ≥ 5), it is taken over all points, leaving one out: the smallest of the K estimates
+without point j, so one blunder can't inflate it; if it is > 0 the whole search is run
+again with it. At K = 4 it is taken over the search's inliers only and the final fit is
+re-solved with it. The χ² is taken at the
 points' own fit, not the joint one: there a skyline, right or at odds with the DEM, makes
 the points look worse than they are (on exact GeoPose3K points the joint-fit estimate read
 26 m, the points-only one 10-13 m).
@@ -241,6 +245,46 @@ A given σ is the large gain at 30 m (+30 points from 3 points up). The estimate
 aerial views but 27% vs 33% on the ground, and it costs nothing on exact points (90% and
 100% either way). With σ given, it changes little (63% vs 60% on the ground at K = 4-6,
 30 m). A cell's 95% interval is about ±17 points.
+
+The inliers-only estimate is weak because the search, run with no extra σ, drops the points a
+map error moved: on the ground with K = 4 and 30 m shifts, 22 of 30 final fits kept only 3
+inliers, so nothing was left to estimate from. Taken over all points the estimate tracks the
+error and gains a lot, but one blunder (one point's map position 300-1000 m off, as a wrong
+pick) inflates it and the search then loses (exact points with a blunder: 90% → 30-37%);
+capping it at 150 or 300 m lost most of the gain. Leaving one out holds against a single
+blunder; at K = 4 only 2 residuals remain without a point, too few to tell a blunder from a
+map error, so K = 4 keeps the inliers-only estimate. Inliers-only ("inl.") vs leave-one-out
+("LOO"), with "+ blunder" the same cases with one point a blunder (n = 30 per cell, as above;
+this run is after the 5 km point search, so its inliers-only figures differ a little from
+the table above):
+
+| views, points, shift | dev inl. | dev LOO | dev σ given | held-out inl. | held-out LOO |
+|---|---|---|---|---|---|
+| ground, 5, exact | 80% | 90% | | 80% | 87% |
+| ground, 5, 10 m | 67% | 70% | 77% | 73% | 83% |
+| ground, 5, 30 m | 27% | 43% | 60% | 37% | 53% |
+| ground, 6, exact | 90% | 90% | | 80% | 93% |
+| ground, 6, 10 m | 77% | 83% | 83% | 87% | 87% |
+| ground, 6, 30 m | 37% | 53% | 67% | 47% | 60% |
+| aerial, 5, exact | 97% | 100% | | 93% | 100% |
+| aerial, 5, 10 m | 93% | 90% | 100% | 83% | 97% |
+| aerial, 5, 30 m | 50% | 70% | 87% | 63% | 60% |
+| aerial, 6, exact | 100% | 100% | | 97% | 100% |
+| aerial, 6, 10 m | 90% | 100% | 100% | 80% | 97% |
+| aerial, 6, 30 m | 67% | 87% | 97% | 57% | 73% |
+| ground, 5, exact + blunder | 80% | 87% | | 80% | 73% |
+| ground, 5, 30 m + blunder | 27% | 43% | | 20% | 23% |
+| ground, 6, exact + blunder | 73% | 77% | | 80% | 77% |
+| ground, 6, 30 m + blunder | 23% | 47% | | 37% | 33% |
+| aerial, 5, exact + blunder | 87% | 90% | | 90% | 93% |
+| aerial, 5, 30 m + blunder | 53% | 60% | | 40% | 43% |
+| aerial, 6, exact + blunder | 90% | 93% | | 90% | 93% |
+| aerial, 6, 30 m + blunder | 50% | 53% | | 57% | 50% |
+
+Without a blunder, 22 of 24 cells are better or equal (up to +20 points), two are 1 case worse;
+with one, dev is better in all 8 and held-out is even (61.8% vs 60.6% pooled, each cell
+within 2 cases). A given σ is still ahead at 30 m. The rerun roughly doubles the ctrl time
+when the estimate is > 0 (natively a median of about 0.3-0.5 s per search).
 
 One point (`monoplot/src/ctrl1.rs`, `Session::search_ctrl1`). The location search finds
 places by the skyline and adds the point afterwards; `ctrl1` has the point in the search from

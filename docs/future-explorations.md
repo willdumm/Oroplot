@@ -183,9 +183,11 @@ every result.
 
 1. **Map-error model (done; methods.md §5).** Each point has a map σ, set in the web app
    from the map zoom of the click, and with K ≥ 4 a common extra σ is estimated from the
-   points' redundancy. A given σ gains about 30 points at a 30 m error from K = 3 up. Still
-   open: the estimate is weak with few redundant points (K = 4-6 on the ground: no gain),
-   and K = 1-2 have no redundancy, so they rely on the click σ alone.
+   points' redundancy. A given σ gains about 30 points at a 30 m error from K = 3 up. From
+   K = 5 the estimate is taken over all points leaving one out and the search reruns with it
+   (+13 to +16 points at 30 m on the ground, K = 5-6). Still open: K = 4, where 2 redundant
+   residuals can't tell one blunder from a map error, so it keeps the weak inliers-only
+   estimate; and K = 1-2 have no redundancy, so they rely on the click σ alone.
 2. **K = 2 (done; methods.md §5).** `ctrl1` takes a second point: the height comes from
    the angle the two points subtend and the roll from the second point. `ctrl` scans the
    locus with the skyline when the height is given.
