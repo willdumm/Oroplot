@@ -25,6 +25,10 @@ pub struct Args {
     /// EXIF 35 mm-equivalent focal length (mm); the focal is then refined.
     #[arg(long)]
     f35: Option<f64>,
+    /// The frame (px) that --f35 refers to, when the image is a crop or resize of it:
+    /// EXIF ExifImageWidth,ExifImageHeight (PixelXDimension, PixelYDimension).
+    #[arg(long, value_name = "W,H", value_delimiter = ',', num_args = 2, requires = "f35")]
+    f35_frame: Option<Vec<u32>>,
     /// Camera image width in px (default: the photo's or the mask's).
     #[arg(long)]
     width: Option<u32>,
@@ -75,7 +79,12 @@ pub fn run(a: Args) -> Res<()> {
     };
     let intrinsics = match (&a.intrinsics, a.f35) {
         (Some(p), _) => read_json::<Intrinsics>(p)?,
-        (None, Some(f)) => Intrinsics::from_35mm_equivalent(f, width, height),
+        (None, Some(f)) => Intrinsics::from_35mm_equivalent_of_frame(
+            f,
+            width,
+            height,
+            a.f35_frame.as_deref().map(|v| (v[0], v[1])),
+        ),
         (None, None) => return Err("give --intrinsics FILE or --f35 MM".into()),
     };
 

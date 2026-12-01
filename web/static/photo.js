@@ -41,7 +41,10 @@ export async function readExif(file, W, H) {
   if (alt != null) out.alt = num(t.GPSAltitudeRef) === 1 ? -alt : alt;
   out.heading = num(t.GPSImgDirection);
   const f35 = num(t.FocalLengthIn35mmFormat);
-  if (f35 && f35 > 0) { out.f35 = f35; out.hfov = hfovFrom35mm(f35, W, H); }
+  if (f35 && f35 > 0) {
+    out.f35 = f35;
+    out.hfov = hfovFrom35mm(f35, W, H, num(t.ExifImageWidth), num(t.ExifImageHeight));
+  }
   const d = t.DateTimeOriginal || t.CreateDate || t.DateTime;
   if (d) out.date = d instanceof Date ? d : new Date(d);
   return out;

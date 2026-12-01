@@ -113,6 +113,31 @@ fn focal_from_35mm_equivalent() {
 }
 
 #[test]
+fn focal_from_35mm_equivalent_of_a_recorded_frame() {
+    let fov = |i: &Intrinsics, w: f64| 2.0 * (w / 2.0 / i.fx).atan().to_degrees();
+    let sensor = Intrinsics::from_35mm_equivalent(26.0, 4032, 3024);
+    // iPhone 16:9 still: 4032x2268 stored, EXIF frame 4032x3024, 26 mm. Same width, so
+    // the same focal and horizontal FOV as the 4:3 frame (67.3°), not 71.9° from its
+    // own diagonal.
+    let crop = Intrinsics::from_35mm_equivalent_of_frame(26.0, 4032, 2268, Some((4032, 3024)));
+    assert_abs_diff_eq!(crop.fx, sensor.fx, epsilon = 1e-9);
+    assert_abs_diff_eq!(fov(&crop, 4032.0), 67.3, epsilon = 0.05);
+    assert_eq!((crop.cx, crop.cy), (2016.0, 1134.0));
+    let own = Intrinsics::from_35mm_equivalent(26.0, 4032, 2268);
+    assert_abs_diff_eq!(fov(&own, 4032.0), 71.9, epsilon = 0.05);
+    // Rotated (frame given before EXIF rotation), resized to half, or both.
+    let portrait = Intrinsics::from_35mm_equivalent_of_frame(26.0, 2268, 4032, Some((4032, 3024)));
+    assert_abs_diff_eq!(portrait.fx, sensor.fx, epsilon = 1e-9);
+    let half = Intrinsics::from_35mm_equivalent_of_frame(26.0, 1008, 567, Some((4032, 3024)));
+    assert_abs_diff_eq!(half.fx, sensor.fx / 4.0, epsilon = 1e-9);
+    // A missing or zero frame falls back to the image.
+    for f in [None, Some((0, 3024))] {
+        let i = Intrinsics::from_35mm_equivalent_of_frame(26.0, 4032, 2268, f);
+        assert_abs_diff_eq!(i.fx, own.fx, epsilon = 1e-9);
+    }
+}
+
+#[test]
 fn camera_params_json_round_trip() {
     let c = cam(12.0, 3.0, -1.0);
     let json = serde_json::to_string(&CameraParams::from(&c)).unwrap();

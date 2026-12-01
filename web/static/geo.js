@@ -47,17 +47,22 @@ export function conePolygon(lon, lat, yaw, hfov, radius) {
 }
 
 /**
- * Horizontal field of view (deg) from the 35mm-equivalent focal length.
- * The 35mm frame has a 43.27 mm diagonal; its long/short sides follow the image aspect,
- * and the image width maps to the long side for landscape, the short side for portrait.
+ * Horizontal field of view (deg) of a width x height image from the 35mm-equivalent focal
+ * length. The equivalent maps the 43.27 mm diagonal of 35mm film onto the diagonal of the
+ * frame the camera recorded, which need not be this image: phones keep the sensor's value
+ * and its EXIF pixel dimensions (ExifImageWidth/Height) on stills cropped to 16:9, and
+ * editors crop or resize without updating either. Give that frame as frameW x frameH; the
+ * image is taken to be a centred crop of it, scaled so that it spans the frame along one
+ * axis. Without a frame (or with an unusable one) the image itself is the frame.
  */
-export function hfovFrom35mm(f35, width, height) {
-  const diag = Math.hypot(36, 24);
-  const a = Math.max(width, height) / Math.min(width, height);
-  const long = (diag * a) / Math.hypot(1, a);
-  const short = diag / Math.hypot(1, a);
-  const w = width >= height ? long : short;
-  return (2 * Math.atan(w / (2 * f35))) / DEG;
+export function hfovFrom35mm(f35, width, height, frameW, frameH) {
+  let fw = frameW > 0 && frameH > 0 ? frameW : width;
+  let fh = frameW > 0 && frameH > 0 ? frameH : height;
+  // The EXIF dimensions may be those of the stored image before the orientation tag rotates it.
+  if (fw !== fh && width !== height && (fw > fh) !== (width > height)) [fw, fh] = [fh, fw];
+  const scale = Math.max(width / fw, height / fh); // image px per frame px
+  const fPx = (f35 * Math.hypot(fw, fh) * scale) / Math.hypot(36, 24);
+  return (2 * Math.atan(width / (2 * fPx))) / DEG;
 }
 
 /** Colour for a distance in metres: warm (near) to cool (far), log scale 0.5 km .. 50 km. */

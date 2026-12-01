@@ -98,13 +98,38 @@ impl Intrinsics {
     }
 
     /// From a 35 mm-equivalent focal length (defined on the 43.27 mm diagonal),
-    /// with the principal point at the image centre.
+    /// with the principal point at the image centre. The image is its own frame; see
+    /// [`Self::from_35mm_equivalent_of_frame`] when the EXIF names another one.
     pub fn from_35mm_equivalent(f35: f64, width: u32, height: u32) -> Self {
-        let diag_px = (width as f64).hypot(height as f64);
-        let f = f35 * diag_px / 36f64.hypot(24.0);
+        Self::from_35mm_equivalent_of_frame(f35, width, height, None)
+    }
+
+    /// From a 35 mm-equivalent focal length that refers to a recorded `frame` (w, h px)
+    /// other than this `width` x `height` image. Phones keep the sensor's equivalent and
+    /// EXIF pixel dimensions on stills cropped to 16:9, and editors crop or resize
+    /// without updating either. The image is taken to be a centred crop of the frame,
+    /// scaled so that it spans the frame along one axis; a frame given in the other
+    /// orientation (before EXIF rotation) is turned to match. `None`, or a frame with a
+    /// zero side, means the image is the frame.
+    pub fn from_35mm_equivalent_of_frame(
+        f35: f64,
+        width: u32,
+        height: u32,
+        frame: Option<(u32, u32)>,
+    ) -> Self {
+        let (w, h) = (width as f64, height as f64);
+        let (mut fw, mut fh) = match frame {
+            Some((a, b)) if a > 0 && b > 0 => (a as f64, b as f64),
+            _ => (w, h),
+        };
+        if fw != fh && w != h && (fw > fh) != (w > h) {
+            std::mem::swap(&mut fw, &mut fh);
+        }
+        let scale = (w / fw).max(h / fh);
+        let f = f35 * fw.hypot(fh) * scale / 36f64.hypot(24.0);
         Self {
             refine_focal: true,
-            ..Self::pinhole(f, f, width as f64 / 2.0, height as f64 / 2.0)
+            ..Self::pinhole(f, f, w / 2.0, h / 2.0)
         }
     }
 
