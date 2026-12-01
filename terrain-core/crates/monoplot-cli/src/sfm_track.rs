@@ -34,7 +34,7 @@ pub struct Args {
     #[arg(long, default_value_t = 40)]
     cell: usize,
     /// Pyramid levels above full resolution.
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 2)]
     levels: usize,
     /// Half-width of the tracking window (px).
     #[arg(long, default_value_t = 7)]
@@ -143,68 +143,23 @@ fn klt(a: &[Gray], b: &[Gray], p: [f32; 2], q: [f32; 2], half: i32) -> Option<([
     let s = (1 << top) as f32;
     let mut d = [(q[0] - p[0]) / s, (q[1] - p[1]) / s];
     let n = ((2 * half + 1) * (2 * half + 1)) as usize;
-    let mut tpl = Vec::with_capacity(n);
-    let mut gx = Vec::with_capacity(n);
-    let mut gy = Vec::with_capacity(n);
+    let mut tpl = Template::empty(n);
+    let mut buf = Vec::with_capacity(n + 4 * (2 * half as usize + 3));
     let mut err = 0f32;
     for l in (0..=top).rev() {
         let s = (1 << l) as f32;
         let (px, py) = (p[0] / s, p[1] / s);
-        let (ia, ib) = (&a[l], &b[l]);
-        tpl.clear();
-        gx.clear();
-        gy.clear();
-        let (mut gxx, mut gxy, mut gyy) = (0f32, 0f32, 0f32);
-        for j in -half..=half {
-            for i in -half..=half {
-                let (x, y) = (px + i as f32, py + j as f32);
-                let t = ia.at(x, y);
-                let dx = 0.5 * (ia.at(x + 1.0, y) - ia.at(x - 1.0, y));
-                let dy = 0.5 * (ia.at(x, y + 1.0) - ia.at(x, y - 1.0));
-                tpl.push(t);
-                gx.push(dx);
-                gy.push(dy);
-                gxx += dx * dx;
-                gxy += dx * dy;
-                gyy += dy * dy;
-            }
-        }
+        tpl.fill(&a[l], [px, py], half, &mut buf);
+        let [gxx, gxy, gyy] = tpl.g;
         let det = gxx * gyy - gxy * gxy;
         let tr = gxx + gyy;
         let min_eig = 0.5 * (tr - (tr * tr - 4.0 * det).max(0.0).sqrt()) / n as f32;
         if min_eig < 1e-2 {
             return None;
         }
-        let tmean = tpl.iter().sum::<f32>() / n as f32;
-        for _ in 0..30 {
-            let (cx, cy) = (px + d[0], py + d[1]);
-            if cx < 1.0 || cy < 1.0 || cx > (ib.w - 2) as f32 || cy > (ib.h - 2) as f32 {
-                return None;
-            }
-            let mut warped = Vec::with_capacity(n);
-            for j in -half..=half {
-                for i in -half..=half {
-                    warped.push(ib.at(cx + i as f32, cy + j as f32));
-                }
-            }
-            let wmean = warped.iter().sum::<f32>() / n as f32;
-            let (mut bx, mut by) = (0f32, 0f32);
-            err = 0.0;
-            for k in 0..n {
-                let e = (warped[k] - wmean) - (tpl[k] - tmean);
-                bx += e * gx[k];
-                by += e * gy[k];
-                err += e.abs();
-            }
-            err /= n as f32;
-            let ddx = -(gyy * bx - gxy * by) / det;
-            let ddy = -(gxx * by - gxy * bx) / det;
-            d[0] += ddx;
-            d[1] += ddy;
-            if ddx * ddx + ddy * ddy < 1e-4 {
-                break;
-            }
-        }
+        let (c, e) = tpl.align(&b[l], [px + d[0], py + d[1]], half, 30, true, &mut buf)?;
+        err = e;
+        d = [c[0] - px, c[1] - py];
         if l > 0 {
             d = [2.0 * d[0], 2.0 * d[1]];
         }
@@ -218,8 +173,84 @@ fn klt(a: &[Gray], b: &[Gray], p: [f32; 2], q: [f32; 2], half: i32) -> Option<([
     Some((r, err))
 }
 
+const LANES: usize = 8;
+
+/// Sum with `LANES` independent accumulators, so the loop vectorizes.
+fn lane_sum(v: &[f32]) -> f32 {
+    let mut acc = [0f32; LANES];
+    let mut it = v.chunks_exact(LANES);
+    for c in &mut it {
+        for l in 0..LANES {
+            acc[l] += c[l];
+        }
+    }
+    acc.iter().sum::<f32>() + it.remainder().iter().sum::<f32>()
+}
+
+/// For the residuals e = w - t - off: (Σ e·gx, Σ e·gy, Σ |e|), with `LANES` accumulators.
+fn residual_sums(w: &[f32], t: &[f32], gx: &[f32], gy: &[f32], off: f32) -> (f32, f32, f32) {
+    let n = t.len();
+    let (w, gx, gy) = (&w[..n], &gx[..n], &gy[..n]);
+    let (mut sx, mut sy, mut sa) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+    let full = n / LANES * LANES;
+    for k0 in (0..full).step_by(LANES) {
+        for l in 0..LANES {
+            let k = k0 + l;
+            let e = w[k] - t[k] - off;
+            sx[l] += e * gx[k];
+            sy[l] += e * gy[k];
+            sa[l] += e.abs();
+        }
+    }
+    let (mut bx, mut by, mut ba) = (
+        sx.iter().sum::<f32>(),
+        sy.iter().sum::<f32>(),
+        sa.iter().sum::<f32>(),
+    );
+    for k in full..n {
+        let e = w[k] - t[k] - off;
+        bx += e * gx[k];
+        by += e * gy[k];
+        ba += e.abs();
+    }
+    (bx, by, ba)
+}
+
+/// Samples the (2r+1)² patch centred at `c` (pixel centres at integers) into `out`, row-major.
+/// Every sample has the same sub-pixel offset, so away from the border the bilinear weights are
+/// shared and the rows are read contiguously.
+fn sample_patch(img: &Gray, c: [f32; 2], r: i32, out: &mut Vec<f32>) {
+    let m = (2 * r + 1) as usize;
+    out.resize(m * m, 0.0);
+    let (fx, fy) = (c[0].floor(), c[1].floor());
+    let (ax, ay) = (c[0] - fx, c[1] - fy);
+    let (x0, y0) = (fx as isize - r as isize, fy as isize - r as isize);
+    if x0 >= 0 && y0 >= 0 && x0 as usize + m < img.w && y0 as usize + m < img.h {
+        let (bx, by) = (1.0 - ax, 1.0 - ay);
+        for (j, o) in out.chunks_exact_mut(m).enumerate() {
+            let row = (y0 as usize + j) * img.w + x0 as usize;
+            let ra = &img.d[row..row + m + 1];
+            let rb = &img.d[row + img.w..row + img.w + m + 1];
+            for i in 0..m {
+                let a = ra[i] * bx + ra[i + 1] * ax;
+                let b = rb[i] * bx + rb[i + 1] * ax;
+                o[i] = a * by + b * ay;
+            }
+        }
+    } else {
+        let mut k = 0;
+        for j in -r..=r {
+            for i in -r..=r {
+                out[k] = img.at(c[0] + i as f32, c[1] + j as f32);
+                k += 1;
+            }
+        }
+    }
+}
+
 /// Keypoints on pyramid level 1: the strongest per `cell` px cell, skipping occupied and
-/// masked cells. Returns full-resolution positions.
+/// masked cells (occupied cells are not scored, so the quality floor is relative to the free
+/// cells). Returns full-resolution positions.
 fn detect(
     pyr: &[Gray],
     cell: usize,
@@ -231,16 +262,18 @@ fn detect(
     let g = &pyr[1];
     let (w, h) = (g.w, g.h);
     let margin = 12usize;
+    let cl = cell / 2; // cell size on level 1
+    let cw = w.div_ceil(cl);
+    let want = |x: usize, y: usize| !occupied[(y / cl) * cw + x / cl];
     let (score, offset) = match detector {
-        Detector::ShiTomasi => (shi_tomasi(g, margin), None),
+        Detector::ShiTomasi => (shi_tomasi(g, margin, &want), None),
         Detector::Saddle => {
-            let (s, o) = saddle(g, margin);
+            let (s, o) = saddle(g, margin, &want);
             (s, Some(o))
         }
     };
     let floor = quality * score.iter().cloned().fold(0f32, f32::max);
-    let cl = cell / 2; // cell size on level 1
-    let (cw, ch) = (w.div_ceil(cl), h.div_ceil(cl));
+    let ch = h.div_ceil(cl);
     let mut best: Vec<(f32, usize)> = vec![(floor, usize::MAX); cw * ch];
     for y in margin..h - margin {
         for x in margin..w - margin {
@@ -272,89 +305,112 @@ fn detect(
 /// Saddle score on a [1 4 6 4 1]/16-blurred copy of `g`: -det(H) where the Hessian determinant
 /// is negative (0 elsewhere), and each pixel's sub-pixel offset to the gradient zero, -H⁻¹∇I.
 /// Pixels whose saddle centre lies more than 0.5 px away score 0 (a neighbour holds it).
-fn saddle(g: &Gray, margin: usize) -> (Vec<f32>, Vec<[f32; 2]>) {
+fn saddle(
+    g: &Gray,
+    margin: usize,
+    want: &(dyn Fn(usize, usize) -> bool + Sync),
+) -> (Vec<f32>, Vec<[f32; 2]>) {
     let (w, h) = (g.w, g.h);
     let k = [1.0, 4.0, 6.0, 4.0, 1.0];
     let mut t = vec![0f32; w * h];
-    for y in 0..h {
+    t.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let mut acc = 0.0;
             for (i, kv) in k.iter().enumerate() {
                 acc += kv * g.px(x as isize + i as isize - 2, y as isize);
             }
-            t[y * w + x] = acc / 16.0;
+            row[x] = acc / 16.0;
         }
-    }
+    });
     let mut b = vec![0f32; w * h];
-    for y in 0..h {
+    b.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let mut acc = 0.0;
             for (i, kv) in k.iter().enumerate() {
                 let yy = (y as isize + i as isize - 2).clamp(0, h as isize - 1) as usize;
                 acc += kv * t[yy * w + x];
             }
-            b[y * w + x] = acc / 16.0;
+            row[x] = acc / 16.0;
         }
-    }
+    });
     let mut score = vec![0f32; w * h];
     let mut off = vec![[0f32; 2]; w * h];
-    for y in margin..h - margin {
-        for x in margin..w - margin {
-            let p = |dx: isize, dy: isize| {
-                b[(y as isize + dy) as usize * w + (x as isize + dx) as usize]
-            };
-            let c = p(0, 0);
-            let (gx, gy) = (0.5 * (p(1, 0) - p(-1, 0)), 0.5 * (p(0, 1) - p(0, -1)));
-            let hxx = p(1, 0) - 2.0 * c + p(-1, 0);
-            let hyy = p(0, 1) - 2.0 * c + p(0, -1);
-            let hxy = 0.25 * (p(1, 1) - p(1, -1) - p(-1, 1) + p(-1, -1));
-            let det = hxx * hyy - hxy * hxy;
-            if det >= 0.0 {
-                continue;
+    score
+        .par_chunks_mut(w)
+        .zip(off.par_chunks_mut(w))
+        .enumerate()
+        .filter(|(y, _)| *y >= margin && *y < h - margin)
+        .for_each(|(y, (srow, orow))| {
+            for x in margin..w - margin {
+                if !want(x, y) {
+                    continue;
+                }
+                let p = |dx: isize, dy: isize| {
+                    b[(y as isize + dy) as usize * w + (x as isize + dx) as usize]
+                };
+                let c = p(0, 0);
+                let (gx, gy) = (0.5 * (p(1, 0) - p(-1, 0)), 0.5 * (p(0, 1) - p(0, -1)));
+                let hxx = p(1, 0) - 2.0 * c + p(-1, 0);
+                let hyy = p(0, 1) - 2.0 * c + p(0, -1);
+                let hxy = 0.25 * (p(1, 1) - p(1, -1) - p(-1, 1) + p(-1, -1));
+                let det = hxx * hyy - hxy * hxy;
+                if det >= 0.0 {
+                    continue;
+                }
+                let dx = -(hyy * gx - hxy * gy) / det;
+                let dy = -(hxx * gy - hxy * gx) / det;
+                if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                    continue;
+                }
+                srow[x] = -det;
+                orow[x] = [dx, dy];
             }
-            let dx = -(hyy * gx - hxy * gy) / det;
-            let dy = -(hxx * gy - hxy * gx) / det;
-            if dx.abs() > 0.5 || dy.abs() > 0.5 {
-                continue;
-            }
-            score[y * w + x] = -det;
-            off[y * w + x] = [dx, dy];
-        }
-    }
+        });
     (score, off)
 }
 
 /// Shi–Tomasi score: min eigenvalue of the structure tensor from Sobel gradients summed over a
 /// 5x5 box.
-fn shi_tomasi(g: &Gray, margin: usize) -> Vec<f32> {
+fn shi_tomasi(g: &Gray, margin: usize, want: &(dyn Fn(usize, usize) -> bool + Sync)) -> Vec<f32> {
     let (w, h) = (g.w, g.h);
     let mut ix = vec![0f32; w * h];
     let mut iy = vec![0f32; w * h];
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let p = |dx: isize, dy: isize| g.px(x as isize + dx, y as isize + dy);
-            ix[y * w + x] =
-                (p(1, -1) + 2.0 * p(1, 0) + p(1, 1)) - (p(-1, -1) + 2.0 * p(-1, 0) + p(-1, 1));
-            iy[y * w + x] =
-                (p(-1, 1) + 2.0 * p(0, 1) + p(1, 1)) - (p(-1, -1) + 2.0 * p(0, -1) + p(1, -1));
-        }
-    }
+    ix.par_chunks_mut(w)
+        .zip(iy.par_chunks_mut(w))
+        .enumerate()
+        .filter(|(y, _)| *y >= 1 && *y < h - 1)
+        .for_each(|(y, (rx, ry))| {
+            for x in 1..w - 1 {
+                let p = |dx: isize, dy: isize| g.px(x as isize + dx, y as isize + dy);
+                rx[x] =
+                    (p(1, -1) + 2.0 * p(1, 0) + p(1, 1)) - (p(-1, -1) + 2.0 * p(-1, 0) + p(-1, 1));
+                ry[x] =
+                    (p(-1, 1) + 2.0 * p(0, 1) + p(1, 1)) - (p(-1, -1) + 2.0 * p(0, -1) + p(1, -1));
+            }
+        });
     let r = 2usize;
     let mut score = vec![0f32; w * h];
-    for y in margin..h - margin {
-        for x in margin..w - margin {
-            let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
-            for yy in y - r..=y + r {
-                for xx in x - r..=x + r {
-                    let (gx, gy) = (ix[yy * w + xx], iy[yy * w + xx]);
-                    a += gx * gx;
-                    b += gx * gy;
-                    c += gy * gy;
+    score
+        .par_chunks_mut(w)
+        .enumerate()
+        .filter(|(y, _)| *y >= margin && *y < h - margin)
+        .for_each(|(y, row)| {
+            for x in margin..w - margin {
+                if !want(x, y) {
+                    continue;
                 }
+                let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
+                for yy in y - r..=y + r {
+                    for xx in x - r..=x + r {
+                        let (gx, gy) = (ix[yy * w + xx], iy[yy * w + xx]);
+                        a += gx * gx;
+                        b += gx * gy;
+                        c += gy * gy;
+                    }
+                }
+                row[x] = 0.5 * (a + c - ((a - c).powi(2) + 4.0 * b * b).sqrt());
             }
-            score[y * w + x] = 0.5 * (a + c - ((a - c).powi(2) + 4.0 * b * b).sqrt());
-        }
-    }
+        });
     score
 }
 
@@ -375,28 +431,60 @@ struct Template {
 }
 
 impl Template {
+    fn empty(n: usize) -> Self {
+        Self {
+            t: Vec::with_capacity(n),
+            gx: Vec::with_capacity(n),
+            gy: Vec::with_capacity(n),
+            g: [0.0; 3],
+            mean: 0.0,
+        }
+    }
+
     fn new(img: &Gray, p: [f32; 2], half: i32) -> Self {
-        let (mut t, mut gx, mut gy) = (Vec::new(), Vec::new(), Vec::new());
+        let n = ((2 * half + 1) * (2 * half + 1)) as usize;
+        let mut t = Self::empty(n);
+        t.fill(img, p, half, &mut Vec::new());
+        t
+    }
+
+    /// Samples the patch at `p` with central-difference gradients (from one patch one pixel
+    /// wider on each side).
+    fn fill(&mut self, img: &Gray, p: [f32; 2], half: i32, buf: &mut Vec<f32>) {
+        sample_patch(img, p, half + 1, buf);
+        let m = (2 * half + 3) as usize;
+        let k = (2 * half + 1) as usize;
+        self.t.clear();
+        self.gx.clear();
+        self.gy.clear();
         let mut g = [0f32; 3];
-        for j in -half..=half {
-            for i in -half..=half {
-                let (x, y) = (p[0] + i as f32, p[1] + j as f32);
-                let dx = 0.5 * (img.at(x + 1.0, y) - img.at(x - 1.0, y));
-                let dy = 0.5 * (img.at(x, y + 1.0) - img.at(x, y - 1.0));
-                t.push(img.at(x, y));
-                gx.push(dx);
-                gy.push(dy);
+        for j in 1..=k {
+            for i in 1..=k {
+                let dx = 0.5 * (buf[j * m + i + 1] - buf[j * m + i - 1]);
+                let dy = 0.5 * (buf[(j + 1) * m + i] - buf[(j - 1) * m + i]);
+                self.t.push(buf[j * m + i]);
+                self.gx.push(dx);
+                self.gy.push(dy);
                 g[0] += dx * dx;
                 g[1] += dx * dy;
                 g[2] += dy * dy;
             }
         }
-        let mean = t.iter().sum::<f32>() / t.len() as f32;
-        Self { t, gx, gy, g, mean }
+        self.g = g;
+        self.mean = self.t.iter().sum::<f32>() / self.t.len() as f32;
     }
 
-    /// Lucas–Kanade on one level from `q`: the position in `img` matching the template.
-    fn refine(&self, img: &Gray, q: [f32; 2], half: i32) -> Option<([f32; 2], f32)> {
+    /// Lucas–Kanade on one level from `q`: the position in `img` matching the template, and the
+    /// final mean absolute error. With `bounded`, fails once the window centre leaves the image.
+    fn align(
+        &self,
+        img: &Gray,
+        q: [f32; 2],
+        half: i32,
+        iters: usize,
+        bounded: bool,
+        buf: &mut Vec<f32>,
+    ) -> Option<([f32; 2], f32)> {
         let n = self.t.len();
         let [gxx, gxy, gyy] = self.g;
         let det = gxx * gyy - gxy * gxy;
@@ -405,25 +493,19 @@ impl Template {
         }
         let mut c = q;
         let mut err = 0f32;
-        let mut warped = vec![0f32; n];
-        for _ in 0..20 {
-            let mut k = 0;
-            for j in -half..=half {
-                for i in -half..=half {
-                    warped[k] = img.at(c[0] + i as f32, c[1] + j as f32);
-                    k += 1;
-                }
+        for _ in 0..iters {
+            if bounded
+                && (c[0] < 1.0
+                    || c[1] < 1.0
+                    || c[0] > (img.w - 2) as f32
+                    || c[1] > (img.h - 2) as f32)
+            {
+                return None;
             }
-            let wmean = warped.iter().sum::<f32>() / n as f32;
-            let (mut bx, mut by) = (0f32, 0f32);
-            err = 0.0;
-            for k in 0..n {
-                let e = (warped[k] - wmean) - (self.t[k] - self.mean);
-                bx += e * self.gx[k];
-                by += e * self.gy[k];
-                err += e.abs();
-            }
-            err /= n as f32;
+            sample_patch(img, c, half, buf);
+            let off = lane_sum(buf) / n as f32 - self.mean;
+            let (bx, by, ea) = residual_sums(buf, &self.t, &self.gx, &self.gy, off);
+            err = ea / n as f32;
             let ddx = -(gyy * bx - gxy * by) / det;
             let ddy = -(gxx * by - gxy * bx) / det;
             c[0] += ddx;
@@ -433,6 +515,11 @@ impl Template {
             }
         }
         Some((c, err))
+    }
+
+    /// Lucas–Kanade on full resolution from `q` (see `align`).
+    fn refine(&self, img: &Gray, q: [f32; 2], half: i32) -> Option<([f32; 2], f32)> {
+        self.align(img, q, half, 20, false, &mut Vec::new())
     }
 }
 
@@ -499,9 +586,25 @@ pub fn run(a: Args) -> Res<()> {
     .collect();
     let mut load_s = 0.0;
     let mut track_s = 0.0;
-    for (k, name) in names.iter().enumerate().skip(1) {
+    let mut detect_s = 0.0;
+    // Decode frames and build pyramids on a separate thread, ahead of the tracking.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<Gray>, String>>(2);
+    {
+        let (dir, levels, rest) = (a.frames.clone(), a.levels, names[1..].to_vec());
+        std::thread::spawn(move || {
+            for n in rest {
+                let p = load_gray(&dir.join(&n))
+                    .map(|g| pyramid(g, levels))
+                    .map_err(|e| e.to_string());
+                if tx.send(p).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    for k in 1..names.len() {
         let tl = Instant::now();
-        let next = load(name)?;
+        let next = rx.recv().map_err(|_| "frame loader stopped")??;
         load_s += tl.elapsed().as_secs_f64();
         let tt = Instant::now();
         let (fb_max, err_max, half) = (a.fb_max as f32, a.err_max, a.half);
@@ -543,6 +646,7 @@ pub fn run(a: Args) -> Res<()> {
                 })
                 .collect()
         });
+        let td = Instant::now();
         let mut occupied = vec![false; cw * ch];
         for (t, m) in tracks.iter_mut().zip(moved) {
             match m {
@@ -553,13 +657,14 @@ pub fn run(a: Args) -> Res<()> {
                 None => t.alive = false,
             }
         }
-        for p in detect(&next, a.cell, &occupied, &masks, a.quality, a.detector) {
+        for p in pool.install(|| detect(&next, a.cell, &occupied, &masks, a.quality, a.detector)) {
             tracks.push(Track {
                 obs: vec![(k, p)],
                 alive: true,
                 anchor: (a.anchor_max > 0.0).then(|| Template::new(&next[0], p, a.half)),
             });
         }
+        detect_s += td.elapsed().as_secs_f64();
         track_s += tt.elapsed().as_secs_f64();
         prev = next;
     }
@@ -578,7 +683,7 @@ pub fn run(a: Args) -> Res<()> {
     let q = |f: f64| lens[((lens.len() - 1) as f64 * f) as usize];
     let full = lens.iter().filter(|&&l| l == names.len()).count();
     eprintln!(
-        "{} frames {w}x{h}: {} tracks (len median {}, p90 {}, {} span all frames); load {load_s:.1} s, track {track_s:.1} s, total {:.1} s",
+        "{} frames {w}x{h}: {} tracks (len median {}, p90 {}, {} span all frames); load {load_s:.1} s, track {track_s:.1} s (detect {detect_s:.1} s), total {:.1} s",
         names.len(),
         kept.len(),
         q(0.5),
