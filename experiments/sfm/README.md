@@ -15,10 +15,17 @@ along a straight path in an arbitrary scaled, rotated frame.
 
 - Synthetic, exact points, 3 km search: the pose is recovered exactly, also off the search grid
   (yaw 83.3, pitch -27.7, roll 14, offset 600 m): cost 0.02 vs 68 for the next basin.
-- Real IMG_3099 (89 frames) and IMG_3147 (49 frames): no good fit anywhere. Median |misfit|
-  11-18 m, only ~45% of points within 10 m, several basins with similar cost, the best 1.5-3 km
-  from 3099's 29 m GPS fix, at any heading (full 360 search). Fixing f = 1442 px and k1 = 0
-  (re-extracted, ba_refine off) changes nothing, so it is not a radial-distortion bowl.
+- IMG_3147 (49 frames, f = 1442 px and k1 = 0 fixed) fits well once all headings are searched:
+  median |misfit| 3.1 m, 80% of points within 10 m, 94% within 30 m (r3147-all: 3 km radius,
+  360 search, cost 13.6 vs 49.7 for the next basin). Frame 1: yaw 175.1, pitch -10.9, roll 2.6,
+  885 m ASL, 198 m AGL, 51 m/s (99 kn, inside the true 90-120 kn). It matches the user's manual
+  single-photo fit (yaw 174.4, pitch -10.0, roll 0.7, 889 m) and the skyline overlay lines up.
+  The last frame is 40 m from the HEIC's GPS fix; the compass tag (57.2 mag) was off by ~118.
+  Residuals are flat (|mean| < 1.5 m) by row, column and distance out to 2 km; points beyond
+  4 km (264 of 25k) are biased +184 m. The earlier 3147 "failures" searched only 72 ± 25.
+- IMG_3099 (89 frames) still has no good fit, even with the full 360 search: median |misfit|
+  11-18 m, ~45% within 10 m, several basins with similar cost, the best 1.5-3 km from its 29 m
+  GPS fix.
   `projcheck.mjs` confirms the reader's pose convention against COLMAP's observations.
-- So the real blocks do not have the DEM's shape. Open suspects: Live Photo electronic
-  stabilisation (per-frame warps, not a fixed pinhole), rolling shutter, or the DEM itself.
+- Since 3147 works, rigid-block suspects (stabilisation warps, rolling shutter) are less likely
+  as the general cause. Open for 3099: clouds triangulated as points, or a different problem.
