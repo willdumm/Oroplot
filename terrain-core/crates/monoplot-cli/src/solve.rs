@@ -27,8 +27,8 @@ pub struct Args {
     f35: Option<f64>,
     /// The frame (px) that --f35 refers to, when the image is a crop or resize of it:
     /// EXIF ExifImageWidth,ExifImageHeight (PixelXDimension, PixelYDimension).
-    #[arg(long, value_name = "W,H", value_delimiter = ',', num_args = 2, requires = "f35")]
-    f35_frame: Option<Vec<u32>>,
+    #[arg(long, value_name = "W,H", value_parser = parse_size, requires = "f35")]
+    f35_frame: Option<(u32, u32)>,
     /// Camera image width in px (default: the photo's or the mask's).
     #[arg(long)]
     width: Option<u32>,
@@ -53,6 +53,13 @@ pub struct Args {
     /// Output `CameraParams` JSON.
     #[arg(long)]
     out: PathBuf,
+}
+
+/// "W,H" in pixels.
+fn parse_size(s: &str) -> Result<(u32, u32), String> {
+    let (w, h) = s.split_once(',').ok_or("expected W,H")?;
+    let px = |v: &str| v.trim().parse::<u32>().map_err(|e| format!("{v}: {e}"));
+    Ok((px(w)?, px(h)?))
 }
 
 pub fn run(a: Args) -> Res<()> {
@@ -83,7 +90,7 @@ pub fn run(a: Args) -> Res<()> {
             f,
             width,
             height,
-            a.f35_frame.as_deref().map(|v| (v[0], v[1])),
+            a.f35_frame,
         ),
         (None, None) => return Err("give --intrinsics FILE or --f35 MM".into()),
     };
