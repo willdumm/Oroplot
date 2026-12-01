@@ -62,9 +62,33 @@ pub struct Args {
     /// Also write a shaded-relief map of the DEM grid (lakes in blue, 1 km grid, prior in red).
     #[arg(long)]
     map: bool,
+    /// Distinct grid-search basins to prescreen with a short LM on the blurred levels.
+    #[arg(long, default_value_t = 300)]
+    prescreen: usize,
+    /// Prescreened basins to refine fully.
+    #[arg(long, default_value_t = 24)]
+    seeds: usize,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
+}
+
+/// Best `max` candidates (sorted by cost) with no better one within `dist` m and `dyaw` degrees.
+fn distinct(sorted: Vec<Candidate>, dist: f64, dyaw: f64, max: usize) -> Vec<Candidate> {
+    let mut kept: Vec<Candidate> = Vec::new();
+    for c in sorted {
+        let near = kept.iter().any(|s| {
+            let dy = (s.yaw - c.yaw).rem_euclid(360.0);
+            (s.east - c.east).hypot(s.north - c.north) < dist && dy.min(360.0 - dy) < dyaw
+        });
+        if !near {
+            kept.push(c);
+        }
+        if kept.len() >= max {
+            break;
+        }
+    }
+    kept
 }
 
 // ---------------------------------------------------------------- COLMAP
@@ -602,28 +626,58 @@ pub fn run(a: Args) -> Res<()> {
     });
     let evaluated = found.len();
     found.sort_by(|p, q| p.cost.total_cmp(&q.cost));
-    // Distinct basins: drop candidates near a better one.
-    let mut seeds: Vec<Candidate> = Vec::new();
-    for c in found {
-        let near = seeds.iter().any(|s| {
-            (s.east - c.east).hypot(s.north - c.north) < 600.0 && (s.yaw - c.yaw).abs() < 12.0
-        });
-        if !near {
-            seeds.push(c);
-        }
-        if seeds.len() >= 24 {
-            break;
-        }
-    }
+    let basins = distinct(found, 600.0, 12.0, a.prescreen);
     eprintln!(
-        "search: {evaluated} poses in {:.1} s; best cost {:.1} m",
+        "search: {evaluated} poses in {:.1} s; {} basins, best cost {:.1} m",
+        t0.elapsed().as_secs_f64(),
+        basins.len(),
+        basins[0].cost
+    );
+
+    // ---- prescreen: a short LM on the two blurred levels with few points.
+    // The grid score on the 300 m blur alone ranks the true basin of a real block
+    // behind dozens of false ones; a few LM steps separate them.
+    let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
+    let quick_pts = subsample(&block.pts, 500);
+    let quick_opts = LmOptions {
+        max_iters: 15,
+        rel_tol: 1e-5,
+        ..LmOptions::default()
+    };
+    let screened: Vec<Candidate> = pool.install(|| {
+        basins
+            .par_iter()
+            .map(|seed| {
+                let mut x = seed.x();
+                let mut cost = f64::INFINITY;
+                for (sigma, g) in &levels[..2] {
+                    let out = minimize(
+                        |v: &DVector<f64>| {
+                            residuals(&block, g, v.as_slice(), sigma / 2.0, &quick_pts)
+                        },
+                        DVector::from_column_slice(&x),
+                        &steps,
+                        &quick_opts,
+                    );
+                    x.copy_from_slice(out.x.as_slice());
+                    cost = out.cost / quick_pts.len() as f64;
+                }
+                Candidate::new(&x, cost)
+            })
+            .collect()
+    });
+    let mut screened = screened;
+    screened.sort_by(|p, q| p.cost.total_cmp(&q.cost));
+    let seeds = distinct(screened, 300.0, 6.0, a.seeds);
+    eprintln!(
+        "prescreen: {} seeds in {:.1} s; best cost {:.1}",
+        seeds.len(),
         t0.elapsed().as_secs_f64(),
         seeds[0].cost
     );
 
     // ---- coarse-to-fine LM from each seed
     let fit_pts = subsample(&block.pts, 4000);
-    let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
     let opts = LmOptions {
         max_iters: 40,
         rel_tol: 1e-7,

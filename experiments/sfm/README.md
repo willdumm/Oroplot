@@ -23,9 +23,19 @@ along a straight path in an arbitrary scaled, rotated frame.
   The last frame is 40 m from the HEIC's GPS fix; the compass tag (57.2 mag) was off by ~118.
   Residuals are flat (|mean| < 1.5 m) by row, column and distance out to 2 km; points beyond
   4 km (264 of 25k) are biased +184 m. The earlier 3147 "failures" searched only 72 ± 25.
-- IMG_3099 (89 frames) still has no good fit, even with the full 360 search: median |misfit|
-  11-18 m, ~45% within 10 m, several basins with similar cost, the best 1.5-3 km from its 29 m
-  GPS fix.
-  `projcheck.mjs` confirms the reader's pose convention against COLMAP's observations.
-- Since 3147 works, rigid-block suspects (stabilisation warps, rolling shutter) are less likely
-  as the general cause. Open for 3099: clouds triangulated as points, or a different problem.
+- IMG_3099 (89 frames) fits well too: median |misfit| 3.2 m, 85% within 10 m, 98% within 30 m.
+  Frame 1: yaw 324.9, pitch -15.1, roll 3.4, 1085 m ASL, 433 m AGL, 61 m/s (119 kn), ~110 m
+  from its GPS fix; the user's manual fit was yaw 323.8, pitch -16.8, roll 4.1, 1039 m.
+  The full search first missed it: on the 300 m blur the grid scores the true basin 20.5 against
+  17.2 for the best false one, so it was not among the 24 refined seeds. Fix: a prescreen keeps
+  300 distinct grid basins, runs a short LM (15 iterations, 500 points) on the 300 m and 100 m
+  levels, and refines the best 24 of those (`--prescreen`, `--seeds`). It costs ~4.5 s. With
+  it the blind 3 km / 360 search finds 3099 (r3099-pre: cost 7.8 vs 31.8 for the next basin),
+  and 3147 (r3147-pre) and syn2 (syn2/reg-pre) still come out as before.
+- `projcheck.mjs` confirms the reader's pose convention against COLMAP's observations.
+- Rigid-block suspects (stabilisation warps, rolling shutter) do not stop a 3 m fit; both
+  earlier failures were search problems (compass prior, then grid ranking).
+- Focal length: COLMAP's f = 1442 px at 1920 px wide is 67.3 deg horizontal. The stills
+  (4032x2268, 26 mm equivalent) overlay correctly at 67.3 deg too, not at the 71.9 deg that
+  the app derives from the 16:9 diagonal: Apple's 35 mm equivalent refers to the 4:3 sensor
+  frame. Affects web/static/geo.js hfovFrom35mm and monoplot camera.rs from_35mm_equivalent.
