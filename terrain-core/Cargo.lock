@@ -409,6 +409,7 @@ dependencies = [
  "geo-util",
  "image",
  "monoplot",
+ "nalgebra",
  "pmtiles-sync",
  "rayon",
  "serde",

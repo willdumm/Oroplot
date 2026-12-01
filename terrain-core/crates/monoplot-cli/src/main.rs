@@ -7,6 +7,8 @@ mod geopose3k;
 mod overlay;
 mod panorama;
 mod render;
+mod sfm;
+mod sfm_synth;
 mod solve;
 mod synth;
 mod synth_photo;
@@ -36,6 +38,10 @@ enum Cmd {
     Render(render::Args),
     /// Project GeoJSON lines and points into a photo.
     Overlay(overlay::Args),
+    /// Register a COLMAP SfM block to the DEM (7-DoF similarity).
+    SfmRegister(sfm::Args),
+    /// Write a synthetic SfM block with a known pose as a COLMAP TXT model.
+    SfmSynth(sfm_synth::Args),
     /// Solve a camera pose from a prior, a skyline and optional correspondences.
     Solve(solve::Args),
     /// Make a synthetic sky mask (and correspondences) from a ground-truth camera.
@@ -52,6 +58,8 @@ fn main() {
         Cmd::Panorama(a) => panorama::run(a),
         Cmd::Render(a) => render::run(a),
         Cmd::Overlay(a) => overlay::run(a),
+        Cmd::SfmRegister(a) => sfm::run(a),
+        Cmd::SfmSynth(a) => sfm_synth::run(a),
         Cmd::Solve(a) => solve::run(a),
         Cmd::SynthPhoto(a) => synth_photo::run(a),
         Cmd::EvalGeopose3k(a) => geopose3k::run(a),

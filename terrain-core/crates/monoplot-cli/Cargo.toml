@@ -19,5 +19,6 @@ clap.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+nalgebra.workspace = true
 rayon.workspace = true
 flate2.workspace = true
