@@ -221,3 +221,13 @@ sites, with its error checked on GeoPose3K. Smaller open items:
 - Fewer residual evaluations: forward differences (`LmOptions::forward`), or analytic
   derivatives (section 4).
 - Prune hypotheses on a coarse score before rendering for each one.
+
+## 6. Skyline hints drawn by hand
+
+The detector locks onto the wrong boundary (a nearer ridge, a cloud edge, a foreground
+object) in about a quarter of photos, which halves orientation success with a known
+position (91% → 50% within 1° yaw). Let the user correct it in the web app: brush over the
+true skyline, mark a stretch as "not skyline", or draw a rough line. Hints could act as
+hard constraints on the detector's DP (forced or forbidden rows per column, as in §1's
+`E_image`), or as a band that limits its search. Measure on GeoPose3K with simulated hints
+(a few strokes taken from the depth-map skyline) for the gain per stroke. Not started.
