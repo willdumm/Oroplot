@@ -7,8 +7,10 @@ mod geopose3k;
 mod overlay;
 mod panorama;
 mod render;
-mod sfm;
+pub(crate) mod sfm;
+mod sfm_ba;
 mod sfm_synth;
+mod sfm_track;
 mod solve;
 mod synth;
 mod synth_photo;
@@ -40,6 +42,10 @@ enum Cmd {
     Overlay(overlay::Args),
     /// Register a COLMAP SfM block to the DEM (7-DoF similarity).
     SfmRegister(sfm::Args),
+    /// Relative bundle adjustment of a clip from sfm-track tracks; writes a COLMAP TXT model.
+    SfmBa(sfm_ba::Args),
+    /// Track features through a video clip's frames (KLT).
+    SfmTrack(sfm_track::Args),
     /// Write a synthetic SfM block with a known pose as a COLMAP TXT model.
     SfmSynth(sfm_synth::Args),
     /// Solve a camera pose from a prior, a skyline and optional correspondences.
@@ -60,6 +66,8 @@ fn main() {
         Cmd::Overlay(a) => overlay::run(a),
         Cmd::SfmRegister(a) => sfm::run(a),
         Cmd::SfmSynth(a) => sfm_synth::run(a),
+        Cmd::SfmTrack(a) => sfm_track::run(a),
+        Cmd::SfmBa(a) => sfm_ba::run(a),
         Cmd::Solve(a) => solve::run(a),
         Cmd::SynthPhoto(a) => synth_photo::run(a),
         Cmd::EvalGeopose3k(a) => geopose3k::run(a),

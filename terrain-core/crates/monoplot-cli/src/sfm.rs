@@ -227,7 +227,7 @@ fn read_model(dir: &Path) -> Res<Model> {
 // ---------------------------------------------------------------- DEM grid
 
 /// Terrain height (ENU up of the surface, m) on a square grid of the local ENU plane.
-struct Grid {
+pub(crate) struct Grid {
     half: f64,
     step: f64,
     n: usize,
@@ -235,7 +235,7 @@ struct Grid {
 }
 
 impl Grid {
-    fn sample(
+    pub(crate) fn sample(
         terrain: &terrain::Terrain,
         frame: &EnuFrame,
         half: f64,
@@ -278,7 +278,7 @@ impl Grid {
     }
 
     /// Gaussian blur with standard deviation `sigma` (m), as three box passes per axis.
-    fn blurred(&self, sigma: f64) -> Self {
+    pub(crate) fn blurred(&self, sigma: f64) -> Self {
         let n = self.n;
         let s = sigma / self.step;
         // Box width w with three passes: variance 3 (w² - 1) / 12 = s².
@@ -317,7 +317,7 @@ impl Grid {
 
     /// Bilinear height at (east, north); `None` outside the grid.
     #[inline]
-    fn at(&self, e: f64, nn: f64) -> Option<f64> {
+    pub(crate) fn at(&self, e: f64, nn: f64) -> Option<f64> {
         let x = (e + self.half) / self.step;
         let y = (nn + self.half) / self.step;
         let last = (self.n - 1) as f64;
