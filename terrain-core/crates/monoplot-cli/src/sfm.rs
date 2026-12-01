@@ -93,6 +93,7 @@ fn distinct(sorted: Vec<Candidate>, dist: f64, dyaw: f64, max: usize) -> Vec<Can
 
 // ---------------------------------------------------------------- COLMAP
 
+#[derive(Clone, Copy, PartialEq)]
 struct ColmapCamera {
     width: u32,
     height: u32,
@@ -104,15 +105,29 @@ struct ColmapCamera {
 
 struct Frame {
     name: String,
+    camera: ColmapCamera,
     /// World-to-camera rotation.
     r: Matrix3<f64>,
     centre: Vector3<f64>,
 }
 
 struct Model {
+    /// The video camera: the one most images use.
     camera: ColmapCamera,
+    /// The video frames, in name order: they define the flight path and its timing.
     frames: Vec<Frame>,
+    /// Images from other cameras (e.g. a Live Photo's still), posed in the same block.
+    extras: Vec<Frame>,
     points: Vec<Vector3<f64>>,
+}
+
+impl Model {
+    fn image(&self, name: &str) -> Option<&Frame> {
+        self.frames
+            .iter()
+            .chain(&self.extras)
+            .find(|f| f.name == name)
+    }
 }
 
 fn data_lines(path: &Path) -> Res<Vec<String>> {
@@ -131,28 +146,30 @@ fn nums(s: &str) -> Res<Vec<f64>> {
 }
 
 fn read_model(dir: &Path) -> Res<Model> {
-    let cams = data_lines(&dir.join("cameras.txt"))?;
-    let line = cams
-        .iter()
-        .find(|l| !l.trim().is_empty())
-        .ok_or("no camera")?;
-    let t: Vec<&str> = line.split_whitespace().collect();
-    if cams.iter().filter(|l| !l.trim().is_empty()).count() != 1 || t[1] != "SIMPLE_RADIAL" {
-        return Err("expected one SIMPLE_RADIAL camera".into());
+    let mut cameras = std::collections::HashMap::new();
+    for l in data_lines(&dir.join("cameras.txt"))? {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        if t.is_empty() {
+            continue;
+        }
+        if t[1] != "SIMPLE_RADIAL" {
+            return Err(format!("camera {}: expected SIMPLE_RADIAL, got {}", t[0], t[1]).into());
+        }
+        let p = nums(&t[2..].join(" "))?;
+        let camera = ColmapCamera {
+            width: p[0] as u32,
+            height: p[1] as u32,
+            f: p[2],
+            cx: p[3],
+            cy: p[4],
+            k1: p[5],
+        };
+        cameras.insert(t[0].to_owned(), camera);
     }
-    let p = nums(&t[2..].join(" "))?;
-    let camera = ColmapCamera {
-        width: p[0] as u32,
-        height: p[1] as u32,
-        f: p[2],
-        cx: p[3],
-        cy: p[4],
-        k1: p[5],
-    };
 
     // images.txt: one pose line then one observation line per image (which may be empty).
     let imgs = data_lines(&dir.join("images.txt"))?;
-    let mut frames = Vec::new();
+    let mut images = Vec::new();
     for l in imgs.iter().step_by(2) {
         let t: Vec<&str> = l.split_whitespace().collect();
         if t.len() < 10 {
@@ -162,13 +179,29 @@ fn read_model(dir: &Path) -> Res<Model> {
         let q = UnitQuaternion::from_quaternion(Quaternion::new(v[0], v[1], v[2], v[3]));
         let r = q.to_rotation_matrix().into_inner();
         let tv = Vector3::new(v[4], v[5], v[6]);
-        frames.push(Frame {
+        let camera = *cameras
+            .get(t[8])
+            .ok_or_else(|| format!("image {}: no camera {}", t[9], t[8]))?;
+        let frame = Frame {
             name: t[9].to_owned(),
+            camera,
             r,
             centre: -(r.transpose() * tv),
-        });
+        };
+        images.push((t[8].to_owned(), frame));
     }
-    frames.sort_by(|a, b| a.name.cmp(&b.name));
+    images.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+    let uses = |id: &String| images.iter().filter(|(c, _)| c == id).count();
+    let video = cameras
+        .keys()
+        .max_by_key(|id| uses(id))
+        .ok_or("no camera")?;
+    let camera = cameras[video];
+    let (frames, extras): (Vec<_>, Vec<_>) = images.into_iter().partition(|(c, _)| c == video);
+    let (frames, extras) = (
+        frames.into_iter().map(|(_, f)| f).collect(),
+        extras.into_iter().map(|(_, f)| f).collect(),
+    );
 
     // Keep well-measured points: low reprojection error, seen in several frames.
     let mut points = Vec::new();
@@ -186,6 +219,7 @@ fn read_model(dir: &Path) -> Res<Model> {
     Ok(Model {
         camera,
         frames,
+        extras,
         points,
     })
 }
@@ -741,35 +775,35 @@ pub fn run(a: Args) -> Res<()> {
     let x = best.result.x();
     let m = block.rotation(&x);
     let names: Vec<String> = if a.frames.is_empty() {
-        vec![
-            model.frames[0].name.clone(),
-            model.frames[nf / 2].name.clone(),
-            model.frames[nf - 1].name.clone(),
+        [
+            &model.frames[0],
+            &model.frames[nf / 2],
+            &model.frames[nf - 1],
         ]
+        .into_iter()
+        .chain(&model.extras)
+        .map(|f| f.name.clone())
+        .collect()
     } else {
         a.frames.clone()
     };
-    let cam = &model.camera;
-    let intrinsics = Intrinsics {
-        distortion: Distortion {
-            k1: cam.k1,
-            ..Distortion::default()
-        },
-        ..Intrinsics::pinhole(cam.f, cam.f, cam.cx, cam.cy)
-    };
     for name in &names {
-        let (i, f) = model
-            .frames
-            .iter()
-            .enumerate()
-            .find(|(_, f)| &f.name == name)
-            .ok_or_else(|| format!("no frame {name}"))?;
-        let pos = block.place(&x, &block.cams[i], &m);
+        let f = model
+            .image(name)
+            .ok_or_else(|| format!("no image {name}"))?;
+        let pos = block.place(&x, &(f.centre - model.frames[0].centre), &m);
         let enu_from_cam = m * f.r.transpose();
+        let cam = &f.camera;
         let params = CameraParams {
             position: frame.enu_to_geodetic(&pos),
             orientation: Orientation::from_enu_from_cam(&enu_from_cam),
-            intrinsics,
+            intrinsics: Intrinsics {
+                distortion: Distortion {
+                    k1: cam.k1,
+                    ..Distortion::default()
+                },
+                ..Intrinsics::pinhole(cam.f, cam.f, cam.cx, cam.cy)
+            },
             width: cam.width,
             height: cam.height,
             refraction_k: geo_util::DEFAULT_REFRACTION_K,
@@ -781,6 +815,7 @@ pub fn run(a: Args) -> Res<()> {
     // Per-point misfits of the best fit, with the point's pixel in the first frame.
     {
         let g = &levels.last().unwrap().1;
+        let cam = &model.camera;
         let mut csv = String::from("u,v,dist_m,resid_m\n");
         for p in &block.pts {
             let c = model.frames[0].r * p;

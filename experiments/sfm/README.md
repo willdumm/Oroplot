@@ -45,3 +45,48 @@ along a straight path in an arbitrary scaled, rotated frame.
   skyline (snow ridges, tens of km) lines up with the photo as well as the near terrain. So
   a still's pose has to come from its own frame; better, register the still into the SfM
   block as an extra image with its own intrinsics.
+- Still in the block (/tank/data/scratch/sfm/still3147: run.sh, ba/ = TXT model, 50 images,
+  0.31 px). `sfm-register` reads several SIMPLE_RADIAL cameras: the camera with the most
+  images is the video (path, timing), the rest are extras, each written with its own
+  intrinsics. BA with intrinsics free gives f ~1417 px and k1 0.022 for both cameras.
+- Freeing focal in BA made the registration worse. With f 1417 the DEM fit of that block
+  (r3147-still) has similar misfit (3.5 m) but pitch -10.06 and 902.5 m, and its skyline sits
+  31-45 px (full res) above the photo's and 0-40 px to the side, uniformly over the 2.5 km and
+  14 km ridges, so the error is in rotation. Point misfit barely separates pitch from altitude
+  over terrain this flat-on: they trade along a valley, and the wrong focal moves the minimum.
+- The skyline settles it (single-photo `solve` on the still, 1080p sky mask, scanning the
+  values `solve` does not free from a skyline alone; focal is freed only with >= 4 control
+  points): skyline rms is lowest at f ~1442 (1.9 px; 2.6 at 1417, 4.4 at 1380); focal and k1
+  trade (1430/0.04 ~ 1442/0.03), but pitch stays within -9.20..-9.35 over all of them. With
+  altitude scanned too, rms is lowest at ~885-895 m (1.37 px at 885), pitch -8.94 to -9.10,
+  yaw 175.57, which is the old fixed-focal frame-44 pose (884 m, pitch -8.92). Full-res
+  residuals at that pose are within about 10 px over the whole skyline.
+- Holding focal at 1442 with k1 free (still3147/ba1442, r3147-still1442) did NOT fix it:
+  still pitch -10.17, 905 m, skyline 46-58 px above the photo. The lever is k1 in BA:
+  focal 1442 and k1 fixed at 0 (still3147/fix-0, r3147-fix-0) gives pitch -8.98, 889 m,
+  misfit 2.94 m; k1 fixed at 0.03 (fix-0.03) gives -10.24, 906 m, misfit 3.48 m; video 0 /
+  still 0.03 (fix-split) gives -9.49, 897 m. A nonzero k1 domes/tilts this narrow-baseline
+  block, and the point misfit (2.9-3.5 m in all variants) cannot tell these poses apart,
+  while their skylines differ by up to 60 px. The video frames are probably already
+  distortion-corrected (stabilisation), so reconstruct them with k1 = 0.
+- What works: the k1 = 0 block's frame-44 pose (884 m, yaw 175.54, pitch -8.92, roll 1.74),
+  projected with the still's own k1 = 0.03, and yaw/roll re-solved from the skyline at that
+  position (yaw +0.14 deg): skyline rms 1.67 px at 1080p; full-res offsets within ~10 px,
+  except the 2.4 km ridge in the right corner (16-26 px, likely a few m of position). The
+  distant peak at the left edge (25 px off with k1 = 0) is now within 5 px.
+
+## Future work: skyline term in sfm-register
+
+Add a residual comparing each frame's sky mask (or a sample of frames, plus any still) with
+the DEM horizon projected through the block pose, alongside the point-height residuals, and
+optionally let it free focal and k1 per camera.
+
+Why: point-height residuals do not pin the block's pitch against its altitude over terrain
+seen at a shallow angle. Above, intrinsics choices moved the registered pitch by 1.3 deg
+and the altitude by 20 m while the median misfit stayed at 2.9-3.5 m; the skyline separated
+them at once (30-60 px). A skyline spanning near (2.5 km) and far (14 km) ridges fixes the
+rotation from the far band and the altitude from near-far parallax, and it would have caught
+both the wrong focal and the k1 doming. Today this check is manual (`solve` on one photo,
+focal and altitude scanned by hand, because `solve` frees focal only with >= 4 control
+points). Not built: the cheap fix (k1 = 0 block, the still's own k1 from its skyline) is
+good enough for IMG_3147.
