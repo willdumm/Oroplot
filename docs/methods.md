@@ -389,6 +389,37 @@ error the floored σ held 90/93 `ctrl1` successes (67/93 without) and 96/120 of 
 cases on dev, 90/90 and 98/118 held out (63/90 and 70/118 without); the misses are wrong places, which the returned places are for. Natively a case
 takes a median 10 s (`ctrl` under 2 s, the location search 26 s).
 
+Summits as control points (bench only; nothing in the solver or the web app). Would
+clicking named peaks, which are easy to find in a photo, replace clicking arbitrary map
+points? The bench (`--ctrl-place summit|summit-below`) takes DEM summits with a prominence
+of at least 50 m within 30 km that are in view and not hidden, 200 m or more from the
+camera: all of them, or (`summit-below`) only those not on the observed skyline (more than
+0.2° from it). The pixel is the summit's projection at the true pose plus 2 px of noise,
+which favours summits, and K points are picked by the farthest-point rule used for mixed
+points. A median of 7 summits per ground photo were visible (3 of 30 had none) and 14 per
+aerial view. Same runs as above (`ctrl1` for K = 1, `ctrl1` with two points for K = 2,
+`ctrl` for K = 3; radius 2500 m, prior 0, 50 and 300 m off, height unknown; dev, n up to
+30, success on horizontal error and yaw), paired on the cases where every placement found K
+points:
+
+| views, K | n | mixed points | summits | summits, below the skyline | summits vs mixed (+/-) |
+|---|---|---|---|---|---|
+| ground, 1 | 23 | 43% | 30% | 39% | 2/5 |
+| ground, 2 | 20 | 70% | 30% | 35% | 2/10 |
+| ground, 3 | 14 | 86% | 21% | 29% | 0/9 |
+| aerial, 1 | 24 | 54% | 42% | 50% | 1/4 |
+| aerial, 2 | 20 | 80% | 45% | 50% | 0/7 |
+| aerial, 3 | 19 | 89% | 26% | 37% | 0/12 |
+
+Against the same cases with no point (`ctrl1` with the point hidden, 37% ground and 50%
+aerial over all 30), summits won and lost about equally (pooled over K = 1-3: ground 9 and
+6, aerial 10 and 10). The summits' horizontal error stays at a median of 40-50 m whatever K
+is, against 6-12 m for mixed points from K = 2. A summit is kilometres away and close to
+the skyline, so it repeats what the skyline already says about the orientation, and 2 px
+there is tens of metres. Mixed points include near terrain, which fixes the position. A
+labelled-peaks layer would help a user find the orientation, not the position; held-out
+runs were not made.
+
 ## 6. Session, projection and occlusion (`monoplot/src/session.rs`, `project.rs`)
 
 - `Session` keeps the terrain, prior, panoramas, control points and latest solution, so

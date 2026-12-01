@@ -192,8 +192,12 @@ every result.
    the angle the two points subtend and the roll from the second point. `ctrl` scans the
    locus with the skyline when the height is given.
 3. **K = 1 with the point in the search from the start (done; `ctrl1`, methods.md §5).**
-4. **Evidence independent of the skyline**, at any K: interior summits, clicked labelled
-   peaks. Not started.
+4. **Evidence independent of the skyline: summits as points (tested; methods.md §5).**
+   Summits clicked as control points did no better than no point (bench, dev): they are far
+   away and near the skyline, so they fix the orientation the skyline already gives, and the
+   position only to 40-50 m. Points on near terrain are what fix the position. Still open:
+   evidence that is truly independent of the skyline, such as near-field surfaces from
+   several photos (see the multi-photo topic).
 5. **A skyline weight that falls with K (done; methods.md §5, `balance_skyline`).** The
    skyline σ is doubled while the joint solution conflicts with points that determine the
    pose: +13 points on the ground with 3 points, never worse. The score that ranks the
