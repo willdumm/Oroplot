@@ -39,3 +39,9 @@ along a straight path in an arbitrary scaled, rotated frame.
   (4032x2268, 26 mm equivalent) overlay correctly at 67.3 deg too, not at the 71.9 deg that
   the app derives from the 16:9 diagonal: Apple's 35 mm equivalent refers to the 4:3 sensor
   frame. Affects web/static/geo.js hfovFrom35mm and monoplot camera.rs from_35mm_equivalent.
+- The still is not the last video frame: by image similarity it is frame 44 of 49 for 3147.
+  The camera rolls ~0.7 deg between frames 44 and 49, which at the still's left edge (2016 px
+  off centre at full size) is ~25 px. With frame 44's pose and the 67.3 deg FOV, the far
+  skyline (snow ridges, tens of km) lines up with the photo as well as the near terrain. So
+  a still's pose has to come from its own frame; better, register the still into the SfM
+  block as an extra image with its own intrinsics.
