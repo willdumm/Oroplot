@@ -1,7 +1,7 @@
 //! `sfm-track`: frame-to-frame feature tracks for a short video clip.
 //!
-//! Pyramidal Lucas–Kanade (KLT) on grayscale frames. Shi–Tomasi corners are
-//! detected one per grid cell and refilled each frame wherever a cell has no
+//! Pyramidal Lucas–Kanade (KLT) on grayscale frames. Corners (Shi–Tomasi, or
+//! Hessian saddle points with `--detector saddle`) are detected one per grid cell and refilled each frame wherever a cell has no
 //! live track, so tracks stay spread over the image. A track ends when it
 //! leaves the image, when its patch stops matching (mean absolute error after
 //! removing the patch mean), or when tracking back from the new frame does not
@@ -49,6 +49,10 @@ pub struct Args {
     /// Patch mismatch limit: mean absolute error (grey levels 0-255) after removing the mean.
     #[arg(long, default_value_t = 10.0)]
     err_max: f32,
+    /// Keypoint detector: Shi–Tomasi (min eigenvalue of the structure tensor) or saddle points
+    /// (negative Hessian determinant, located to sub-pixel at the gradient zero).
+    #[arg(long, value_enum, default_value_t = Detector::ShiTomasi)]
+    detector: Detector,
     /// Corner strength floor, relative to the strongest corner in the frame.
     #[arg(long, default_value_t = 0.01)]
     quality: f32,
@@ -58,6 +62,12 @@ pub struct Args {
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detector {
+    ShiTomasi,
+    Saddle,
 }
 
 /// Grayscale image, grey levels 0-255.
@@ -208,46 +218,26 @@ fn klt(a: &[Gray], b: &[Gray], p: [f32; 2], q: [f32; 2], half: i32) -> Option<([
     Some((r, err))
 }
 
-/// Shi–Tomasi corners on pyramid level 1: the strongest per `cell` px cell, skipping occupied
-/// and masked cells. Returns full-resolution positions.
+/// Keypoints on pyramid level 1: the strongest per `cell` px cell, skipping occupied and
+/// masked cells. Returns full-resolution positions.
 fn detect(
     pyr: &[Gray],
     cell: usize,
     occupied: &[bool],
     masks: &[[f32; 4]],
     quality: f32,
+    detector: Detector,
 ) -> Vec<[f32; 2]> {
     let g = &pyr[1];
     let (w, h) = (g.w, g.h);
-    // Structure tensor from Sobel gradients summed over a 5x5 box: min eigenvalue.
-    let mut ix = vec![0f32; w * h];
-    let mut iy = vec![0f32; w * h];
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let p = |dx: isize, dy: isize| g.px(x as isize + dx, y as isize + dy);
-            ix[y * w + x] =
-                (p(1, -1) + 2.0 * p(1, 0) + p(1, 1)) - (p(-1, -1) + 2.0 * p(-1, 0) + p(-1, 1));
-            iy[y * w + x] =
-                (p(-1, 1) + 2.0 * p(0, 1) + p(1, 1)) - (p(-1, -1) + 2.0 * p(0, -1) + p(1, -1));
-        }
-    }
-    let r = 2usize;
     let margin = 12usize;
-    let mut score = vec![0f32; w * h];
-    for y in margin..h - margin {
-        for x in margin..w - margin {
-            let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
-            for yy in y - r..=y + r {
-                for xx in x - r..=x + r {
-                    let (gx, gy) = (ix[yy * w + xx], iy[yy * w + xx]);
-                    a += gx * gx;
-                    b += gx * gy;
-                    c += gy * gy;
-                }
-            }
-            score[y * w + x] = 0.5 * (a + c - ((a - c).powi(2) + 4.0 * b * b).sqrt());
+    let (score, offset) = match detector {
+        Detector::ShiTomasi => (shi_tomasi(g, margin), None),
+        Detector::Saddle => {
+            let (s, o) = saddle(g, margin);
+            (s, Some(o))
         }
-    }
+    };
     let floor = quality * score.iter().cloned().fold(0f32, f32::max);
     let cl = cell / 2; // cell size on level 1
     let (cw, ch) = (w.div_ceil(cl), h.div_ceil(cl));
@@ -266,7 +256,8 @@ fn detect(
         if i == usize::MAX || occupied[c] {
             continue;
         }
-        let (x, y) = ((i % w) as f32 * 2.0, (i / w) as f32 * 2.0);
+        let o = offset.as_ref().map_or([0.0, 0.0], |o| o[i]);
+        let (x, y) = (((i % w) as f32 + o[0]) * 2.0, ((i / w) as f32 + o[1]) * 2.0);
         if masks
             .iter()
             .any(|m| x >= m[0] && x <= m[2] && y >= m[1] && y <= m[3])
@@ -276,6 +267,95 @@ fn detect(
         out.push([x, y]);
     }
     out
+}
+
+/// Saddle score on a [1 4 6 4 1]/16-blurred copy of `g`: -det(H) where the Hessian determinant
+/// is negative (0 elsewhere), and each pixel's sub-pixel offset to the gradient zero, -H⁻¹∇I.
+/// Pixels whose saddle centre lies more than 0.5 px away score 0 (a neighbour holds it).
+fn saddle(g: &Gray, margin: usize) -> (Vec<f32>, Vec<[f32; 2]>) {
+    let (w, h) = (g.w, g.h);
+    let k = [1.0, 4.0, 6.0, 4.0, 1.0];
+    let mut t = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (i, kv) in k.iter().enumerate() {
+                acc += kv * g.px(x as isize + i as isize - 2, y as isize);
+            }
+            t[y * w + x] = acc / 16.0;
+        }
+    }
+    let mut b = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (i, kv) in k.iter().enumerate() {
+                let yy = (y as isize + i as isize - 2).clamp(0, h as isize - 1) as usize;
+                acc += kv * t[yy * w + x];
+            }
+            b[y * w + x] = acc / 16.0;
+        }
+    }
+    let mut score = vec![0f32; w * h];
+    let mut off = vec![[0f32; 2]; w * h];
+    for y in margin..h - margin {
+        for x in margin..w - margin {
+            let p = |dx: isize, dy: isize| {
+                b[(y as isize + dy) as usize * w + (x as isize + dx) as usize]
+            };
+            let c = p(0, 0);
+            let (gx, gy) = (0.5 * (p(1, 0) - p(-1, 0)), 0.5 * (p(0, 1) - p(0, -1)));
+            let hxx = p(1, 0) - 2.0 * c + p(-1, 0);
+            let hyy = p(0, 1) - 2.0 * c + p(0, -1);
+            let hxy = 0.25 * (p(1, 1) - p(1, -1) - p(-1, 1) + p(-1, -1));
+            let det = hxx * hyy - hxy * hxy;
+            if det >= 0.0 {
+                continue;
+            }
+            let dx = -(hyy * gx - hxy * gy) / det;
+            let dy = -(hxx * gy - hxy * gx) / det;
+            if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                continue;
+            }
+            score[y * w + x] = -det;
+            off[y * w + x] = [dx, dy];
+        }
+    }
+    (score, off)
+}
+
+/// Shi–Tomasi score: min eigenvalue of the structure tensor from Sobel gradients summed over a
+/// 5x5 box.
+fn shi_tomasi(g: &Gray, margin: usize) -> Vec<f32> {
+    let (w, h) = (g.w, g.h);
+    let mut ix = vec![0f32; w * h];
+    let mut iy = vec![0f32; w * h];
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let p = |dx: isize, dy: isize| g.px(x as isize + dx, y as isize + dy);
+            ix[y * w + x] =
+                (p(1, -1) + 2.0 * p(1, 0) + p(1, 1)) - (p(-1, -1) + 2.0 * p(-1, 0) + p(-1, 1));
+            iy[y * w + x] =
+                (p(-1, 1) + 2.0 * p(0, 1) + p(1, 1)) - (p(-1, -1) + 2.0 * p(0, -1) + p(1, -1));
+        }
+    }
+    let r = 2usize;
+    let mut score = vec![0f32; w * h];
+    for y in margin..h - margin {
+        for x in margin..w - margin {
+            let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
+            for yy in y - r..=y + r {
+                for xx in x - r..=x + r {
+                    let (gx, gy) = (ix[yy * w + xx], iy[yy * w + xx]);
+                    a += gx * gx;
+                    b += gx * gy;
+                    c += gy * gy;
+                }
+            }
+            score[y * w + x] = 0.5 * (a + c - ((a - c).powi(2) + 4.0 * b * b).sqrt());
+        }
+    }
+    score
 }
 
 struct Track {
@@ -402,14 +482,21 @@ pub fn run(a: Args) -> Res<()> {
         );
         y.min(ch - 1) * cw + x.min(cw - 1)
     };
-    let mut tracks: Vec<Track> = detect(&prev, a.cell, &vec![false; cw * ch], &masks, a.quality)
-        .into_iter()
-        .map(|p| Track {
-            obs: vec![(0, p)],
-            alive: true,
-            anchor: (a.anchor_max > 0.0).then(|| Template::new(&prev[0], p, a.half)),
-        })
-        .collect();
+    let mut tracks: Vec<Track> = detect(
+        &prev,
+        a.cell,
+        &vec![false; cw * ch],
+        &masks,
+        a.quality,
+        a.detector,
+    )
+    .into_iter()
+    .map(|p| Track {
+        obs: vec![(0, p)],
+        alive: true,
+        anchor: (a.anchor_max > 0.0).then(|| Template::new(&prev[0], p, a.half)),
+    })
+    .collect();
     let mut load_s = 0.0;
     let mut track_s = 0.0;
     for (k, name) in names.iter().enumerate().skip(1) {
@@ -466,7 +553,7 @@ pub fn run(a: Args) -> Res<()> {
                 None => t.alive = false,
             }
         }
-        for p in detect(&next, a.cell, &occupied, &masks, a.quality) {
+        for p in detect(&next, a.cell, &occupied, &masks, a.quality, a.detector) {
             tracks.push(Track {
                 obs: vec![(k, p)],
                 alive: true,

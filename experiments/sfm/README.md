@@ -75,6 +75,41 @@ along a straight path in an arbitrary scaled, rotated frame.
   except the 2.4 km ridge in the right corner (16-26 px, likely a few m of position). The
   distant peak at the left edge (25 px off with k1 = 0) is now within 5 px.
 
+## Own pipeline: sfm-track (KLT) + sfm-ba (2026-12-01)
+
+Work dir /tank/data/scratch/sfm/klt. Poses are the registered frame (3147: f044, 3099 and
+3072: f001), alt m / yaw / pitch / roll. Intrinsics f = 1442, k1 = 0 throughout.
+
+- BA check: on COLMAP's own 2D observations, `sfm-ba` reproduces COLMAP's block (travel
+  direction within 0.1 deg, relative rotations within 0.06 deg). An earlier version that
+  anchored each point on its first ray with only an inverse depth biased the block 0.5-1.5 deg.
+- IMG_3147 (KLT, 951 tracks, median 0.21 px): 878 m, 175.94 / -9.10 / 1.33; COLMAP k1 = 0
+  block 889 m, 175.68 / -9.17 / 1.86. The frame's skyline prefers 175.54 / -9.08 / 2.06,
+  so KLT is about as good as COLMAP (yaw +0.40, roll -0.7). Both are left with ~0.4 deg of
+  yaw that point heights do not fix.
+- IMG_3099: KLT 1073 m, 324.81 / -13.94 / 4.28 vs COLMAP 1085 m, 324.89 / -15.07 / 3.45. The
+  gap is COLMAP's free k1 (0.0216): `sfm-ba` on COLMAP's observations at k1 = 0 registers to
+  1073 m, 324.9 / -14.0 / 4.1, and with the observations undistorted by k1 it reproduces
+  COLMAP's block. Same doming as above.
+- Track count (3147): 300, 1000 and 3000 tracks give the same block (travel direction within
+  0.13 deg, rotations 0.02 deg). A few hundred good tracks are enough. BA time (29 / 66 /
+  21 s) depends on LM convergence, not on the number of points.
+- Detector (3147): `--detector saddle` (Hessian saddles, sub-pixel at the gradient zero) gives
+  the same block as Shi-Tomasi (0.07 deg) and pose within 0.3 deg (yaw 175.66, closer to the
+  skyline; pitch -8.85). Tracking 30 s vs ~38 s, mostly because tracks are fewer and shorter.
+- DEM-anchored stage (`sfm-ba --register`): 3147 DEM misfit 3.7 -> 2.3 m with reprojection
+  unchanged; roll +0.25 deg, skyline rms 2.41 -> 2.13 px; yaw unchanged. A small gain.
+- Clouds (IMG_3072, close pass at ~400 m AGL): 1164 m, 294.16 / -15.92 / 1.20 (single-frame
+  skyline solve: 1194 m GPS, 296.7 / -18.3 / -3.4, poor fit). Cloud tracks triangulate km
+  away, hundreds of m off the DEM. Registration already ignores them (distance-weighted
+  residual + Cauchy): removing them there moves the pose < 0.2 deg. The DEM stage now drops
+  points off the terrain by > `--cloud-px` (40 px of angle) before solving: 145 of 996 on
+  3072 (pose -15.82 pitch, 1158 m), 2 of 951 on 3147 (no change). Cutting every track that
+  starts in the top-left band (clouds plus distant terrain) instead gives -15.06 / 1146 m,
+  so 3072's pitch depends on the distant points: weight points by their depth uncertainty
+  (BA's 3x3 point blocks), not just 1/distance.
+- Speed (3 threads): tracking 30-100 s per clip, BA 20-70 s, registration ~45 s. Not fast yet.
+
 ## Future work: skyline term in sfm-register
 
 Add a residual comparing each frame's sky mask (or a sample of frames, plus any still) with

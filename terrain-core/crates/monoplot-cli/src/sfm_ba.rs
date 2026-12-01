@@ -76,6 +76,11 @@ pub struct Args {
     /// Cauchy loss scale of the DEM residual (in units of --dem-sigma).
     #[arg(long, default_value_t = 1.0)]
     dem_loss: f64,
+    /// Before the DEM-anchored BA, drop points whose DEM misfit as an angle (f · |height misfit|
+    /// / distance from the first camera, px) exceeds this: clouds and other points that are
+    /// not on the terrain. 0 keeps all.
+    #[arg(long, default_value_t = 40.0)]
+    cloud_px: f64,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
@@ -1006,6 +1011,7 @@ struct DemReport {
     speed_m_s: [f64; 2],
     iterations: usize,
     seconds: f64,
+    off_terrain_dropped: usize,
 }
 
 /// Median |height above DEM| (m) and the fraction within 10 m, over points on the grid.
@@ -1034,6 +1040,7 @@ fn dem_stage(
     pts: &[Point],
     rel_st: &[State],
 ) -> Res<()> {
+    let all_pts = pts;
     let t0 = Instant::now();
     let v: serde_json::Value = read_json(&reg.join("register.json"))?;
     let num = |x: &serde_json::Value| x.as_f64().ok_or("register.json: bad number");
@@ -1051,15 +1058,15 @@ fn dem_stage(
             c: s * (m * (p.c - rel[0].c)) + tr,
         })
         .collect();
-    let mut st: Vec<State> = rel_st
+    let all_st: Vec<State> = rel_st
         .iter()
         .map(|x| State::new(x.x, x.y, x.z / s))
         .collect();
     let duration = (t.frames.len() - 1) as f64 / a.fps;
     let speed = |p: &[Pose]| (p[p.len() - 1].c - p[0].c).norm() / duration;
-    let reach = pts
+    let reach = all_pts
         .iter()
-        .zip(&st)
+        .zip(&all_st)
         .filter(|(_, x)| x.z > 1.0 / 25_000.0)
         .map(|(p, x)| {
             let w = world(&poses, p.reff, x);
@@ -1074,6 +1081,29 @@ fn dem_stage(
         "dem: grid ±{half:.0} m in {:.1} s",
         t0.elapsed().as_secs_f64()
     );
+
+    // Cloud rejection: a cloud triangulates to a consistent but wrong point, often hundreds of
+    // metres off the terrain; such tracks would bend the block, so they leave before the solve.
+    let c0 = poses[0].c;
+    let off_terrain = |p: &Point, x: &State| {
+        let w = world(&poses, p.reff, x);
+        grid.at(w.x, w.y).is_some_and(|h| {
+            a.cloud_px > 0.0 && cam.f * (w.z - h).abs() / (w - c0).norm().max(1.0) > a.cloud_px
+        })
+    };
+    let (kept, mut st): (Vec<Point>, Vec<State>) = all_pts
+        .iter()
+        .zip(&all_st)
+        .filter(|(p, x)| !off_terrain(p, x))
+        .map(|(p, x)| (p.clone(), *x))
+        .unzip();
+    let clouds = all_pts.len() - kept.len();
+    eprintln!(
+        "dem: {clouds} of {} points off the terrain by > {} px dropped",
+        all_pts.len(),
+        a.cloud_px
+    );
+    let pts = &kept[..];
 
     let plain = Problem {
         cam,
@@ -1143,6 +1173,7 @@ fn dem_stage(
             speed_m_s: [speed0, speed(&poses)],
             iterations: iters,
             seconds: t0.elapsed().as_secs_f64(),
+            off_terrain_dropped: clouds,
         },
     )?;
     Ok(())
