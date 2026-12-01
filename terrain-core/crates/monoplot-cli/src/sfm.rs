@@ -68,9 +68,53 @@ pub struct Args {
     /// Prescreened basins to refine fully.
     #[arg(long, default_value_t = 24)]
     seeds: usize,
+    /// Grid search: `tilt` searches heading, scale, position and four pitches, fitting the
+    /// height and small tilts per pose in closed form; `lattice` searches pitch and roll on a
+    /// lattice (slower, and ranks the true basin poorly).
+    #[arg(long, value_enum, default_value_t = Search::Tilt)]
+    search: Search,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Search {
+    Tilt,
+    Lattice,
+}
+
+/// Largest tilt (rad) the per-pose fit may add about each horizontal axis.
+const MAX_TILT: f64 = 0.15;
+
+/// Fits d ≈ p0 + p1·y + p2·x (point height misfit vs the point's ENU offset from the first
+/// camera) by trimmed weighted least squares: residuals beyond `tau` after weighting are
+/// left out. Starts from the median offset; returns [p0, p1, p2] with the tilts clamped.
+fn fit_tilt(d: &[f64], xy: &[[f64; 2]], w: &[f64], med: f64, tau: f64) -> [f64; 3] {
+    let mut p = [med, 0.0, 0.0];
+    for _ in 0..3 {
+        let mut ata = Matrix3::<f64>::zeros();
+        let mut atb = Vector3::<f64>::zeros();
+        for i in 0..d.len() {
+            let [x, y] = xy[i];
+            let r = (d[i] - p[0] - p[1] * y - p[2] * x) * w[i];
+            if r.abs() >= tau {
+                continue;
+            }
+            let v = Vector3::new(1.0, y, x);
+            let ww = w[i] * w[i];
+            ata += ww * v * v.transpose();
+            atb += ww * d[i] * v;
+        }
+        let Some(inv) = ata.try_inverse() else { break };
+        let q = inv * atb;
+        p = [
+            q[0],
+            q[1].clamp(-MAX_TILT, MAX_TILT),
+            q[2].clamp(-MAX_TILT, MAX_TILT),
+        ];
+    }
+    p
 }
 
 /// Best `max` candidates (sorted by cost) with no better one within `dist` m and `dyaw` degrees.
@@ -248,21 +292,46 @@ impl Grid {
             .num_threads(threads)
             .build()
             .unwrap();
+        // The ENU <-> geodetic conversions are smooth, so they are done exactly on a lattice
+        // every LAT cells and interpolated bilinearly in between (error ~ (LAT·step)² / R,
+        // millimetres). Each node holds (Web Mercator x, y; ENU height of the sea-level surface).
+        const LAT: usize = 16;
+        let m = (n - 1) / LAT + 2;
+        let nodes: Vec<[f64; 3]> = pool.install(|| {
+            (0..m * m)
+                .into_par_iter()
+                .map(|k| {
+                    let east = -half + (k % m * LAT) as f64 * step;
+                    let north = -half + (k / m * LAT) as f64 * step;
+                    // The surface point's ENU height: convert at sea level, then shift up by
+                    // the elevation (the tilt of the up axis over a few km is negligible).
+                    let g = frame.enu_to_geodetic(&Vector3::new(east, north, 0.0));
+                    let base = frame.geodetic_to_enu(LonLatAlt::new(g.lon, g.lat, 0.0)).z;
+                    [
+                        terrain::tile::mercator_x(g.lon),
+                        terrain::tile::mercator_y(g.lat),
+                        base,
+                    ]
+                })
+                .collect()
+        });
         let rows: Vec<Vec<f32>> = pool.install(|| {
             (0..n)
                 .into_par_iter()
                 .map(|iy| {
                     let mut s = terrain.sampler();
-                    let north = -half + iy as f64 * step;
+                    let (j, fy) = (iy / LAT, (iy % LAT) as f64 / LAT as f64);
                     (0..n)
                         .map(|ix| {
-                            let east = -half + ix as f64 * step;
-                            // The surface point's ENU height: convert at sea level, then
-                            // shift up by the elevation (the tilt of the up axis over a
-                            // few km is negligible).
-                            let g = frame.enu_to_geodetic(&Vector3::new(east, north, 0.0));
-                            let base = frame.geodetic_to_enu(LonLatAlt::new(g.lon, g.lat, 0.0)).z;
-                            let h = s.elevation_at_zoom(g.lon, g.lat, zoom).unwrap_or(0.0);
+                            let (i, fx) = (ix / LAT, (ix % LAT) as f64 / LAT as f64);
+                            let at =
+                                |di: usize, dj: usize, c: usize| nodes[(j + dj) * m + i + di][c];
+                            let v = |c: usize| {
+                                (at(0, 0, c) * (1.0 - fx) + at(1, 0, c) * fx) * (1.0 - fy)
+                                    + (at(0, 1, c) * (1.0 - fx) + at(1, 1, c) * fx) * fy
+                            };
+                            let h = s.elevation_mercator(v(0), v(1), zoom).unwrap_or(0.0);
+                            let base = v(2);
                             (base + h) as f32
                         })
                         .collect()
@@ -283,33 +352,80 @@ impl Grid {
         let s = sigma / self.step;
         // Box width w with three passes: variance 3 (w² - 1) / 12 = s².
         let r = (((4.0 * s * s + 1.0).sqrt() - 1.0) / 2.0).round().max(1.0) as usize;
+        let w = (2 * r + 1) as f64;
         let mut z: Vec<f32> = self.z.clone();
-        let mut tmp = vec![0f32; n];
-        let mut pass = |z: &mut Vec<f32>, stride: usize, lane: usize| {
-            for l in 0..n {
-                let at = |i: usize| l * lane + i * stride;
-                let mut acc = 0f64;
-                let get =
-                    |z: &Vec<f32>, i: isize| z[at(i.clamp(0, n as isize - 1) as usize)] as f64;
-                for i in -(r as isize)..=(r as isize) {
-                    acc += get(z, i);
+        for _ in 0..3 {
+            // Along east: a running sum along each (contiguous) row.
+            z.par_chunks_mut(n).for_each(|row| {
+                let get = |i: isize| row[i.clamp(0, n as isize - 1) as usize] as f64;
+                let mut acc: f64 = (-(r as isize)..=r as isize).map(get).sum();
+                let mut out = vec![0f32; n];
+                for (i, o) in out.iter_mut().enumerate() {
+                    *o = (acc / w) as f32;
+                    acc += get(i as isize + r as isize + 1) - get(i as isize - r as isize);
                 }
+                row.copy_from_slice(&out);
+            });
+            // Along north: running sums per column, sweeping whole rows (cache friendly),
+            // in bands of columns.
+            let src = z.clone();
+            let band = 256;
+            let row_of = |i: isize| i.clamp(0, n as isize - 1) as usize * n;
+            let out: Vec<Vec<f32>> = (0..n.div_ceil(band))
+                .into_par_iter()
+                .map(|b| {
+                    let (c0, c1) = (b * band, ((b + 1) * band).min(n));
+                    let bw = c1 - c0;
+                    let mut acc = vec![0f64; bw];
+                    for i in -(r as isize)..=(r as isize) {
+                        let o = row_of(i) + c0;
+                        for (a, v) in acc.iter_mut().zip(&src[o..o + bw]) {
+                            *a += *v as f64;
+                        }
+                    }
+                    let mut res = vec![0f32; bw * n];
+                    for i in 0..n {
+                        for (k, a) in acc.iter().enumerate() {
+                            res[i * bw + k] = (*a / w) as f32;
+                        }
+                        let (add, sub) = (
+                            row_of(i as isize + r as isize + 1) + c0,
+                            row_of(i as isize - r as isize) + c0,
+                        );
+                        for k in 0..bw {
+                            acc[k] += src[add + k] as f64 - src[sub + k] as f64;
+                        }
+                    }
+                    res
+                })
+                .collect();
+            for (b, res) in out.iter().enumerate() {
+                let (c0, bw) = (b * band, res.len() / n);
                 for i in 0..n {
-                    tmp[i] = (acc / (2 * r + 1) as f64) as f32;
-                    acc += get(z, i as isize + r as isize + 1) - get(z, i as isize - r as isize);
-                }
-                for i in 0..n {
-                    z[at(i)] = tmp[i];
+                    z[i * n + c0..i * n + c0 + bw].copy_from_slice(&res[i * bw..(i + 1) * bw]);
                 }
             }
-        };
-        for _ in 0..3 {
-            pass(&mut z, 1, n); // along east
-            pass(&mut z, n, 1); // along north
         }
         Self {
             half: self.half,
             step: self.step,
+            n,
+            z,
+        }
+    }
+
+    /// Every `k`-th node (for a blurred grid, whose detail is far coarser than its step).
+    pub(crate) fn decimated(&self, k: usize) -> Self {
+        let n = (self.n - 1) / k + 1;
+        let mut z = Vec::with_capacity(n * n);
+        for iy in 0..n {
+            for ix in 0..n {
+                z.push(self.z[iy * k * self.n + ix * k]);
+            }
+        }
+        Self {
+            half: self.half, // the origin is -half; nodes sit on the original grid
+            step: self.step * k as f64,
             n,
             z,
         }
@@ -410,47 +526,6 @@ fn residuals(b: &Block, g: &Grid, x: &[f64], c: f64, pts: &[Vector3<f64>]) -> DV
         ),
     );
     DVector::from_vec(r)
-}
-
-/// Grid-search cost with the vertical offset at its median: mean truncated |residual|.
-fn search_cost(
-    b: &Block,
-    g: &Grid,
-    x: &mut [f64; 7],
-    pts: &[Vector3<f64>],
-    buf: &mut Vec<f64>,
-    tau: f64,
-) -> f64 {
-    x[6] = 0.0;
-    let m = b.rotation(x);
-    buf.clear();
-    for p in pts {
-        let q = b.place(x, p, &m);
-        match g.at(q.x, q.y) {
-            Some(h) => buf.push(q.z - h),
-            None => return f64::INFINITY,
-        }
-    }
-    let raw = buf.clone();
-    let mid = buf.len() / 2;
-    let med = *buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
-    x[6] = -med;
-    let mut cost: f64 = raw
-        .iter()
-        .zip(pts)
-        .map(|(d, p)| ((d - med) * b.weight(x, p)).abs().min(tau))
-        .sum::<f64>()
-        / raw.len() as f64;
-    // Underground cameras are not a solution.
-    for p in &b.cams {
-        let q = b.place(x, p, &m);
-        if let Some(h) = g.at(q.x, q.y) {
-            if q.z - h < CLEARANCE {
-                cost += tau;
-            }
-        }
-    }
-    cost
 }
 
 #[derive(Serialize, Clone)]
@@ -599,15 +674,21 @@ pub fn run(a: Args) -> Res<()> {
     if a.map {
         write_map(&base, &a.out.join("map.png"))?;
     }
-    let mut levels: Vec<(f64, Grid)> = [300.0, 100.0, 30.0]
-        .into_iter()
-        .map(|s| (s, base.blurred(s)))
-        .collect();
+    let mut levels: Vec<(f64, Grid)> = rayon::ThreadPoolBuilder::new()
+        .num_threads(a.threads)
+        .build()?
+        .install(|| {
+            [300.0, 100.0, 30.0]
+                .into_iter()
+                .map(|s| (s, base.blurred(s)))
+                .collect()
+        });
     levels.push((0.0, base));
     eprintln!("grids ready in {:.1} s", t0.elapsed().as_secs_f64());
 
     // ---- grid search on the coarsest level
-    let coarse = &levels[0].1;
+    // The 300 m blur has no detail at 10 m: search on every 5th node, which fits in cache.
+    let coarse = &levels[0].1.decimated(5);
     let few = subsample(&block.pts, 400);
     let mut starts = Vec::new();
     let pos_step = 250.0;
@@ -626,8 +707,13 @@ pub fn run(a: Args) -> Res<()> {
         .map(|i| a.heading - a.heading_range + i as f64 * yaw_step)
         .take_while(|y| *y <= a.heading + a.heading_range + 1e-9)
         .collect();
-    let pitches: Vec<f64> = (0..9).map(|i| -2.0 - 5.0 * i as f64).collect();
-    let rolls = [-8.0, 0.0, 8.0];
+    let (pitches, rolls): (Vec<f64>, Vec<f64>) = match a.search {
+        Search::Lattice => (
+            (0..9).map(|i| -2.0 - 5.0 * i as f64).collect(),
+            vec![-8.0, 0.0, 8.0],
+        ),
+        Search::Tilt => (vec![-7.0, -17.0, -27.0, -37.0], vec![0.0]),
+    };
     let scales: Vec<f64> = (0..4)
         .map(|i| smin.ln() + (smax / smin).ln() * i as f64 / 3.0)
         .collect();
@@ -635,24 +721,95 @@ pub fn run(a: Args) -> Res<()> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(a.threads)
         .build()?;
+    // Rotation and scale outermost: the rotated points and their weights are shared by every
+    // horizontal offset.
+    let mut orients = Vec::new();
+    for &yaw in &yaws {
+        for &pitch in &pitches {
+            for &roll in &rolls {
+                for &ls in &scales {
+                    orients.push([yaw, pitch, roll, ls]);
+                }
+            }
+        }
+    }
+    let inv_dist: Vec<f64> = few
+        .iter()
+        .map(|p| block.median_dist / (p - block.path_centre).norm().max(1e-9))
+        .collect();
+    let mid_ls = 0.5 * (block.ln_scale.0 + block.ln_scale.1);
     let mut found: Vec<Candidate> = pool.install(|| {
-        starts
+        orients
             .par_iter()
-            .flat_map_iter(|&(e, n)| {
-                let mut buf = Vec::new();
+            .flat_map_iter(|&[yaw, pitch, roll, ls]| {
+                let x0 = [yaw, pitch, roll, ls, 0.0, 0.0, 0.0];
+                let m = block.rotation(&x0);
+                let pts: Vec<Vector3<f64>> = few.iter().map(|p| block.place(&x0, p, &m)).collect();
+                let cams: Vec<Vector3<f64>> =
+                    block.cams.iter().map(|p| block.place(&x0, p, &m)).collect();
+                let w: Vec<f64> = inv_dist.iter().map(|d| d * (mid_ls - ls).exp()).collect();
+                let xy: Vec<[f64; 2]> = pts.iter().map(|q| [q.x, q.y]).collect();
+                let tilt = a.search == Search::Tilt;
+                let mut d = Vec::with_capacity(pts.len());
+                let mut sel = Vec::with_capacity(pts.len());
                 let mut out = Vec::new();
-                for &yaw in &yaws {
-                    for &pitch in &pitches {
-                        for &roll in &rolls {
-                            for &ls in &scales {
-                                let mut x = [yaw, pitch, roll, ls, e, n, 0.0];
-                                let c = search_cost(&block, coarse, &mut x, &few, &mut buf, tau);
-                                if c.is_finite() {
-                                    out.push(Candidate::new(&x, c));
+                'start: for &(e, n) in &starts {
+                    d.clear();
+                    for q in &pts {
+                        match coarse.at(q.x + e, q.y + n) {
+                            Some(h) => d.push(q.z - h),
+                            None => continue 'start,
+                        }
+                    }
+                    sel.clear();
+                    sel.extend_from_slice(&d);
+                    let mid = sel.len() / 2;
+                    let med = *sel.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
+                    if tilt {
+                        let p = fit_tilt(&d, &xy, &w, med, tau);
+                        let fit = |x: f64, y: f64| p[0] + p[1] * y + p[2] * x;
+                        let mut cost = d
+                            .iter()
+                            .zip(&xy)
+                            .zip(&w)
+                            .map(|((r, &[x, y]), w)| ((r - fit(x, y)) * w).abs().min(tau))
+                            .sum::<f64>()
+                            / d.len() as f64;
+                        for q in &cams {
+                            if let Some(h) = coarse.at(q.x + e, q.y + n) {
+                                if q.z - fit(q.x, q.y) - h < CLEARANCE {
+                                    cost += tau;
                                 }
                             }
                         }
+                        // The tilt lowers a point at (x, y) by p1·y + p2·x: a rotation by
+                        // (-p1, p2, 0) about the first camera.
+                        let rot = UnitQuaternion::from_scaled_axis(Vector3::new(-p[1], p[2], 0.0));
+                        let o = Orientation::from_enu_from_cam(
+                            &(rot.to_rotation_matrix().into_inner()
+                                * Orientation::new(yaw, pitch, roll).enu_from_cam()),
+                        );
+                        out.push(Candidate::new(
+                            &[o.yaw, o.pitch, o.roll, ls, e, n, -p[0]],
+                            cost,
+                        ));
+                        continue;
                     }
+                    let mut cost = d
+                        .iter()
+                        .zip(&w)
+                        .map(|(r, w)| ((r - med) * w).abs().min(tau))
+                        .sum::<f64>()
+                        / d.len() as f64;
+                    // Underground cameras are not a solution.
+                    for q in &cams {
+                        if let Some(h) = coarse.at(q.x + e, q.y + n) {
+                            if q.z - med - h < CLEARANCE {
+                                cost += tau;
+                            }
+                        }
+                    }
+                    out.push(Candidate::new(&[yaw, pitch, roll, ls, e, n, -med], cost));
                 }
                 out
             })
@@ -676,12 +833,14 @@ pub fn run(a: Args) -> Res<()> {
     let quick_opts = LmOptions {
         max_iters: 15,
         rel_tol: 1e-5,
+        forward: true,
         ..LmOptions::default()
     };
-    let screened: Vec<Candidate> = pool.install(|| {
+    let screened: Vec<(Candidate, usize)> = pool.install(|| {
         basins
             .par_iter()
-            .map(|seed| {
+            .enumerate()
+            .map(|(rank, seed)| {
                 let mut x = seed.x();
                 let mut cost = f64::INFINITY;
                 for (sigma, g) in &levels[..2] {
@@ -696,12 +855,14 @@ pub fn run(a: Args) -> Res<()> {
                     x.copy_from_slice(out.x.as_slice());
                     cost = out.cost / quick_pts.len() as f64;
                 }
-                Candidate::new(&x, cost)
+                (Candidate::new(&x, cost), rank)
             })
             .collect()
     });
     let mut screened = screened;
-    screened.sort_by(|p, q| p.cost.total_cmp(&q.cost));
+    screened.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
+    let ranked = screened.clone();
+    let screened: Vec<Candidate> = screened.into_iter().map(|s| s.0).collect();
     let seeds = distinct(screened, 300.0, 6.0, a.seeds);
     eprintln!(
         "prescreen: {} seeds in {:.1} s; best cost {:.1}",
@@ -756,6 +917,24 @@ pub fn run(a: Args) -> Res<()> {
     let mut solutions = solutions;
     solutions.sort_by(|p, q| p.result.cost.total_cmp(&q.result.cost));
     let best = &solutions[0];
+    {
+        // Search ranks of the basins whose prescreen ended near the chosen solution.
+        let r = &best.result;
+        let mut near: Vec<usize> = ranked
+            .iter()
+            .filter(|(c, _)| {
+                (c.east - r.east).hypot(c.north - r.north) < 300.0
+                    && ((c.yaw - r.yaw + 180.0).rem_euclid(360.0) - 180.0).abs() < 3.0
+            })
+            .map(|(_, k)| *k)
+            .collect();
+        near.sort_unstable();
+        eprintln!(
+            "basins converging to the solution: {} (search ranks {:?})",
+            near.len(),
+            &near[..near.len().min(8)]
+        );
+    }
     eprintln!(
         "refined {} seeds in {:.1} s",
         solutions.len(),
