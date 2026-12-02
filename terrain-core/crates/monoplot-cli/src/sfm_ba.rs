@@ -61,6 +61,11 @@ pub struct Args {
     /// Output directory (COLMAP TXT model and ba.json).
     #[arg(long)]
     out: PathBuf,
+    /// Pose initialisation: `velocity` (rotations from bearings at infinity, constant-velocity
+    /// path; video), `essential` (chained pairwise essential matrices; sparse frames or
+    /// stills), or `auto` (whichever starts with the lower robust cost).
+    #[arg(long, default_value = "auto")]
+    init: String,
     /// Start from this COLMAP TXT model's poses (by frame name) instead of the closed-form init.
     #[arg(long)]
     init_model: Option<PathBuf>,
@@ -224,6 +229,264 @@ fn robust_rotation(pairs: &[(Vector3<f64>, Vector3<f64>)], c: f64) -> Matrix3<f6
         r = kabsch(pairs, &w);
     }
     r
+}
+
+/// Essential matrix E (x2ᵀ E x1 = 0 for rays with z = 1) by weighted linear least squares
+/// on the 8-point constraint, projected to singular values (1, 1, 0).
+fn essential_lsq(pairs: &[(Vector3<f64>, Vector3<f64>)], w: &[f64]) -> Matrix3<f64> {
+    let mut m = SMatrix::<f64, 9, 9>::zeros();
+    for ((a, b), wi) in pairs.iter().zip(w) {
+        let mut row = SMatrix::<f64, 9, 1>::zeros();
+        for i in 0..3 {
+            for j in 0..3 {
+                row[i * 3 + j] = b[i] * a[j];
+            }
+        }
+        m += *wi * row * row.transpose();
+    }
+    let e = SymmetricEigen::new(m);
+    let v = e.eigenvectors.column(e.eigenvalues.imin()).into_owned();
+    let ess = Matrix3::from_row_slice(v.as_slice());
+    let svd = ess.svd(true, true);
+    let (u, vt) = (svd.u.unwrap(), svd.v_t.unwrap());
+    u * Matrix3::from_diagonal(&Vector3::new(1.0, 1.0, 0.0)) * vt
+}
+
+/// Sampson error² (in ray-plane units, i.e. px / f) of a pair under E.
+fn sampson2(e: &Matrix3<f64>, a: &Vector3<f64>, b: &Vector3<f64>) -> f64 {
+    let ea = e * a;
+    let eb = e.transpose() * b;
+    let r = b.dot(&ea);
+    r * r / (ea.x * ea.x + ea.y * ea.y + eb.x * eb.x + eb.y * eb.y).max(1e-30)
+}
+
+/// Depths (λa, λb) with λb b = λa R a + t (least squares); a, b rays.
+fn two_view_depths(
+    r: &Matrix3<f64>,
+    t: &Vector3<f64>,
+    a: &Vector3<f64>,
+    b: &Vector3<f64>,
+) -> (f64, f64) {
+    let ra = r * a;
+    // [-ra, b] [λa, λb]ᵀ = t
+    let (m11, m12, m22) = (ra.dot(&ra), -ra.dot(b), b.dot(b));
+    let (r1, r2) = (-ra.dot(t), b.dot(t));
+    let det = m11 * m22 - m12 * m12;
+    if det.abs() < 1e-18 {
+        return (f64::NAN, f64::NAN);
+    }
+    ((m22 * r1 - m12 * r2) / det, (m11 * r2 - m12 * r1) / det)
+}
+
+/// Relative pose (R, t), |t| = 1, x_b = R x_a + t, from rays (z = 1) seen in two frames:
+/// RANSAC on the 8-point essential matrix (Sampson threshold `thr` in ray-plane units),
+/// Cauchy IRLS refinement, the decomposition's rotation nearer `r_hint` (the two candidates are
+/// 180° apart; cheirality cannot tell them apart at small parallax) and the sign of t with
+/// most points in front of both cameras. Returns the pose and the inlier mask.
+fn relative_pose(
+    pairs: &[(Vector3<f64>, Vector3<f64>)],
+    thr: f64,
+    seed: u64,
+    r_hint: &Matrix3<f64>,
+) -> Option<(Matrix3<f64>, Vector3<f64>, Vec<bool>)> {
+    let n = pairs.len();
+    if n < 12 {
+        return None;
+    }
+    let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    let thr2 = thr * thr;
+    let mut best_e = Matrix3::zeros();
+    let mut best_n = 0;
+    let ones = [1.0; 8];
+    for _ in 0..300 {
+        let mut idx = [0usize; 8];
+        let mut k = 0;
+        while k < 8 {
+            let c = (next() % n as u64) as usize;
+            if !idx[..k].contains(&c) {
+                idx[k] = c;
+                k += 1;
+            }
+        }
+        let sample: Vec<_> = idx.iter().map(|&i| pairs[i]).collect();
+        let e = essential_lsq(&sample, &ones);
+        let cnt = pairs
+            .iter()
+            .filter(|(a, b)| sampson2(&e, a, b) < thr2)
+            .count();
+        if cnt > best_n {
+            best_n = cnt;
+            best_e = e;
+        }
+    }
+    // Refine on all pairs: Cauchy IRLS on the Sampson error (algebraic residual divided by
+    // its gradient norm), keeping a step only if it does not lose inliers.
+    let count = |e: &Matrix3<f64>| {
+        pairs
+            .iter()
+            .filter(|(a, b)| sampson2(e, a, b) < thr2)
+            .count()
+    };
+    let mut e = best_e;
+    for _ in 0..6 {
+        let w: Vec<f64> = pairs
+            .iter()
+            .map(|(a, b)| {
+                let (ea, eb) = (e * a, e.transpose() * b);
+                let den = (ea.x * ea.x + ea.y * ea.y + eb.x * eb.x + eb.y * eb.y).max(1e-30);
+                cauchy_w(sampson2(&e, a, b), thr) / den
+            })
+            .collect();
+        let e2 = essential_lsq(pairs, &w);
+        let n2 = count(&e2);
+        if n2 < best_n {
+            break;
+        }
+        best_n = n2;
+        e = e2;
+    }
+    let inl: Vec<bool> = pairs
+        .iter()
+        .map(|(a, b)| sampson2(&e, a, b) < thr2)
+        .collect();
+    let svd = e.svd(true, true);
+    let (mut u, mut vt) = (svd.u.unwrap(), svd.v_t.unwrap());
+    if u.determinant() < 0.0 {
+        u = -u;
+    }
+    if vt.determinant() < 0.0 {
+        vt = -vt;
+    }
+    let wm = Matrix3::new(0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    let t0: Vector3<f64> = u.column(2).into_owned();
+    let (r1, r2) = (u * wm * vt, u * wm.transpose() * vt);
+    let r = if (r1 - r_hint).norm() < (r2 - r_hint).norm() {
+        r1
+    } else {
+        r2
+    };
+    let mut best: Option<(usize, Matrix3<f64>, Vector3<f64>)> = None;
+    {
+        for t in [t0, -t0] {
+            let front = pairs
+                .iter()
+                .zip(&inl)
+                .filter(|(_, &ok)| ok)
+                .filter(|((a, b), _)| {
+                    let (la, lb) = two_view_depths(&r, &t, a, b);
+                    la > 0.0 && lb > 0.0
+                })
+                .count();
+            if best.as_ref().is_none_or(|b| front > b.0) {
+                best = Some((front, r, t));
+            }
+        }
+    }
+    let (_, r, t) = best?;
+    Some((r, t, inl))
+}
+
+/// Poses from chained pairwise relative poses (frame k-1 -> k). The step length of pair k
+/// relative to pair k-1 comes from the depths in frame k-1 of tracks seen in k-2, k-1 and k;
+/// the whole path is scaled to |c_last - c_0| = 1. None if a pair has too few tracks.
+fn essential_init(
+    t: &Tracks,
+    ids: &[usize],
+    cam: &Pinhole,
+    rots: &[Matrix3<f64>],
+) -> Option<Vec<Pose>> {
+    let nf = t.frames.len();
+    let find = |i: usize, k: usize| {
+        t.obs[i]
+            .iter()
+            .find(|x| x.0 == k)
+            .map(|x| cam.ray(x.1, x.2))
+    };
+    let mut poses = vec![
+        Pose {
+            r: Matrix3::identity(),
+            c: Vector3::zeros(),
+        };
+        nf
+    ];
+    // Depths in frame k-1 from pair k-1 (sorted by track id), for the next pair's scale.
+    let mut prev_depth_b: Vec<(usize, f64)> = Vec::new();
+    let mut scale = 1.0;
+    for k in 1..nf {
+        let mut pairs = Vec::new();
+        let mut pid = Vec::new();
+        for &i in ids {
+            if let (Some(a), Some(b)) = (find(i, k - 1), find(i, k)) {
+                pairs.push((a, b));
+                pid.push(i);
+            }
+        }
+        let hint = rots[k] * rots[k - 1].transpose();
+        let (r, tr, inl) = relative_pose(&pairs, 1.5 / cam.f, k as u64, &hint)?;
+        let mut depth_a = Vec::new();
+        let mut depth_b = Vec::new();
+        for ((p, i), ok) in pairs.iter().zip(&pid).zip(&inl) {
+            if !*ok {
+                continue;
+            }
+            let (la, lb) = two_view_depths(&r, &tr, &p.0, &p.1);
+            if la > 0.0 && lb > 0.0 {
+                depth_a.push((*i, la));
+                depth_b.push((*i, lb));
+            }
+        }
+        if k > 1 {
+            // A track's depth in frame k-1 from pair k-1 (already scaled) over its depth from
+            // pair k (unit baseline) is pair k's step length.
+            let mut ratios: Vec<f64> = depth_a
+                .iter()
+                .filter_map(|(i, d)| {
+                    prev_depth_b
+                        .binary_search_by_key(i, |x| x.0)
+                        .ok()
+                        .map(|j| prev_depth_b[j].1 / d)
+                })
+                .collect();
+            if ratios.len() >= 5 {
+                scale = median(&mut ratios);
+            }
+        }
+        for d in &mut depth_b {
+            d.1 *= scale;
+        }
+        depth_b.sort_by_key(|x| x.0);
+        prev_depth_b = depth_b;
+        if nf <= 12 {
+            eprintln!(
+            "  pair {k}: {} tracks, {} inliers, {} in front, rot {:.2} deg ({:.2} from the rotation at infinity), t {:.3} {:.3} {:.3}, step {scale:.3}",
+            pairs.len(),
+            inl.iter().filter(|x| **x).count(),
+            prev_depth_b.len(),
+            Rotation3::from_matrix_unchecked(r).angle().to_degrees(),
+            Rotation3::from_matrix_unchecked(r * hint.transpose()).angle().to_degrees(),
+            tr.x,
+            tr.y,
+            tr.z
+            );
+        }
+        let rk = r * poses[k - 1].r;
+        let ck = poses[k - 1].c - scale * rk.transpose() * tr;
+        poses[k] = Pose { r: rk, c: ck };
+    }
+    let len = (poses[nf - 1].c - poses[0].c).norm();
+    if !(len > 0.0) {
+        return None;
+    }
+    for p in &mut poses {
+        p.c /= len;
+    }
+    Some(poses)
 }
 
 /// Initial state of `p`: the first observation's ray and an inverse depth by linear
@@ -680,6 +943,7 @@ struct Report {
     foreground_dropped: usize,
     outliers_dropped: usize,
     observations: usize,
+    init: String,
     init_rotation_deg: f64,
     init_rms_px: f64,
     cost: f64,
@@ -795,17 +1059,39 @@ pub fn run(a: Args) -> Res<()> {
         }
     }
     let mut poses = best.unwrap().1;
-    if let Some(dir) = &a.init_model {
-        poses = poses_from_colmap(dir, &t.frames)?;
-    }
-
-    // ---- keep the best tracks, triangulate, solve; drop outliers and solve again
     let ids = select(&t, &candidates, a.min_len, a.max_tracks);
     let mut pts: Vec<Point> = ids.iter().map(|&i| make_point(&t, i)).collect();
-    let mut st: Vec<State> = pts.iter().map(|p| triangulate(p, &poses, &cam).0).collect();
     let mut fixed = vec![false; nf];
     fixed[0] = true;
     let scale = Some((nf - 1, 1.0, 1e4));
+    let init_cost = |poses: &[Pose]| {
+        let st: Vec<State> = pts.iter().map(|p| triangulate(p, poses, &cam).0).collect();
+        problem(cam, &pts, a.loss, &fixed, scale).cost(poses, &st)
+    };
+    let mut init_kind = "velocity".to_string();
+    if a.init != "velocity" {
+        let ess = essential_init(&t, &candidates, &cam, &rots);
+        let cv = init_cost(&poses);
+        match ess {
+            Some(e) => {
+                let ce = init_cost(&e);
+                eprintln!("init cost: velocity {cv:.1}, essential {ce:.1}");
+                if a.init == "essential" || ce < cv {
+                    poses = e;
+                    init_kind = "essential".into();
+                }
+            }
+            None if a.init == "essential" => return Err("essential init failed".into()),
+            None => eprintln!("init: essential failed, using velocity"),
+        }
+    }
+    if let Some(dir) = &a.init_model {
+        poses = poses_from_colmap(dir, &t.frames)?;
+        init_kind = "model".into();
+    }
+
+    // ---- triangulate, solve; drop outliers and solve again
+    let mut st: Vec<State> = pts.iter().map(|p| triangulate(p, &poses, &cam).0).collect();
     fn problem<'p>(
         cam: Pinhole,
         pts: &'p [Point],
@@ -882,6 +1168,7 @@ pub fn run(a: Args) -> Res<()> {
             foreground_dropped: fg,
             outliers_dropped: outliers,
             observations: nobs,
+            init: init_kind,
             init_rotation_deg: total_rot,
             init_rms_px: init_rms,
             cost: s2.cost,

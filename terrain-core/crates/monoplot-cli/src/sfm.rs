@@ -247,7 +247,10 @@ fn read_model(dir: &Path) -> Res<Model> {
         extras.into_iter().map(|(_, f)| f).collect(),
     );
 
-    // Keep well-measured points: low reprojection error, seen in several frames.
+    // Keep well-measured points: low reprojection error, seen in several frames (all of them
+    // in blocks of fewer than four, e.g. a pair of stills).
+    let frames: Vec<Frame> = frames;
+    let min_track = 4.min(frames.len());
     let mut points = Vec::new();
     for l in data_lines(&dir.join("points3D.txt"))? {
         let t: Vec<&str> = l.split_whitespace().collect();
@@ -256,7 +259,7 @@ fn read_model(dir: &Path) -> Res<Model> {
         }
         let err: f64 = t[7].parse()?;
         let track = (t.len() - 8) / 2;
-        if err < 1.0 && track >= 4 {
+        if err < 1.0 && track >= min_track {
             points.push(Vector3::new(t[1].parse()?, t[2].parse()?, t[3].parse()?));
         }
     }
@@ -645,6 +648,9 @@ pub fn run(a: Args) -> Res<()> {
             .iter()
             .map(|p| (p - c0 - path_centre).norm())
             .collect();
+        if d.is_empty() {
+            return Err("no well-measured points in the model".into());
+        }
         let mid = d.len() / 2;
         *d.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1
     };
@@ -689,7 +695,15 @@ pub fn run(a: Args) -> Res<()> {
     // ---- grid search on the coarsest level
     // The 300 m blur has no detail at 10 m: search on every 5th node, which fits in cache.
     let coarse = &levels[0].1.decimated(5);
-    let few = subsample(&block.pts, 400);
+    // Only points the grid covers at every scale and offset: one point off the grid rejects
+    // the whole start, and a block with a long depth tail could lose every start.
+    let near: Vec<Vector3<f64>> = block
+        .pts
+        .iter()
+        .filter(|p| p.norm() * smax <= 1.2 * p99)
+        .copied()
+        .collect();
+    let few = subsample(&near, 400);
     let mut starts = Vec::new();
     let pos_step = 250.0;
     let k = (a.search_radius / pos_step).ceil() as i32;
@@ -818,6 +832,9 @@ pub fn run(a: Args) -> Res<()> {
     let evaluated = found.len();
     found.sort_by(|p, q| p.cost.total_cmp(&q.cost));
     let basins = distinct(found, 600.0, 12.0, a.prescreen);
+    if basins.is_empty() {
+        return Err("grid search: no pose kept the points on the DEM grid".into());
+    }
     eprintln!(
         "search: {evaluated} poses in {:.1} s; {} basins, best cost {:.1} m",
         t0.elapsed().as_secs_f64(),
