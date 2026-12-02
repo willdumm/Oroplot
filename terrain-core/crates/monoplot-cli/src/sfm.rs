@@ -73,6 +73,11 @@ pub struct Args {
     /// lattice (slower, and ranks the true basin poorly).
     #[arg(long, value_enum, default_value_t = Search::Tilt)]
     search: Search,
+    /// Extra starting pose YAW,PITCH,ROLL,SCALE,E,N,U (deg; metres per model unit; ENU metres
+    /// from the prior, U = altitude): scored as given (stderr, points-seedK.csv), then refined
+    /// with the searched seeds. Repeatable.
+    #[arg(long, allow_hyphen_values = true)]
+    seed: Vec<String>,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
@@ -880,7 +885,7 @@ pub fn run(a: Args) -> Res<()> {
     screened.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
     let ranked = screened.clone();
     let screened: Vec<Candidate> = screened.into_iter().map(|s| s.0).collect();
-    let seeds = distinct(screened, 300.0, 6.0, a.seeds);
+    let mut seeds = distinct(screened, 300.0, 6.0, a.seeds);
     eprintln!(
         "prescreen: {} seeds in {:.1} s; best cost {:.1}",
         seeds.len(),
@@ -890,6 +895,60 @@ pub fn run(a: Args) -> Res<()> {
 
     // ---- coarse-to-fine LM from each seed
     let fit_pts = subsample(&block.pts, 4000);
+
+    // Each point's pixel in the first frame, distance and height above the DEM at pose x.
+    let point_misfits = |x: &[f64; 7]| -> String {
+        let g = &levels.last().unwrap().1;
+        let m = block.rotation(x);
+        let cam = &model.camera;
+        let mut csv = String::from("u,v,dist_m,resid_m\n");
+        for p in &block.pts {
+            let c = model.frames[0].r * p;
+            if c.z <= 0.0 {
+                continue;
+            }
+            let q = block.place(x, p, &m);
+            if let Some(h) = g.at(q.x, q.y) {
+                let (u, v) = (cam.f * c.x / c.z + cam.cx, cam.f * c.y / c.z + cam.cy);
+                csv += &format!(
+                    "{u:.1},{v:.1},{:.1},{:.2}\n",
+                    p.norm() * x[3].exp(),
+                    q.z - h
+                );
+            }
+        }
+        csv
+    };
+
+    // Poses given with --seed: scored as given on the finest level, then refined like the rest.
+    let mut given = Vec::new();
+    for s in &a.seed {
+        let v = s
+            .split(',')
+            .map(|t| t.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("--seed {s}: {e}"))?;
+        let [yaw, pitch, roll, scale, e, n, u] = v[..] else {
+            return Err(format!("--seed {s}: expected YAW,PITCH,ROLL,SCALE,E,N,U").into());
+        };
+        let x = [yaw, pitch, roll, scale.ln(), e, n, u];
+        let (sigma, g) = levels.last().unwrap();
+        let c = (sigma / 2.0).max(8.0);
+        let cost =
+            0.5 * residuals(&block, g, &x, c, &fit_pts).norm_squared() / fit_pts.len() as f64;
+        let l = stats(&block, g, &x, *sigma, c, &fit_pts);
+        eprintln!(
+            "seed {} as given: cost {cost:.3}  med|r| {:.1} m  <10m {:.0}%  <30m {:.0}%  {:.0} m/s",
+            given.len(),
+            l.median_abs_residual,
+            100.0 * l.within_10m,
+            100.0 * l.within_30m,
+            chord * scale / a.duration
+        );
+        let cand = Candidate::new(&x, cost);
+        given.push(cand.clone());
+        seeds.push(cand);
+    }
     let opts = LmOptions {
         max_iters: 40,
         rel_tol: 1e-7,
@@ -899,21 +958,30 @@ pub fn run(a: Args) -> Res<()> {
         seeds
             .par_iter()
             .map(|seed| {
-                let mut x = seed.x();
-                let mut lv = Vec::new();
-                let mut cost = 0.0;
-                for (sigma, g) in &levels {
-                    let c = (sigma / 2.0).max(8.0);
-                    let out = minimize(
-                        |v: &DVector<f64>| residuals(&block, g, v.as_slice(), c, &fit_pts),
-                        DVector::from_column_slice(&x),
-                        &steps,
-                        &opts,
-                    );
-                    x.copy_from_slice(out.x.as_slice());
-                    cost = out.cost / fit_pts.len() as f64;
-                    lv.push(stats(&block, g, &x, *sigma, c, &fit_pts));
-                }
+                // LM down the given DEM levels from the seed: (pose, final cost, per-level stats).
+                let path = |lvls: &[(f64, Grid)]| {
+                    let mut x = seed.x();
+                    let mut lv = Vec::new();
+                    let mut cost = 0.0;
+                    for (sigma, g) in lvls {
+                        let c = (sigma / 2.0).max(8.0);
+                        let out = minimize(
+                            |v: &DVector<f64>| residuals(&block, g, v.as_slice(), c, &fit_pts),
+                            DVector::from_column_slice(&x),
+                            &steps,
+                            &opts,
+                        );
+                        x.copy_from_slice(out.x.as_slice());
+                        cost = out.cost / fit_pts.len() as f64;
+                        lv.push(stats(&block, g, &x, *sigma, c, &fit_pts));
+                    }
+                    (x, cost, lv)
+                };
+                // Coarse to fine, and the finest level alone: blurred levels can drag a seed
+                // that already sits in a narrow true basin into a broad wrong one (IMG_3098).
+                let coarse = path(&levels);
+                let fine = path(&levels[levels.len() - 1..]);
+                let (x, cost, lv) = if fine.1 < coarse.1 { fine } else { coarse };
                 let g = &levels.last().unwrap().1;
                 let p0 = frame.enu_to_geodetic(&Vector3::new(x[4], x[5], x[6]));
                 let ground = g.at(x[4], x[5]).unwrap_or(f64::NAN);
@@ -1008,27 +1076,13 @@ pub fn run(a: Args) -> Res<()> {
         write_json(&a.out.join(format!("camera-{stem}.json")), &params)?;
     }
 
-    // Per-point misfits of the best fit, with the point's pixel in the first frame.
-    {
-        let g = &levels.last().unwrap().1;
-        let cam = &model.camera;
-        let mut csv = String::from("u,v,dist_m,resid_m\n");
-        for p in &block.pts {
-            let c = model.frames[0].r * p;
-            if c.z <= 0.0 {
-                continue;
-            }
-            let q = block.place(&x, p, &m);
-            if let Some(h) = g.at(q.x, q.y) {
-                let (u, v) = (cam.f * c.x / c.z + cam.cx, cam.f * c.y / c.z + cam.cy);
-                csv += &format!(
-                    "{u:.1},{v:.1},{:.1},{:.2}\n",
-                    p.norm() * x[3].exp(),
-                    q.z - h
-                );
-            }
-        }
-        fs::write(a.out.join("points.csv"), csv)?;
+    // Per-point misfits of the best fit (and of each --seed as given).
+    fs::write(a.out.join("points.csv"), point_misfits(&x))?;
+    for (k, s) in given.iter().enumerate() {
+        fs::write(
+            a.out.join(format!("points-seed{k}.csv")),
+            point_misfits(&s.x()),
+        )?;
     }
 
     #[derive(Serialize)]
