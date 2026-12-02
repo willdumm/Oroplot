@@ -35,9 +35,27 @@ pub struct Args {
     /// Prior position of the first frame (GPS).
     #[arg(long, value_name = "LON,LAT", allow_hyphen_values = true)]
     prior: String,
-    /// Prior altitude of the first frame (m above sea level); reported only.
+    /// Prior altitude of the first frame (m above sea level): reported, and a soft prior with
+    /// --gps-weight > 0 and --alt-sigma.
     #[arg(long)]
     prior_alt: Option<f64>,
+    /// GPS position of the last frame: with --gps-weight > 0, the block's horizontal travel
+    /// direction is softly tied to the GPS track from --prior to here (if they are ≥ 30 m apart).
+    #[arg(long, value_name = "LON,LAT", allow_hyphen_values = true)]
+    prior_last: Option<String>,
+    /// Weight of the soft GPS prior: each term adds ½·w²·ln(1 + (misfit/σ)²) to the per-point
+    /// cost, so a stale fix costs little more than a far one. 0 (default) turns it off.
+    #[arg(long, default_value_t = 0.0)]
+    gps_weight: f64,
+    /// σ of the first frame's horizontal offset from --prior (m).
+    #[arg(long, default_value_t = 500.0)]
+    gps_sigma: f64,
+    /// σ of the first frame's altitude from --prior-alt (m).
+    #[arg(long, default_value_t = 150.0)]
+    alt_sigma: f64,
+    /// σ of the travel direction from the GPS track (degrees).
+    #[arg(long, default_value_t = 20.0)]
+    track_sigma: f64,
     /// Prior heading of the first frame's optical axis (degrees from true north).
     #[arg(long)]
     heading: f64,
@@ -492,6 +510,17 @@ struct Block<'a> {
     /// Points relative to frame 0's centre.
     pts: Vec<Vector3<f64>>,
     cams: Vec<Vector3<f64>>,
+    gps: Option<GpsPrior>,
+}
+
+/// Soft GPS prior on the first frame's position and altitude and on the travel direction, as
+/// Cauchy terms (see --gps-weight). The ENU origin is the GPS position of the first frame.
+struct GpsPrior {
+    weight: f64,
+    sigma: f64,
+    alt: Option<(f64, f64)>,
+    /// Unit horizontal GPS track (first to last frame) and σ (rad).
+    track: Option<(Vector3<f64>, f64)>,
 }
 
 impl Block<'_> {
@@ -544,6 +573,21 @@ fn residuals(b: &Block, g: &Grid, x: &[f64], c: f64, pts: &[Vector3<f64>]) -> DV
     let w = (pts.len() as f64).sqrt() * c;
     let out_of =
         |v: f64, (lo, hi): (f64, f64), unit: f64| ((lo - v).max(0.0) + (v - hi).max(0.0)) / unit;
+    if let Some(gp) = &b.gps {
+        // Scaled by √N like the barriers, so each term's share of the per-point cost is
+        // ½ w² ln(1 + (misfit/σ)²) whatever the number of points.
+        let k = (pts.len() as f64).sqrt() * gp.weight;
+        r.push(k * cauchy(x[4] / gp.sigma, 1.0));
+        r.push(k * cauchy(x[5] / gp.sigma, 1.0));
+        if let Some((alt, sigma)) = gp.alt {
+            r.push(k * cauchy((x[6] - alt) / sigma, 1.0));
+        }
+        if let (Some((dir, sigma)), Some(last)) = (gp.track, b.cams.last()) {
+            let d = m * last;
+            let ang = (dir.x * d.y - dir.y * d.x).atan2(dir.x * d.x + dir.y * d.y);
+            r.push(k * cauchy(ang / sigma, 1.0));
+        }
+    }
     r.push(w * out_of(x[3], b.ln_scale, 0.02));
     let dyaw = (x[0] - 0.5 * (b.yaw.0 + b.yaw.1) + 180.0).rem_euclid(360.0) - 180.0;
     r.push(
@@ -687,6 +731,7 @@ pub fn run(a: Args) -> Res<()> {
         median_dist,
         pts: model.points.iter().map(|p| p - c0).collect(),
         cams: model.frames.iter().map(|f| f.centre - c0).collect(),
+        gps: None,
     };
     // Grid half-width: the search radius plus the block's reach at the largest scale.
     let reach = block.pts.iter().map(|p| p.norm()).fold(0f64, f64::max) * smax;
@@ -700,6 +745,39 @@ pub fn run(a: Args) -> Res<()> {
 
     let (lon, lat) = parse_lonlat(&a.prior)?;
     let frame = EnuFrame::new(LonLatAlt::new(lon, lat, 0.0));
+    let mut block = block;
+    if a.gps_weight > 0.0 {
+        let track = match &a.prior_last {
+            Some(s) => {
+                let (lo, la) = parse_lonlat(s)?;
+                let v = frame.geodetic_to_enu(LonLatAlt::new(lo, la, 0.0));
+                let h = Vector3::new(v.x, v.y, 0.0);
+                (h.norm() >= 30.0).then(|| (h / h.norm(), a.track_sigma.to_radians()))
+            }
+            None => None,
+        };
+        eprintln!(
+            "gps prior: weight {}, σ {} m{}{}",
+            a.gps_weight,
+            a.gps_sigma,
+            a.prior_alt.map_or(String::new(), |h| format!(
+                ", alt {h:.0} ± {} m",
+                a.alt_sigma
+            )),
+            track.map_or(String::new(), |(d, _)| format!(
+                ", track {:.0}° ± {}°",
+                d.x.atan2(d.y).to_degrees().rem_euclid(360.0),
+                a.track_sigma
+            ))
+        );
+        block.gps = Some(GpsPrior {
+            weight: a.gps_weight,
+            sigma: a.gps_sigma,
+            alt: a.prior_alt.map(|h| (h, a.alt_sigma)),
+            track,
+        });
+    }
+    let block = block;
     let terrain = a.terrain.load()?;
     let base = Grid::sample(&terrain, &frame, half, 10.0, a.threads);
     if a.map {
