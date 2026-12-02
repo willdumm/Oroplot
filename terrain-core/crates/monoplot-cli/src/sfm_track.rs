@@ -670,6 +670,9 @@ pub fn run(a: Args) -> Res<()> {
     }
 
     let kept: Vec<&Track> = tracks.iter().filter(|t| t.obs.len() >= 2).collect();
+    if kept.is_empty() {
+        return Err("no track survived two frames (motion too large for KLT?)".into());
+    }
     let mut csv = format!("# {w} {h}\n# frames {}\ntrack,frame,u,v\n", names.join(","));
     for (i, t) in kept.iter().enumerate() {
         for (f, p) in &t.obs {
