@@ -7,7 +7,7 @@ use crate::common::{
 use crate::draw;
 use clap::Args as ClapArgs;
 use image::{imageops, Rgb, RgbImage};
-use monoplot::camera::az_el_to_enu;
+use monoplot::camera::{az_el, az_el_to_enu};
 use monoplot::horizon::{render_depth, skyline_row};
 use monoplot::{Camera, HorizonOptions, Panorama};
 use std::path::PathBuf;
@@ -31,6 +31,45 @@ pub struct Args {
     alpha: f64,
     #[arg(long)]
     out: PathBuf,
+    /// CSV of pixels to ray-cast to the DEM: rows `id,u,v` (a header line is skipped).
+    #[arg(long, requires = "cast_out")]
+    cast_pixels: Option<PathBuf>,
+    /// Output CSV of the hits: `id,u,v,lon,lat,height,slant` (rays that miss are left out).
+    #[arg(long, requires = "cast_pixels")]
+    cast_out: Option<PathBuf>,
+}
+
+/// Ray-casts each pixel listed in `input` (`id,u,v` rows) to the terrain; writes the hits to `out`.
+fn cast_pixels(cam: &Camera, terrain: &Terrain, input: &PathBuf, out: &PathBuf) -> Res<()> {
+    let sphere = cam.sphere();
+    let mut s = terrain.sampler();
+    let mut csv = String::from("id,u,v,lon,lat,height,slant\n");
+    let (mut n, mut hits) = (0, 0);
+    for line in std::fs::read_to_string(input)?.lines() {
+        let f: Vec<&str> = line.split(',').collect();
+        let (Some(id), Some(Ok(u)), Some(Ok(v))) = (
+            f.first(),
+            f.get(1).map(|x| x.trim().parse::<f64>()),
+            f.get(2).map(|x| x.trim().parse::<f64>()),
+        ) else {
+            continue;
+        };
+        n += 1;
+        let (az, el) = az_el(&cam.pixel_to_enu_dir([u, v]));
+        if let Some(h) = s.ray_cast(&sphere, az, el, &RayCastOptions::default()) {
+            hits += 1;
+            csv += &format!(
+                "{id},{u},{v},{:.8},{:.8},{:.2},{:.2}\n",
+                h.lon, h.lat, h.height, h.slant_distance
+            );
+        }
+    }
+    std::fs::write(out, csv)?;
+    println!(
+        "cast: {hits}/{n} pixels hit the terrain -> {}",
+        out.display()
+    );
+    Ok(())
 }
 
 const SKY_TOP: [u8; 3] = [110, 160, 225];
@@ -118,6 +157,9 @@ pub fn draw_skyline_and_ridges(img: &mut RgbImage, cam: &Camera, pano: &Panorama
 pub fn run(a: Args) -> Res<()> {
     let terrain = a.terrain.load()?;
     let cam = load_camera(&a.camera)?;
+    if let (Some(input), Some(out)) = (&a.cast_pixels, &a.cast_out) {
+        cast_pixels(&cam, &terrain, input, out)?;
+    }
     let (pano, t_pano) = timed(|| {
         Panorama::render(
             &terrain,

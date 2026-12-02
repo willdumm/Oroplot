@@ -9,6 +9,7 @@ mod panorama;
 mod render;
 pub(crate) mod sfm;
 mod sfm_ba;
+mod sfm_sweep;
 mod sfm_synth;
 mod sfm_track;
 mod solve;
@@ -44,6 +45,8 @@ enum Cmd {
     SfmRegister(sfm::Args),
     /// Relative bundle adjustment of a clip from sfm-track tracks; writes a COLMAP TXT model.
     SfmBa(sfm_ba::Args),
+    /// Fix a sideways two-view block's shape: sweep the ill-determined turn, keep the best DEM registration.
+    SfmSweep(sfm_sweep::Args),
     /// Track features through a video clip's frames (KLT).
     SfmTrack(sfm_track::Args),
     /// Write a synthetic SfM block with a known pose as a COLMAP TXT model.
@@ -68,6 +71,7 @@ fn main() {
         Cmd::SfmSynth(a) => sfm_synth::run(a),
         Cmd::SfmTrack(a) => sfm_track::run(a),
         Cmd::SfmBa(a) => sfm_ba::run(a),
+        Cmd::SfmSweep(a) => sfm_sweep::run(a),
         Cmd::Solve(a) => solve::run(a),
         Cmd::SynthPhoto(a) => synth_photo::run(a),
         Cmd::EvalGeopose3k(a) => geopose3k::run(a),

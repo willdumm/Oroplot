@@ -491,7 +491,7 @@ fn essential_init(
 
 /// Initial state of `p`: the first observation's ray and an inverse depth by linear
 /// triangulation (None if behind the cameras or degenerate).
-fn triangulate(p: &Point, poses: &[Pose], cam: &Pinhole) -> (State, bool) {
+pub(crate) fn triangulate(p: &Point, poses: &[Pose], cam: &Pinhole) -> (State, bool) {
     let (_, uv0) = p.obs[0];
     let ray = cam.ray(uv0[0], uv0[1]);
     let a = &poses[p.reff];
@@ -1248,7 +1248,7 @@ pub fn write_colmap(
 
 /// Poses of `names` from a COLMAP TXT model, moved so frame 0 is the identity at the origin and
 /// |c_last - c_0| = 1.
-fn poses_from_colmap(dir: &Path, names: &[String]) -> Res<Vec<Pose>> {
+pub(crate) fn poses_from_colmap(dir: &Path, names: &[String]) -> Res<Vec<Pose>> {
     let text = fs::read_to_string(dir.join("images.txt"))?;
     let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     let mut found = std::collections::HashMap::new();

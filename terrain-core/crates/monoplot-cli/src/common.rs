@@ -18,7 +18,7 @@ pub const ATTRIBUTION_KEY: &str = "Attribution";
 pub const ATTRIBUTION_TEXT: &str = "Mapterhorn (https://mapterhorn.com)";
 
 /// Terrain selection shared by every command that needs elevations.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct TerrainArgs {
     /// PMTiles DEM archive (512 px Terrarium WebP); repeat for several, in priority order.
     #[arg(long = "dem", value_name = "PATH")]

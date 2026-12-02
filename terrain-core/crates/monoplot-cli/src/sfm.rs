@@ -25,13 +25,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-#[derive(ClapArgs)]
+#[derive(ClapArgs, Clone)]
 pub struct Args {
     #[command(flatten)]
     terrain: TerrainArgs,
     /// COLMAP sparse model directory in TXT format (cameras.txt, images.txt, points3D.txt).
     #[arg(long)]
-    model: PathBuf,
+    pub(crate) model: PathBuf,
     /// Prior position of the first frame (GPS).
     #[arg(long, value_name = "LON,LAT", allow_hyphen_values = true)]
     prior: String,
@@ -76,7 +76,7 @@ pub struct Args {
     frames: Vec<String>,
     /// Output directory.
     #[arg(long)]
-    out: PathBuf,
+    pub(crate) out: PathBuf,
     /// Also write a shaded-relief map of the DEM grid (lakes in blue, 1 km grid, prior in red).
     #[arg(long)]
     map: bool,
