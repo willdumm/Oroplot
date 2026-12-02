@@ -62,8 +62,10 @@ pub struct Args {
     /// Also write a shaded-relief map of the DEM grid (lakes in blue, 1 km grid, prior in red).
     #[arg(long)]
     map: bool,
-    /// Distinct grid-search basins to prescreen with a short LM on the blurred levels.
-    #[arg(long, default_value_t = 300)]
+    /// Distinct grid-search basins to prescreen with a short LM on the blurred levels. The grid
+    /// score ranks the true basin of a low pass poorly (IMG_3098 video: #450), so the default
+    /// keeps them all (~1100 for a 3 km, ±180° search).
+    #[arg(long, default_value_t = 5000)]
     prescreen: usize,
     /// Prescreened basins to refine fully.
     #[arg(long, default_value_t = 24)]
@@ -124,13 +126,31 @@ fn fit_tilt(d: &[f64], xy: &[[f64; 2]], w: &[f64], med: f64, tau: f64) -> [f64; 
 
 /// Best `max` candidates (sorted by cost) with no better one within `dist` m and `dyaw` degrees.
 fn distinct(sorted: Vec<Candidate>, dist: f64, dyaw: f64, max: usize) -> Vec<Candidate> {
+    // Kept candidates hashed by `dist`-sized cells: only the 3x3 cells around one can be near.
+    let mut cells: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
+    let cell = |c: &Candidate| {
+        (
+            (c.east / dist).floor() as i64,
+            (c.north / dist).floor() as i64,
+        )
+    };
     let mut kept: Vec<Candidate> = Vec::new();
     for c in sorted {
-        let near = kept.iter().any(|s| {
-            let dy = (s.yaw - c.yaw).rem_euclid(360.0);
-            (s.east - c.east).hypot(s.north - c.north) < dist && dy.min(360.0 - dy) < dyaw
+        let (ce, cn) = cell(&c);
+        let near = (-1..=1).any(|de| {
+            (-1..=1).any(|dn| {
+                cells.get(&(ce + de, cn + dn)).is_some_and(|ix| {
+                    ix.iter().any(|&i| {
+                        let s = &kept[i];
+                        let dy = (s.yaw - c.yaw).rem_euclid(360.0);
+                        (s.east - c.east).hypot(s.north - c.north) < dist
+                            && dy.min(360.0 - dy) < dyaw
+                    })
+                })
+            })
         });
         if !near {
+            cells.entry((ce, cn)).or_default().push(kept.len());
             kept.push(c);
         }
         if kept.len() >= max {
@@ -851,7 +871,7 @@ pub fn run(a: Args) -> Res<()> {
     // The grid score on the 300 m blur alone ranks the true basin of a real block
     // behind dozens of false ones; a few LM steps separate them.
     let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
-    let quick_pts = subsample(&block.pts, 500);
+    let quick_pts = subsample(&block.pts, 250);
     let quick_opts = LmOptions {
         max_iters: 15,
         rel_tol: 1e-5,
