@@ -4,6 +4,7 @@ mod common;
 mod draw;
 mod elevation;
 mod geopose3k;
+mod lens_focal;
 mod overlay;
 mod panorama;
 mod render;
@@ -43,6 +44,8 @@ enum Cmd {
     Overlay(overlay::Args),
     /// Register a COLMAP SfM block to the DEM (7-DoF similarity).
     SfmRegister(sfm::Args),
+    /// Print the focal (px) that an image's EXIF gives (sensor table, else 35 mm-equivalent).
+    LensFocal(lens_focal::Args),
     /// Relative bundle adjustment of a clip from sfm-track tracks; writes a COLMAP TXT model.
     SfmBa(sfm_ba::Args),
     /// Fix a sideways two-view block's shape: sweep the ill-determined turn, keep the best DEM registration.
@@ -70,6 +73,7 @@ fn main() {
         Cmd::SfmRegister(a) => sfm::run(a),
         Cmd::SfmSynth(a) => sfm_synth::run(a),
         Cmd::SfmTrack(a) => sfm_track::run(a),
+        Cmd::LensFocal(a) => lens_focal::run(a),
         Cmd::SfmBa(a) => sfm_ba::run(a),
         Cmd::SfmSweep(a) => sfm_sweep::run(a),
         Cmd::Solve(a) => solve::run(a),

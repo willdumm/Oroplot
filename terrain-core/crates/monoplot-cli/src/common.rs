@@ -217,3 +217,32 @@ mod tests {
         assert!(parse_lonlat("5").is_err());
     }
 }
+
+/// Lens EXIF from `exiftool -j` (with or without `-n`) output for one image: the first
+/// object of the array, or a bare object.
+pub fn read_lens_exif(path: &Path) -> Res<monoplot::lens::LensExif> {
+    let v: serde_json::Value = read_json(path)?;
+    let o = match &v {
+        serde_json::Value::Array(a) => a.first().cloned().unwrap_or_default(),
+        _ => v,
+    };
+    // `-n` gives numbers; without it values read like "4.2 mm" or "29 mm".
+    let num = |k: &str| -> Option<f64> {
+        match o.get(k)? {
+            serde_json::Value::Number(n) => n.as_f64(),
+            serde_json::Value::String(s) => s.split_whitespace().next()?.parse().ok(),
+            _ => None,
+        }
+    };
+    let px = |k: &str| num(k).filter(|x| *x > 0.0).map(|x| x as u32);
+    Ok(monoplot::lens::LensExif {
+        lens_model: o
+            .get("LensModel")
+            .and_then(|s| s.as_str())
+            .map(str::to_string),
+        focal_mm: num("FocalLength"),
+        f35: num("FocalLengthIn35mmFormat"),
+        digital_zoom: num("DigitalZoomRatio"),
+        frame: px("ExifImageWidth").zip(px("ExifImageHeight")),
+    })
+}

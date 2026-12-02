@@ -117,16 +117,15 @@ impl Intrinsics {
         height: u32,
         frame: Option<(u32, u32)>,
     ) -> Self {
-        let (w, h) = (width as f64, height as f64);
-        let (mut fw, mut fh) = match frame {
-            Some((a, b)) if a > 0 && b > 0 => (a as f64, b as f64),
-            _ => (w, h),
-        };
-        if fw != fh && w != h && (fw > fh) != (w > h) {
-            std::mem::swap(&mut fw, &mut fh);
-        }
-        let scale = (w / fw).max(h / fh);
+        let (fw, fh, scale) = frame_fit(width, height, frame);
         let f = f35 * fw.hypot(fh) * scale / 36f64.hypot(24.0);
+        Self::centred(f, width, height)
+    }
+
+    /// Focal `f` px with the principal point at the centre of a `width` x `height`
+    /// image, focal free to refine.
+    pub(crate) fn centred(f: f64, width: u32, height: u32) -> Self {
+        let (w, h) = (width as f64, height as f64);
         Self {
             refine_focal: true,
             ..Self::pinhole(f, f, w / 2.0, h / 2.0)
@@ -152,6 +151,22 @@ impl Intrinsics {
             ..*self
         }
     }
+}
+
+/// The recorded frame (w, h px) that a `width` x `height` image was cut from, turned
+/// to the image's orientation, and the image's px per frame px. The image is taken to
+/// be a centred crop of the frame, scaled so that it spans the frame along one axis.
+/// `None`, or a frame with a zero side, means the image is the frame.
+pub(crate) fn frame_fit(width: u32, height: u32, frame: Option<(u32, u32)>) -> (f64, f64, f64) {
+    let (w, h) = (width as f64, height as f64);
+    let (mut fw, mut fh) = match frame {
+        Some((a, b)) if a > 0 && b > 0 => (a as f64, b as f64),
+        _ => (w, h),
+    };
+    if fw != fh && w != h && (fw > fh) != (w > h) {
+        std::mem::swap(&mut fw, &mut fh);
+    }
+    (fw, fh, (w / fw).max(h / fh))
 }
 
 /// Camera orientation in degrees.

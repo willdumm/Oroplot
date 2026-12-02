@@ -43,9 +43,14 @@ pub struct Args {
     /// Tracks CSV from `sfm-track`.
     #[arg(long)]
     tracks: PathBuf,
-    /// Focal length (px); default 1442 scaled to the frame width (iPhone main camera, 16:9 video).
+    /// Focal length (px). Overrides --exif.
     #[arg(long)]
     focal: Option<f64>,
+    /// `exiftool -j` output for the clip's camera: the focal is the lens focal over the
+    /// tabulated sensor width (monoplot/data/lens_sensors.json) when the camera is
+    /// listed, else the 35 mm-equivalent, scaled to the tracks' frame size.
+    #[arg(long, required_unless_present = "focal")]
+    exif: Option<PathBuf>,
     /// Frame rate (frames per second), for the reported speed.
     #[arg(long, default_value_t = 30.0)]
     fps: f64,
@@ -970,7 +975,25 @@ pub fn run(a: Args) -> Res<()> {
         .ok();
     let t = read_tracks(&a.tracks)?;
     let nf = t.frames.len();
-    let f = a.focal.unwrap_or(1442.0 * t.width as f64 / 1920.0);
+    let f = match (a.focal, &a.exif) {
+        (Some(f), _) => f,
+        (None, Some(p)) => {
+            let x = crate::common::read_lens_exif(p)?;
+            let e = monoplot::lens::focal_from_exif(&x, t.width, t.height)
+                .ok_or("--exif has neither a listed LensModel nor FocalLengthIn35mmFormat")?;
+            if let Some(n) = &e.note {
+                eprintln!("focal: {n}");
+            }
+            eprintln!(
+                "focal: {:.1} px ± {:.0}% from {:?}",
+                e.intrinsics.fx,
+                100.0 * e.rel_sigma,
+                e.source
+            );
+            e.intrinsics.fx
+        }
+        (None, None) => return Err("give --focal PX or --exif FILE".into()),
+    };
     let cam = Pinhole {
         f,
         cx: t.width as f64 / 2.0,

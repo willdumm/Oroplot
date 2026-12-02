@@ -10,11 +10,11 @@ terrain.workspace = true
 nalgebra.workspace = true
 rayon = { workspace = true, optional = true }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
-serde_json.workspace = true
 
 [features]
 default = ["parallel"]

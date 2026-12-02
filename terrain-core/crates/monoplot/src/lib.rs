@@ -7,6 +7,7 @@ pub mod ctrl;
 pub mod ctrl1;
 pub mod heightpano;
 pub mod horizon;
+pub mod lens;
 pub mod lm;
 pub mod location;
 mod par;

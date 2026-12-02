@@ -110,6 +110,32 @@ Work dir /tank/data/scratch/sfm/klt. Poses are the registered frame (3147: f044,
   (BA's 3x3 point blocks), not just 1/distance.
 - Speed (3 threads): tracking 30-100 s per clip, BA 20-70 s, registration ~45 s. Not fast yet.
 
+## Focal from EXIF (2026-12-02)
+
+`sfm-ba --exif FILE` and `solve --exif FILE` (`exiftool -j` output) replace hard-coded
+focals; `lens-focal` prints the value for scripts. `monoplot::lens` takes the lens focal
+(mm) over the sensor width from `monoplot/data/lens_sensors.json`, keyed by EXIF
+`LensModel` ("iPhone 6s back camera 4.15mm f/2.2" -> iPhone 6s, back), and falls back
+to the 35 mm-equivalent when the camera is not listed or the two disagree by more than
+6% (a 2x crop, another back camera, a resize). The table holds openMVG's iPhone rows
+(through the XS, one width per model, read as the main back camera); later iPhones and
+their other cameras still need sourcing. Estimates carry a relative sigma (2% table, 4%
+equivalent) for a future focal prior.
+
+The table value differs from the 35 mm-equivalent by about 1% for both cameras here:
+IMG_72xx-73xx (iPhone 6s, 1920x1440) 1629.4 vs 1608.6 px; IMG_30xx-31xx (iPhone 13 Pro,
+not listed) 1442.2 px. Re-running the ten 2019 pairs (sfm-sweep) at 1629.4 keeps all in the
+right basin; cost changes -2.3 to +2.3, except 7317-7318 44.8 -> 36.6 (yaw 107.1, pitch
+-21.2, 1254 m), whose far skyline now lies on the photo's.
+
+Why not fit the focal: on IMG_7317-7318 the sweep's registration cost falls steadily
+with focal (1500 54.5, 1555 44.8, 1609 44.8, 1665 37.6, 1730 36.1) while the altitude
+climbs (1131 -> 1365 m; GPS 1203). The point heights trade focal against altitude, so the
+cost does not pick a focal: at 1730 the rendered skyline sits ~100 px above the photo's.
+On nine other 2019 pairs 1665 changed the cost by -1.5 to +2.9 and broke 7300-7301
+(yaw 312.6, 2 km from GPS). Freeing the focal needs a constraint that separates it from
+altitude: the skyline term below, a tighter GPS altitude prior, or frames that rotate.
+
 ## Future work: skyline term in sfm-register
 
 Add a residual comparing each frame's sky mask (or a sample of frames, plus any still) with

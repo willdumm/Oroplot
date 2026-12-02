@@ -23,8 +23,12 @@ pub struct Args {
     #[arg(long, conflicts_with = "f35")]
     intrinsics: Option<PathBuf>,
     /// EXIF 35 mm-equivalent focal length (mm); the focal is then refined.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "exif")]
     f35: Option<f64>,
+    /// `exiftool -j` output for the photo: focal from the lens focal over the tabulated
+    /// sensor width when the camera is listed, else the 35 mm-equivalent; then refined.
+    #[arg(long, conflicts_with = "intrinsics")]
+    exif: Option<PathBuf>,
     /// The frame (px) that --f35 refers to, when the image is a crop or resize of it:
     /// EXIF ExifImageWidth,ExifImageHeight (PixelXDimension, PixelYDimension).
     #[arg(long, value_name = "W,H", value_parser = parse_size, requires = "f35")]
@@ -84,15 +88,22 @@ pub fn run(a: Args) -> Res<()> {
             .or_else(|| mask.as_ref().map(|m| m.dimensions()))
             .ok_or("--width and --height are required without --photo or --mask")?,
     };
-    let intrinsics = match (&a.intrinsics, a.f35) {
-        (Some(p), _) => read_json::<Intrinsics>(p)?,
-        (None, Some(f)) => Intrinsics::from_35mm_equivalent_of_frame(
-            f,
-            width,
-            height,
-            a.f35_frame,
-        ),
-        (None, None) => return Err("give --intrinsics FILE or --f35 MM".into()),
+    let intrinsics = match (&a.intrinsics, a.f35, &a.exif) {
+        (Some(p), _, _) => read_json::<Intrinsics>(p)?,
+        (None, Some(f), _) => {
+            Intrinsics::from_35mm_equivalent_of_frame(f, width, height, a.f35_frame)
+        }
+        (None, None, Some(p)) => {
+            let x = crate::common::read_lens_exif(p)?;
+            let e = monoplot::lens::focal_from_exif(&x, width, height)
+                .ok_or("--exif has neither a listed LensModel nor FocalLengthIn35mmFormat")?;
+            if let Some(n) = &e.note {
+                eprintln!("focal: {n}");
+            }
+            eprintln!("focal: {:.1} px from {:?}", e.intrinsics.fx, e.source);
+            e.intrinsics
+        }
+        (None, None, None) => return Err("give --intrinsics FILE, --f35 MM or --exif FILE".into()),
     };
 
     // Skyline at the source resolution, then scaled to the camera resolution.
@@ -147,15 +158,7 @@ pub fn run(a: Args) -> Res<()> {
         },
         ..SessionOptions::default()
     };
-    let mut session = Session::new(
-        terrain,
-        intrinsics,
-        width,
-        height,
-        prior,
-        &ZeroGeoid,
-        opts,
-    )?;
+    let mut session = Session::new(terrain, intrinsics, width, height, prior, &ZeroGeoid, opts)?;
     let skyline_empty = skyline_px.is_empty();
     session.set_skyline(skyline_px);
     let ctrl1_radius = a
@@ -164,10 +167,23 @@ pub fn run(a: Args) -> Res<()> {
     let (result, secs) = timed(|| {
         if let Some(radius_m) = ctrl1_radius {
             session.add_correspondences(&correspondences);
-            let height = if prior.alt.is_some() { HeightMode::Prior } else { HeightMode::Unknown };
+            let height = if prior.alt.is_some() {
+                HeightMode::Prior
+            } else {
+                HeightMode::Unknown
+            };
             session
-                .search_ctrl1(&Ctrl1Options { radius_m, height, ..Ctrl1Options::default() })
-                .map(|_| session.solution().expect("search_ctrl1 keeps its solution").clone())
+                .search_ctrl1(&Ctrl1Options {
+                    radius_m,
+                    height,
+                    ..Ctrl1Options::default()
+                })
+                .map(|_| {
+                    session
+                        .solution()
+                        .expect("search_ctrl1 keeps its solution")
+                        .clone()
+                })
         } else if correspondences.is_empty() {
             session.solve().cloned()
         } else {

@@ -1,0 +1,26 @@
+{
+  "about": "Sensor widths (mm, along the sensor's long side) of phone cameras, keyed by the camera named in EXIF LensModel (e.g. 'iPhone 6s back camera 4.15mm f/2.2' -> model 'iPhone 6s', camera 'back'). 'back' is the main (wide) back camera; on models with several back cameras the other lenses are not listed yet, and a lookup is rejected when it disagrees with the 35 mm-equivalent focal. Read by monoplot::lens (Rust) and meant to be shared with the web app.",
+  "sources": {
+    "openMVG": "openMVG sensor_width_camera_database.txt (develop, fetched 2026-12-02), iPhone rows; per-model values that do not distinguish cameras"
+  },
+  "lenses": [
+    { "model": "iPhone 4", "camera": "back", "sensor_width_mm": 4.54, "source": "openMVG" },
+    { "model": "iPhone 4S", "camera": "back", "sensor_width_mm": 4.54, "source": "openMVG" },
+    { "model": "iPhone 5", "camera": "back", "sensor_width_mm": 4.54, "source": "openMVG" },
+    { "model": "iPhone 5c", "camera": "back", "sensor_width_mm": 4.54, "source": "openMVG" },
+    { "model": "iPhone 5s", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 6", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 6 Plus", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 6s", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 6s Plus", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone SE", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 7", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 7 Plus", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 8", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone 8 Plus", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone X", "camera": "back", "sensor_width_mm": 4.89, "source": "openMVG" },
+    { "model": "iPhone XR", "camera": "back", "sensor_width_mm": 5.6, "source": "openMVG" },
+    { "model": "iPhone XS", "camera": "back", "sensor_width_mm": 5.6, "source": "openMVG" },
+    { "model": "iPhone XS Max", "camera": "back", "sensor_width_mm": 5.6, "source": "openMVG" }
+  ]
+}
