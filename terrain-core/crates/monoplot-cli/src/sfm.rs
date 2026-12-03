@@ -56,6 +56,11 @@ pub struct Args {
     /// σ of the travel direction from the GPS track (degrees).
     #[arg(long, default_value_t = 20.0)]
     track_sigma: f64,
+    /// Beyond this many σ, the horizontal offset from --prior and the altitude misfit from
+    /// --prior-alt also pay ½·w²·(misfit/σ − tail)², so a pose kilometres from the fix
+    /// can't win on terrain fit alone (the Cauchy part saturates). 0 turns the tail off.
+    #[arg(long, default_value_t = 1.0)]
+    gps_tail: f64,
     /// Prior heading of the first frame's optical axis (degrees from true north).
     #[arg(long)]
     heading: f64,
@@ -551,6 +556,8 @@ struct GpsPrior {
     weight: f64,
     sigma: f64,
     alt: Option<(f64, f64)>,
+    /// Quadratic tail beyond this many σ (0: none).
+    tail: f64,
     /// Unit horizontal GPS track (first to last frame) and σ (rad).
     track: Option<(Vector3<f64>, f64)>,
 }
@@ -617,8 +624,17 @@ pub(crate) fn residuals(
         let k = (pts.len() as f64).sqrt() * gp.weight;
         r.push(k * cauchy(x[4] / gp.sigma, 1.0));
         r.push(k * cauchy(x[5] / gp.sigma, 1.0));
+        let tail = |u: f64| {
+            if gp.tail > 0.0 {
+                k * (u.abs() - gp.tail).max(0.0)
+            } else {
+                0.0
+            }
+        };
+        r.push(tail(x[4].hypot(x[5]) / gp.sigma));
         if let Some((alt, sigma)) = gp.alt {
             r.push(k * cauchy((x[6] - alt) / sigma, 1.0));
+            r.push(tail((x[6] - alt) / sigma));
         }
         if let (Some((dir, sigma)), Some(last)) = (gp.track, b.cams.last()) {
             let d = m * last;
@@ -798,9 +814,10 @@ pub fn run(a: Args) -> Res<()> {
             None => None,
         };
         eprintln!(
-            "gps prior: weight {}, σ {} m{}{}",
+            "gps prior: weight {}, σ {} m, tail {}σ{}{}",
             a.gps_weight,
             a.gps_sigma,
+            a.gps_tail,
             a.prior_alt.map_or(String::new(), |h| format!(
                 ", alt {h:.0} ± {} m",
                 a.alt_sigma
@@ -815,6 +832,7 @@ pub fn run(a: Args) -> Res<()> {
             weight: a.gps_weight,
             sigma: a.gps_sigma,
             alt: a.prior_alt.map(|h| (h, a.alt_sigma)),
+            tail: a.gps_tail,
             track,
         });
     }
@@ -1203,6 +1221,9 @@ pub fn run(a: Args) -> Res<()> {
                             "sky: no skyline fits the solution at yaw {:.1} [{summary}]; it ranks after those that fit",
                             before.yaw
                         );
+                        // Its cost includes the capped skyline cost too, so that callers
+                        // comparing costs across registrations (sfm-sweep) don't prefer it.
+                        s.result.cost += fit.sky_cost;
                         s.sky = Some(fit);
                         continue;
                     }
