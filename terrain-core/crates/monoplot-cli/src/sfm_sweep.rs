@@ -289,6 +289,7 @@ pub fn run(a: Args) -> Res<()> {
                     up: r.up,
                     offset_from_prior_m: r.offset_from_prior_m,
                     speed_m_s: r.speed_m_s,
+                    sky: r.sky,
                     ..e
                 }
             }
@@ -461,6 +462,18 @@ fn read_best(path: &Path) -> Res<Entry> {
         up: f(&r["up"]),
         offset_from_prior_m: f(&s["offset_from_prior_m"]),
         speed_m_s: f(&s["speed_m_s"]),
-        sky: serde_json::from_value(s["sky"].clone()).ok(),
+        sky: match &s["sky"] {
+            serde_json::Value::Null => None,
+            v => match serde_json::from_value(v.clone()) {
+                Ok(fit) => Some(fit),
+                Err(err) => {
+                    eprintln!(
+                        "sweep: {}: skyline fit unreadable ({err}); not rescored",
+                        path.display()
+                    );
+                    None
+                }
+            },
+        },
     })
 }
