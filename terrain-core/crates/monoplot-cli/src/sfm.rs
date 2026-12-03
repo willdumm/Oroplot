@@ -1358,7 +1358,7 @@ pub fn run(a: Args) -> Res<()> {
                                 f.name,
                                 f.kept,
                                 f.points,
-                                f.median_abs_px,
+                                f.median_abs_px.unwrap_or(f64::NAN),
                                 f.sigma_px,
                                 f.tau,
                                 if f.used { "" } else { " DROPPED" }

@@ -176,7 +176,8 @@ pub(crate) struct SkyFrameStat {
     pub sigma_px: f64,
     pub tau: f64,
     pub kept: usize,
-    pub median_abs_px: f64,
+    /// Median |miss| (px); `None` when no column has a horizon (JSON cannot hold ∞).
+    pub median_abs_px: Option<f64>,
     pub used: bool,
 }
 
@@ -235,11 +236,15 @@ pub(crate) struct RawFrame {
     pub used: bool,
 }
 
-/// A noise model: the points' σ (m) and τ, and each frame's σ (px) and τ (columns).
+/// A noise model: the points' σ (m) and τ, and each frame's σ (px) and τ (columns); and
+/// the extent of the data the fits are compared on: the most points and, per frame, the
+/// most skyline columns any fit had.
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct Noise {
     pub point: (f64, f64),
     pub frames: Vec<(f64, f64)>,
+    pub n_points: usize,
+    pub cols: Vec<usize>,
 }
 
 impl Noise {
@@ -267,15 +272,35 @@ impl Noise {
                     .unwrap_or((GATE_MIN_PX, 1.0))
             })
             .collect();
-        Some(Noise { point, frames })
+        let n_points = fits.iter().map(|f| f.raw.d.len()).max()?;
+        let cols = (0..first.frames.len())
+            .map(|i| {
+                fits.iter()
+                    .filter_map(|f| f.raw.frames.get(i))
+                    .map(|fr| fr.miss.len())
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        Some(Noise {
+            point,
+            frames,
+            n_points,
+            cols,
+        })
     }
 }
 
 impl Raw {
     /// The fit's cost (per point) under noise model `r`, on the scale of `SkyFit`'s costs:
-    /// Cauchy likelihoods with the points counted as n/τ independent (with the normalizer
-    /// ln σ) and each frame's columns as 1/τ each; dropped frames and gated or missing
-    /// columns count at the gate.
+    /// a Cauchy likelihood with the points counted as n/τ independent (with the normalizer
+    /// ln σ), and a Gaussian one over each frame's kept columns, 1/τ each (`col_cost`);
+    /// dropped frames and gated or missing columns count at the gate.
+    ///
+    /// Every fit is priced on the same data: the points' mean cost, and each frame over
+    /// `r.cols` columns (those this fit predicts no horizon for count at the gate), per
+    /// `r.n_points`. Otherwise a pose that sees less skyline, or keeps fewer points, pays
+    /// less (IMG_7293-7294: a turn predicting no skyline at all scored best).
     pub(crate) fn score(&self, r: &Noise) -> f64 {
         let n = self.d.len().max(1) as f64;
         let (sp, tp) = r.point;
@@ -288,18 +313,19 @@ impl Raw {
             * c2
             / (2.0 * tp);
         let mut sky = 0.0;
-        for (fr, &(s, t)) in self.frames.iter().zip(&r.frames) {
+        for ((fr, &(s, t)), &cols) in self.frames.iter().zip(&r.frames).zip(&r.cols) {
             let gate = (5.0 * s).max(GATE_MIN_PX);
             let k2 = (self.w * self.c).powi(2) / t;
+            sky += k2 * col_cost(gate, s) * cols.saturating_sub(fr.miss.len()) as f64;
             for ((m, k), sd) in fr.miss.iter().zip(&fr.kept).zip(&fr.spread) {
                 let m = match m {
                     Some(m) if fr.used && *k => f64::from(*m).abs().min(gate),
                     _ => gate,
                 };
-                sky += 0.5 * k2 * (1.0 + (m / s.hypot(f64::from(*sd))).powi(2)).ln();
+                sky += k2 * col_cost(m, s.hypot(f64::from(*sd)));
             }
         }
-        (pts + 0.5 * self.prior2 + sky) / n + self.focal_cost
+        (pts + 0.5 * self.prior2) / n + sky / r.n_points.max(1) as f64 + self.focal_cost
     }
 }
 
@@ -561,6 +587,15 @@ fn col_sigma(frame_sigma: f64, p: &Pt) -> f64 {
     frame_sigma.hypot(p[2])
 }
 
+/// Negative log-likelihood of a kept column's |miss| `m` (px, at most the gate) of σ `s`.
+/// Gaussian, not Cauchy: outlier columns are already gated out, and what remains wrong is
+/// coherent (an offset or tilt shared by every column, IMG_7293-7294: 14 px at σ 4.8), which
+/// a Cauchy prices only logarithmically. Over n/τ independent columns a shared offset `a`
+/// costs ½(a / (σ/√(n/τ)))², the precision a detected skyline gives.
+fn col_cost(m: f64, s: f64) -> f64 {
+    0.5 * (m / s).powi(2)
+}
+
 fn median(v: &mut [f64]) -> f64 {
     if v.is_empty() {
         return f64::INFINITY;
@@ -780,9 +815,10 @@ impl Sky<'_, '_> {
                 .join(", ")
         );
 
-        // Rounds: broad (all columns), then gated with the Cauchy scale at 2σ and σ. The
-        // scale widens the basin without weakening the term near zero: a column's residual
-        // is (s/σ)·cauchy(miss/s), ≈ miss/σ for small misses.
+        // Rounds: broad (all columns), then gated with the Cauchy scale at 2σ, then gated and
+        // Gaussian at σ (`col_cost`, the likelihood the fit is scored by). The Cauchy scale
+        // widens the basin without weakening the term near zero: a column's residual is
+        // (s/σ)·cauchy(miss/s), ≈ miss/σ for small misses.
         // A frame that stops passing the shape test at the fitted pose is dropped and the
         // last round run again without it.
         let mut rounds = vec![4.0, 2.0, 1.0];
@@ -791,6 +827,7 @@ impl Sky<'_, '_> {
         let mut round = 0;
         while round < rounds.len() {
             let mult = rounds[round];
+            let gaussian = round > 0 && mult == 1.0;
             if !(0..nobs).any(|i| used[i] && keep[i].iter().any(|k| *k)) {
                 break;
             }
@@ -826,7 +863,13 @@ impl Sky<'_, '_> {
                     for (j, m) in ms.into_iter().enumerate() {
                         let (se, gain) = cols[j];
                         r.push(match m {
-                            Some(m) if used[i] && keep[i][j] => k * gain * cauchy(m / se, 1.0),
+                            Some(m) if used[i] && keep[i][j] => {
+                                if gaussian {
+                                    k * gain * m / se
+                                } else {
+                                    k * gain * cauchy(m / se, 1.0)
+                                }
+                            }
                             _ => 0.0,
                         });
                     }
@@ -970,14 +1013,14 @@ impl Sky<'_, '_> {
             });
             let ms = abs(&signed);
             let mut all: Vec<f64> = ms.iter().flatten().copied().collect();
-            let median_abs_px = median(&mut all);
+            let median_abs_px = (!all.is_empty()).then(|| median(&mut all));
             let k2 = (w * c).powi(2) / tau;
             for ((m, k), p) in ms.iter().zip(&keep[i]).zip(&pts[i]) {
                 let m = match m {
                     Some(m) if used[i] && *k => m.min(gate),
                     _ => gate,
                 };
-                sky_cost += 0.5 * k2 * (1.0 + (m / col_sigma(sigma, p)).powi(2)).ln();
+                sky_cost += k2 * col_cost(m, col_sigma(sigma, p));
             }
             frames.push(SkyFrameStat {
                 name: ob.name.clone(),
