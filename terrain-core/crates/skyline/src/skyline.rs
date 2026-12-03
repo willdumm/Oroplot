@@ -5,6 +5,10 @@ pub struct Skyline {
     pub rows: Vec<Option<f64>>,
     /// Confidence in `0..=1` per column (0 where `rows` is `None`).
     pub confidence: Vec<f32>,
+    /// Standard deviation (rows) of where the boundary may be in each column, given the rest
+    /// of the path: wide where another boundary (a hazy far ridge, a cloud edge) is nearly
+    /// as good. 0 where unknown.
+    pub spread: Vec<f32>,
 }
 
 impl Skyline {
@@ -12,6 +16,7 @@ impl Skyline {
         Skyline {
             rows: vec![None; width],
             confidence: vec![0.0; width],
+            spread: vec![0.0; width],
         }
     }
 
@@ -31,14 +36,21 @@ impl Skyline {
             let i1 = (i0 + 1).min(n - 1);
             let t = sx - i0 as f64;
             let (c0, c1) = (self.confidence[i0], self.confidence[i1]);
-            let (r, c) = match (self.rows[i0], self.rows[i1]) {
-                (Some(a), Some(b)) => (Some(a + (b - a) * t), c0 + (c1 - c0) * t as f32),
-                (Some(a), None) if t < 0.5 => (Some(a), c0),
-                (None, Some(b)) if t >= 0.5 => (Some(b), c1),
-                _ => (None, 0.0),
+            let (s0, s1) = (self.spread[i0], self.spread[i1]);
+            let tf = t as f32;
+            let (r, c, s) = match (self.rows[i0], self.rows[i1]) {
+                (Some(a), Some(b)) => (
+                    Some(a + (b - a) * t),
+                    c0 + (c1 - c0) * tf,
+                    s0 + (s1 - s0) * tf,
+                ),
+                (Some(a), None) if t < 0.5 => (Some(a), c0, s0),
+                (None, Some(b)) if t >= 0.5 => (Some(b), c1, s1),
+                _ => (None, 0.0, 0.0),
             };
             out.rows[j] = r.map(|r| r * scale_y);
             out.confidence[j] = c;
+            out.spread[j] = s * scale_y as f32;
         }
         out
     }

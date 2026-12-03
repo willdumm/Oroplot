@@ -593,6 +593,8 @@ pub fn detect_skyline(image: &ImageRef, opts: &DetectOptions) -> Skyline {
 
 /// Cost of a boundary row outside the band of [`detect_skyline_in_band`].
 const OUT_OF_BAND: f32 = 1e6;
+/// Path cost (the detector's units) that makes a boundary e times less likely.
+const CONF_SCALE: f32 = 8.0;
 
 /// [`detect_skyline`] with the boundary confined, per input column, to rows
 /// `band[x] = Some((lo, hi))` (input pixels). Columns whose band is `None` are `None`.
@@ -704,7 +706,21 @@ fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f6
             .filter(|&r| r.abs_diff(b) > near && in_band(x, r))
             .map(|r| m[r] - best)
             .fold(f32::INFINITY, f32::min);
-        let conf = 1.0 - (-gap / 8.0).exp();
+        let conf = 1.0 - (-gap / CONF_SCALE).exp();
+        // Spread: std of the rows weighted by exp(−extra cost / CONF_SCALE).
+        let (mut sw, mut s1, mut s2) = (0.0f64, 0.0f64, 0.0f64);
+        for r in (0..hh).filter(|&r| in_band(x, r)) {
+            let p = f64::from(-(m[r] - best) / CONF_SCALE).exp();
+            let d = r as f64 - b as f64;
+            sw += p;
+            s1 += p * d;
+            s2 += p * d * d;
+        }
+        let spread = if sw > 0.0 {
+            (s2 / sw - (s1 / sw).powi(2)).max(0.0).sqrt() as f32
+        } else {
+            0.0
+        };
         // Sub-row refinement on the min-marginal parabola.
         let (a, c, d) = (m[b - 1], m[b], m[b + 1]);
         let den = a - 2.0 * c + d;
@@ -716,6 +732,7 @@ fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f6
         if conf >= opts.min_confidence {
             sky.rows[x] = Some(f64::from(b as f32 + off));
             sky.confidence[x] = conf;
+            sky.spread[x] = spread;
         }
     }
     if (w, f) == (iw, 1) {

@@ -105,17 +105,17 @@ pub struct Args {
     seed: Vec<String>,
     /// Skyline of an image, NAME=PATH (repeatable): a photo, whose skyline is detected near
     /// the horizon each solution predicts (--sky-band), or a CSV of x,y skyline points at the
-    /// camera's resolution. Adds a weak, robust skyline term to the best few solutions (see
+    /// camera's resolution. Adds a robust skyline likelihood, with each frame's σ and
+    /// correlation length estimated from its misses, to the best few solutions (see
     /// sfm_sky.rs); frames whose skyline does not fit are dropped. `result.cost` then
     /// includes it, and sky-<frame>.csv holds the best solution's misses.
     #[arg(long)]
     pub(crate) sky: Vec<String>,
-    /// Weight of the skyline term: like --gps-weight, all its columns together add about
-    /// ½·w²·ln(1 + (miss/σ)²) to the per-point cost.
+    /// Tempering of the skyline likelihood: its cost is multiplied by w² (1 = as estimated).
     #[arg(long, default_value_t = 1.0)]
     sky_weight: f64,
-    /// σ of a skyline miss (px).
-    #[arg(long, default_value_t = 2.0)]
+    /// Floor of a frame's estimated skyline σ (px).
+    #[arg(long, default_value_t = 0.5)]
     sky_sigma: f64,
     /// Half-width (px) of the band around the predicted horizon in which a photo's skyline is
     /// detected (half as wide after the first round).
@@ -1214,11 +1214,13 @@ pub fn run(a: Args) -> Res<()> {
                         .iter()
                         .map(|f| {
                             format!(
-                                "{} {}/{} med {:.1} px{}",
+                                "{} {}/{} med {:.1} px σ {:.1} τ {:.1}{}",
                                 f.name,
                                 f.kept,
                                 f.points,
                                 f.median_abs_px,
+                                f.sigma_px,
+                                f.tau,
                                 if f.used { "" } else { " DROPPED" }
                             )
                         })
@@ -1231,12 +1233,12 @@ pub fn run(a: Args) -> Res<()> {
                         );
                         // Its cost includes the capped skyline cost too, so that callers
                         // comparing costs across registrations (sfm-sweep) don't prefer it.
-                        s.result.cost += fit.sky_cost;
+                        s.result.cost += fit.sky_cost + fit.focal_cost;
                         s.sky = Some(fit);
                         continue;
                     }
                     let x = fit.x;
-                    s.result = Candidate::new(&x, fit.dem_cost + fit.sky_cost);
+                    s.result = Candidate::new(&x, fit.dem_cost + fit.sky_cost + fit.focal_cost);
                     s.first_frame = frame.enu_to_geodetic(&Vector3::new(x[4], x[5], x[6]));
                     s.first_frame_height_above_ground =
                         x[6] - g.at(x[4], x[5]).unwrap_or(f64::NAN);
@@ -1245,9 +1247,9 @@ pub fn run(a: Args) -> Res<()> {
                     s.speed_m_s = s.baseline_m / a.duration;
                     let r = &s.result;
                     eprintln!(
-                        "sky: yaw {:.1}->{:.1} pitch {:.1}->{:.1} roll {:.1}->{:.1} up {:.0}->{:.0}  focal {:.1} px  cost dem {:.3} + sky {:.3}  [{summary}]",
+                        "sky: yaw {:.1}->{:.1} pitch {:.1}->{:.1} roll {:.1}->{:.1} up {:.0}->{:.0}  focal {:.1} px  cost dem {:.3} + sky {:.3} + focal {:.3}  [{summary}]",
                         before.yaw, r.yaw, before.pitch, r.pitch, before.roll, r.roll, before.up, r.up,
-                        fit.focal_px, fit.dem_cost, fit.sky_cost,
+                        fit.focal_px, fit.dem_cost, fit.sky_cost, fit.focal_cost,
                     );
                     s.sky = Some(fit);
                 }

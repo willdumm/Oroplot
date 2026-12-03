@@ -457,6 +457,7 @@ fn scaled_and_points() {
     let s = Skyline {
         rows: vec![Some(10.0), Some(20.0), None, Some(40.0)],
         confidence: vec![1.0, 0.5, 0.0, 1.0],
+        spread: vec![1.0, 1.0, 0.0, 2.0],
     };
     let d = s.scaled(8, 2.0);
     assert_eq!(d.rows.len(), 8);
@@ -477,6 +478,7 @@ fn reject_jumps_marks_outliers() {
     let mut s = Skyline {
         rows: vec![Some(100.0); 30],
         confidence: vec![1.0; 30],
+        spread: vec![1.0; 30],
     };
     s.rows[15] = Some(50.0);
     s.rows[16] = None;

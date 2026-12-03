@@ -15,8 +15,14 @@
 //! band half as wide after the first round. A CSV of points (e.g. drawn by hand) is used as
 //! given.
 //!
-//! The term is weak (`--sky-weight`, scaled like the GPS prior), robust (Cauchy), gated per
-//! column after each round, and a frame whose skyline does not fit is dropped entirely.
+//! The term is a likelihood on the same scale as the point heights' (whose cost is c² times
+//! a Cauchy negative log-likelihood of scale c per point): each frame's misses have their
+//! own σ and correlation length τ (columns), estimated from the misses less an offset and a
+//! slope (which a pose error mostly produces), so a clean skyline constrains the pose
+//! strongly and a ragged one weakly. Each column adds ½·w²·c²/τ·ln(1 + (miss/σ)²) (w =
+//! `--sky-weight`, 1 for the plain likelihood). Columns are gated after each round, and a
+//! frame whose skyline does not fit is dropped entirely. The focal prior is a Gaussian
+//! likelihood on the same scale.
 //!
 //! The horizon comes from a panorama rendered at each sky frame's position. Small moves of
 //! the camera use the panorama's first-order parallax (`Panorama::skyline_el_from`), and
@@ -62,7 +68,9 @@ const PREDICT_STEP: usize = 8;
 /// Options of the skyline term.
 #[derive(Clone, Copy)]
 pub(crate) struct SkyOpts {
+    /// Tempering of the skyline likelihood (1 = as estimated).
     pub weight: f64,
+    /// Floor of a frame's estimated σ (px).
     pub sigma_px: f64,
     /// Half-width (camera px) of the detection band around the predicted horizon.
     pub band_px: f64,
@@ -70,9 +78,12 @@ pub(crate) struct SkyOpts {
     pub focal: Option<(f64, f64)>,
 }
 
+/// A skyline point: x, y (camera px) and the detector's spread there (px; 0 when given).
+type Pt = [f64; 3];
+
 enum Source {
     /// Skyline points (camera px) as given.
-    Points(Vec<[f64; 2]>),
+    Points(Vec<Pt>),
     /// A photo, detected in a band around the predicted horizon.
     Photo(RgbImage),
 }
@@ -122,13 +133,13 @@ pub(crate) fn load_obs<'a>(
     Ok(out)
 }
 
-fn read_points(path: &Path) -> Res<Vec<[f64; 2]>> {
+fn read_points(path: &Path) -> Res<Vec<Pt>> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(text
         .lines()
         .filter_map(|l| {
             let (x, y) = l.split_once(',')?;
-            Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+            Some([x.trim().parse().ok()?, y.trim().parse().ok()?, 0.0])
         })
         .collect())
 }
@@ -145,6 +156,9 @@ struct View {
 pub(crate) struct SkyFrameStat {
     pub name: String,
     pub points: usize,
+    /// Estimated σ (px) and correlation length (columns) of the frame's misses.
+    pub sigma_px: f64,
+    pub tau: f64,
     pub kept: usize,
     pub median_abs_px: f64,
     pub used: bool,
@@ -165,6 +179,8 @@ pub(crate) struct SkyFit {
     pub dem_cost: f64,
     /// Skyline part (per point; dropped and missing columns count at the gate).
     pub sky_cost: f64,
+    /// Focal prior part (per point).
+    pub focal_cost: f64,
     pub frames: Vec<SkyFrameStat>,
 }
 
@@ -179,6 +195,74 @@ pub(crate) struct Sky<'a, 'b> {
     /// Cauchy scale of the point residuals (m).
     pub c: f64,
     pub pts: &'b [Vector3<f64>],
+}
+
+/// Noise of one frame's skyline: σ (px, at least `floor`) and correlation length τ
+/// (columns) of its misses after removing a robust (Theil–Sen) offset and slope over x.
+/// This is the model's share (DEM and lens against the photo); a column's σ adds the
+/// detector's spread there in quadrature (`col_sigma`).
+fn noise(pts: &[Pt], ms: &[Option<f64>], floor: f64) -> (f64, f64) {
+    let xy: Vec<(f64, f64)> = pts
+        .iter()
+        .zip(ms)
+        .filter_map(|(p, m)| m.map(|m| (p[0], m)))
+        .collect();
+    if xy.len() < 8 {
+        return (floor.max(GATE_MIN_PX), 1.0);
+    }
+    // Theil–Sen line: robust to the block of columns on a wrong ridge or a cloud.
+    let mut slopes: Vec<f64> = Vec::with_capacity(xy.len() * (xy.len() - 1) / 2);
+    for (i, p) in xy.iter().enumerate() {
+        for q in &xy[i + 1..] {
+            if q.0 != p.0 {
+                slopes.push((q.1 - p.1) / (q.0 - p.0));
+            }
+        }
+    }
+    let b = median(&mut slopes);
+    let b = if b.is_finite() { b } else { 0.0 };
+    let mut icpt: Vec<f64> = xy.iter().map(|(x, y)| y - b * x).collect();
+    let a = median(&mut icpt);
+    let r: Vec<f64> = xy.iter().map(|(x, y)| y - a - b * x).collect();
+    let mut d: Vec<f64> = r.iter().map(|v| v.abs()).collect();
+    let sigma = (1.4826 * median(&mut d)).max(floor);
+    // Integrated autocorrelation time over the inliers (within 3σ; the gate drops the
+    // rest), summed while positive.
+    let inl: Vec<Option<f64>> = r
+        .iter()
+        .map(|v| (v.abs() < 3.0 * sigma).then_some(*v))
+        .collect();
+    let vals: Vec<f64> = inl.iter().flatten().copied().collect();
+    let n = vals.len();
+    if n < 8 {
+        return (sigma, 1.0);
+    }
+    let mean = vals.iter().sum::<f64>() / n as f64;
+    let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64;
+    let mut tau = 1.0;
+    if var > 0.0 {
+        for k in 1..inl.len() / 2 {
+            let (s, m) = inl
+                .iter()
+                .zip(&inl[k..])
+                .filter_map(|(p, q)| Some(((*p)? - mean) * ((*q)? - mean)))
+                .fold((0.0, 0usize), |(s, m), v| (s + v, m + 1));
+            if m == 0 {
+                break;
+            }
+            let rho = s / m as f64 / var;
+            if rho <= 0.0 {
+                break;
+            }
+            tau += 2.0 * rho;
+        }
+    }
+    (sigma, tau.min(n as f64))
+}
+
+/// σ (px) of a column's miss: the frame's σ and the detector's spread in quadrature.
+fn col_sigma(frame_sigma: f64, p: &Pt) -> f64 {
+    frame_sigma.hypot(p[2])
 }
 
 fn median(v: &mut [f64]) -> f64 {
@@ -239,7 +323,7 @@ impl Sky<'_, '_> {
 
     /// Skyline points (camera px) of `ob`, detected within `half` px of the horizon that
     /// view `v` predicts (or as given).
-    fn points(&self, ob: &SkyObs, v: &View, half: f64) -> Vec<[f64; 2]> {
+    fn points(&self, ob: &SkyObs, v: &View, half: f64) -> Vec<Pt> {
         let img = match &ob.source {
             Source::Points(p) => return p.clone(),
             Source::Photo(img) => img,
@@ -273,31 +357,23 @@ impl Sky<'_, '_> {
             format: PixelFormat::Rgb8,
             data: img.as_raw(),
         };
-        let mut sky =
-            detect_skyline_in_band(&r, &DetectOptions::default(), &band).scaled(cw, 1.0 / sy);
+        let mut sky = detect_skyline_in_band(&r, &detect_opts(), &band).scaled(cw, 1.0 / sy);
         sky.reject_jumps((cw as usize / 64).max(5), 0.03 * ch as f64);
-        sky.points((cw as usize / 256).max(1))
-            .into_iter()
-            .map(|(x, y)| [x, y])
+        (0..sky.rows.len())
+            .step_by((cw as usize / 256).max(1))
+            .filter_map(|x| sky.rows[x].map(|y| [x as f64 + 0.5, y, f64::from(sky.spread[x])]))
             .collect()
     }
 
     /// Signed misses (px; ray elevation minus horizon elevation, times the focal; the
     /// predicted horizon row is about y + miss) of skyline points `pts` of `ob`, `None`
     /// where the panorama has no horizon.
-    fn misses(
-        &self,
-        x: &[f64],
-        fs: f64,
-        ob: &SkyObs,
-        v: &View,
-        pts: &[[f64; 2]],
-    ) -> Vec<Option<f64>> {
+    fn misses(&self, x: &[f64], fs: f64, ob: &SkyObs, v: &View, pts: &[Pt]) -> Vec<Option<f64>> {
         let (rot, pos, intr) = self.pose(x, fs, ob);
         let off = pos - v.at;
         pts.iter()
             .map(|&p| {
-                let (xn, yn) = intr.from_pixel(p);
+                let (xn, yn) = intr.from_pixel([p[0], p[1]]);
                 let (az, el) = az_el(&(rot * Vector3::new(xn, yn, 1.0)));
                 v.pano.skyline_el_from(&off, az).map(|s| (el - s) * intr.fx)
             })
@@ -308,68 +384,93 @@ impl Sky<'_, '_> {
     /// the pose is then that of the last round that had one.
     pub fn refine(&self, x0: &[f64; 7]) -> SkyFit {
         let n = self.pts.len() as f64;
+        let c = self.c;
+        let w = self.opts.weight;
+        let floor = self.opts.sigma_px;
         let free_focal = self.opts.focal.is_some();
         let prior_lf = self.opts.focal.map(|(f, s)| ((f / self.main_f()).ln(), s));
         let mut x: Vec<f64> = x0.to_vec();
         x.push(0.0); // ln(focal / model focal)
-        let sigma = self.opts.sigma_px;
         let nobs = self.obs.len();
         let mut views: Vec<View> = self.obs.iter().map(|o| self.render(&x, 1.0, o)).collect();
-        let mut pts: Vec<Vec<[f64; 2]>> = (0..nobs)
+        let mut pts: Vec<Vec<Pt>> = (0..nobs)
             .map(|i| self.points(&self.obs[i], &views[i], self.opts.band_px))
             .collect();
         let mut keep: Vec<Vec<bool>> = pts.iter().map(|p| vec![true; p.len()]).collect();
         let mut used: Vec<bool> = pts.iter().map(|p| !p.is_empty()).collect();
-        let abs_misses = |x: &[f64], views: &[View], pts: &[Vec<[f64; 2]>], i: usize| {
+        let signed = |x: &[f64], views: &[View], pts: &[Vec<Pt>], i: usize| {
             self.misses(&x[..7], x[7].exp(), &self.obs[i], &views[i], &pts[i])
-                .into_iter()
-                .map(|r| r.map(f64::abs))
-                .collect::<Vec<_>>()
+        };
+        let abs = |ms: &[Option<f64>]| ms.iter().map(|r| r.map(f64::abs)).collect::<Vec<_>>();
+        let estimate = |x: &[f64], views: &[View], pts: &[Vec<Pt>]| -> Vec<(f64, f64)> {
+            (0..nobs)
+                .map(|i| noise(&pts[i], &signed(x, views, pts, i), floor))
+                .collect()
         };
         let mut start: Vec<f64> = (0..nobs)
-            .flat_map(|i| abs_misses(&x, &views, &pts, i).into_iter().flatten())
+            .flat_map(|i| abs(&signed(&x, &views, &pts, i)).into_iter().flatten())
             .collect();
         let med0 = median(&mut start);
+        let mut nz = estimate(&x, &views, &pts);
         eprintln!(
-            "sky: {} points, median miss at the DEM pose {med0:.1} px",
-            pts.iter().map(Vec::len).sum::<usize>()
+            "sky: {} points, median miss at the DEM pose {med0:.1} px; σ/τ {}",
+            pts.iter().map(Vec::len).sum::<usize>(),
+            nz.iter()
+                .map(|(s, t)| format!("{s:.1} px/{t:.1}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
 
-        // Rounds: broad (all columns), gated by the frame's own spread, gated at a fixed width.
-        let rounds = [
-            (sigma * 4.0).max(med0.min(MAX_MEDIAN_PX)),
-            2.0 * sigma,
-            sigma,
-        ];
-        for (round, &s_eff) in rounds.iter().enumerate() {
-            let active: usize = (0..nobs)
-                .filter(|i| used[*i])
-                .map(|i| keep[i].iter().filter(|k| **k).count())
-                .sum();
-            if active == 0 {
+        // Rounds: broad (all columns), then gated with the Cauchy scale at 2σ and σ. The
+        // scale widens the basin without weakening the term near zero: a column's residual
+        // is (s/σ)·cauchy(miss/s), ≈ miss/σ for small misses.
+        let broad = med0.min(MAX_MEDIAN_PX);
+        let rounds = [4.0, 2.0, 1.0];
+        for (round, &mult) in rounds.iter().enumerate() {
+            if !(0..nobs).any(|i| used[i] && keep[i].iter().any(|k| *k)) {
                 break;
             }
-            let k = self.opts.weight * (n / active as f64).sqrt();
+            // Per column: Cauchy scale and gain; per frame: the likelihood's weight.
+            let scales: Vec<(Vec<(f64, f64)>, f64)> = (0..nobs)
+                .map(|i| {
+                    let (s, t) = nz[i];
+                    let cols = pts[i]
+                        .iter()
+                        .map(|p| {
+                            let s = col_sigma(s, p);
+                            let se = if round == 0 {
+                                (mult * s).max(broad)
+                            } else {
+                                mult * s
+                            };
+                            (se, se / s)
+                        })
+                        .collect();
+                    (cols, w * c / t.sqrt())
+                })
+                .collect();
             let nv = if free_focal { 8 } else { 7 };
             let f = |v: &DVector<f64>| -> DVector<f64> {
                 let mut xv = v.as_slice().to_vec();
                 if !free_focal {
                     xv.push(0.0);
                 }
-                let mut r = residuals(self.block, self.grid, &xv[..7], self.c, self.pts)
+                let mut r = residuals(self.block, self.grid, &xv[..7], c, self.pts)
                     .as_slice()
                     .to_vec();
                 for (i, ob) in self.obs.iter().enumerate() {
+                    let (cols, k) = &scales[i];
                     let ms = self.misses(&xv[..7], xv[7].exp(), ob, &views[i], &pts[i]);
                     for (j, m) in ms.into_iter().enumerate() {
+                        let (se, gain) = cols[j];
                         r.push(match m {
-                            Some(m) if used[i] && keep[i][j] => k * cauchy(m / s_eff, 1.0),
+                            Some(m) if used[i] && keep[i][j] => k * gain * cauchy(m / se, 1.0),
                             _ => 0.0,
                         });
                     }
                 }
                 if let Some((lf, s)) = prior_lf {
-                    r.push(n.sqrt() * (xv[7] - lf) / s);
+                    r.push(c * (xv[7] - lf) / s);
                 }
                 DVector::from_vec(r)
             };
@@ -393,9 +494,6 @@ impl Sky<'_, '_> {
                     views[i] = self.render(&x, x[7].exp(), ob);
                 }
             }
-            if round + 1 == rounds.len() {
-                break;
-            }
             // After the broad round, detect again in a narrower band around the new horizon.
             if round == 0 {
                 for i in 0..nobs {
@@ -406,14 +504,18 @@ impl Sky<'_, '_> {
                     }
                 }
             }
+            nz = estimate(&x, &views, &pts);
+            if round + 1 == rounds.len() {
+                break;
+            }
             // Gate the columns for the next round, and drop frames that do not fit.
             for i in 0..nobs {
-                let ms = abs_misses(&x, &views, &pts, i);
+                let ms = abs(&signed(&x, &views, &pts, i));
                 let mut all: Vec<f64> = ms.iter().flatten().copied().collect();
                 let m = median(&mut all);
                 // Outliers relative to the frame's own spread (a strut, a cloud, a hazy far
                 // ridge), never tighter than GATE_MIN_PX.
-                let gate = (5.0 * sigma).max(GATE_MIN_PX).max(GATE_SPREAD * m);
+                let gate = (5.0 * nz[i].0).max(GATE_MIN_PX).max(GATE_SPREAD * m);
                 keep[i] = ms.iter().map(|r| r.is_some_and(|r| r < gate)).collect();
                 let kept = keep[i].iter().filter(|k| **k).count();
                 if m > MAX_MEDIAN_PX || (kept as f64) < MIN_KEPT * ms.len() as f64 {
@@ -429,40 +531,48 @@ impl Sky<'_, '_> {
             }
         }
 
-        // Report: the point-height cost and a capped skyline cost that counts dropped and
-        // missing columns at the gate, so fits that drop a frame are not cheaper for it.
+        // Report: the point-height cost, the skyline likelihood with dropped frames and
+        // ungated or missing columns counted at the gate (so fits that drop a frame are not
+        // cheaper for it), and the focal prior; all per point, on the point term's scale.
         let fs = x[7].exp();
         let dem_cost =
-            0.5 * residuals(self.block, self.grid, &x[..7], self.c, self.pts).norm_squared() / n;
-        let gate = (5.0 * sigma).max(GATE_MIN_PX);
-        let total: usize = pts.iter().map(Vec::len).sum();
-        let k2 = self.opts.weight.powi(2) * n / total.max(1) as f64;
+            0.5 * residuals(self.block, self.grid, &x[..7], c, self.pts).norm_squared() / n;
+        let focal_cost = prior_lf.map_or(0.0, |(lf, s)| 0.5 * (c * (x[7] - lf) / s).powi(2) / n);
         let mut sky_cost = 0.0;
         let mut frames = Vec::new();
         let mut csv = Vec::new();
         for (i, ob) in self.obs.iter().enumerate() {
+            let (sigma, tau) = nz[i];
+            let gate = (5.0 * sigma).max(GATE_MIN_PX);
             let signed = self.misses(&x[..7], fs, ob, &views[i], &pts[i]);
-            let mut text = String::from("x,y,miss_px,kept\n");
+            let mut text = String::from("x,y,miss_px,kept,sigma_px\n");
             for ((p, m), k) in pts[i].iter().zip(&signed).zip(&keep[i]) {
                 text += &format!(
-                    "{:.1},{:.1},{},{}\n",
+                    "{:.1},{:.1},{},{},{:.2}\n",
                     p[0],
                     p[1],
                     m.map_or(String::new(), |m| format!("{m:.2}")),
-                    u8::from(used[i] && *k)
+                    u8::from(used[i] && *k),
+                    col_sigma(sigma, p)
                 );
             }
             csv.push((ob.name.clone(), text));
-            let ms: Vec<Option<f64>> = signed.iter().map(|m| m.map(f64::abs)).collect();
+            let ms = abs(&signed);
             let mut all: Vec<f64> = ms.iter().flatten().copied().collect();
             let median_abs_px = median(&mut all);
-            for m in &ms {
-                let r = m.unwrap_or(gate).min(gate) / sigma;
-                sky_cost += 0.5 * k2 * (1.0 + r * r).ln();
+            let k2 = (w * c).powi(2) / tau;
+            for ((m, k), p) in ms.iter().zip(&keep[i]).zip(&pts[i]) {
+                let m = match m {
+                    Some(m) if used[i] && *k => m.min(gate),
+                    _ => gate,
+                };
+                sky_cost += 0.5 * k2 * (1.0 + (m / col_sigma(sigma, p)).powi(2)).ln();
             }
             frames.push(SkyFrameStat {
                 name: ob.name.clone(),
                 points: ms.len(),
+                sigma_px: sigma,
+                tau,
                 kept: if used[i] {
                     keep[i].iter().filter(|k| **k).count()
                 } else {
@@ -480,8 +590,19 @@ impl Sky<'_, '_> {
             focal_px: self.main_f() * fs,
             dem_cost,
             sky_cost: sky_cost / n,
+            focal_cost,
             frames,
             csv,
         }
+    }
+}
+
+/// Detector options; the env var `SKY_DETECT` (diagnostic) overrides them, e.g.
+/// `SKY_DETECT=edge_weight=12` (see `DetectOptions::with_overrides`).
+fn detect_opts() -> DetectOptions {
+    let o = DetectOptions::default();
+    match std::env::var("SKY_DETECT") {
+        Ok(s) => o.with_overrides(&s).expect("SKY_DETECT"),
+        Err(_) => o,
     }
 }
