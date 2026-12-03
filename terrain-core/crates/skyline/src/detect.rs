@@ -240,6 +240,7 @@ fn class_weights<'a>(
     path: Option<&'a [usize]>,
     sky_margin: usize,
     ground_margin: usize,
+    band: &'a [Option<(usize, usize)>],
 ) -> impl Fn(usize, usize) -> (f32, f32) + 'a {
     let (top, bottom) = ((h / 10).max(2), h - (h / 4).max(2));
     move |x, y| {
@@ -247,11 +248,26 @@ fn class_weights<'a>(
             None => (false, false),
             Some(p) => (y + sky_margin < p[x], y >= p[x] + ground_margin),
         };
-        let seed = y < top && tex[y * w + x] < 2.0 * tex_floor;
-        (
-            f32::from(u8::from(s || seed)),
-            f32::from(u8::from(g || y >= bottom)),
-        )
+        let smooth = tex[y * w + x] < 2.0 * tex_floor;
+        match band.get(x).copied().flatten() {
+            // Banded: sky is learnt only from just above the band (half its width), so a
+            // wing or cloud higher up does not teach the sky model; ground from below it.
+            Some((lo, hi)) => {
+                let near = y + (hi - lo).div_ceil(2).max(2) >= lo;
+                let seed = y < lo && near && smooth;
+                (
+                    f32::from(u8::from((s && near) || seed)),
+                    f32::from(u8::from(g || y >= hi)),
+                )
+            }
+            None => {
+                let seed = y < top && smooth;
+                (
+                    f32::from(u8::from(s || seed)),
+                    f32::from(u8::from(g || y >= bottom)),
+                )
+            }
+        }
     }
 }
 
@@ -381,6 +397,8 @@ struct Features<'a> {
     tex_floor: f32,
     w: usize,
     h: usize,
+    /// Allowed boundary rows per column (empty or `None`: unconstrained).
+    band: &'a [Option<(usize, usize)>],
 }
 
 /// Per-pixel log-odds "ground rather than sky" from the current segmentation (`None`: the
@@ -394,10 +412,11 @@ fn log_odds(feat: &Features, path: Option<&[usize]>, opts: &DetectOptions) -> Ve
         tex_floor,
         w,
         h,
+        band,
     } = *feat;
     let ground_margin = (h / 100).max(1);
     let sky_margin = ((opts.sky_margin * h as f32) as usize).max(ground_margin);
-    let weight = class_weights(w, h, tex, tex_floor, path, sky_margin, ground_margin);
+    let weight = class_weights(w, h, tex, tex_floor, path, sky_margin, ground_margin, band);
     let (mut hs, mut hg) = (vec![0.0f32; BINS], vec![0.0f32; BINS]);
     for y in 0..h {
         for x in 0..w {
@@ -569,6 +588,34 @@ fn refine_rows(image: &ImageRef, sky: &mut Skyline, radius: usize) {
 /// Columns with no sky (or only sky), or with confidence below `min_confidence`, are `None`.
 /// Rows are returned at input resolution.
 pub fn detect_skyline(image: &ImageRef, opts: &DetectOptions) -> Skyline {
+    detect(image, opts, None)
+}
+
+/// Cost of a boundary row outside the band of [`detect_skyline_in_band`].
+const OUT_OF_BAND: f32 = 1e6;
+
+/// [`detect_skyline`] with the boundary confined, per input column, to rows
+/// `band[x] = Some((lo, hi))` (input pixels). Columns whose band is `None` are `None`.
+/// For a skyline predicted from a rough pose (a DEM horizon), so that a wing, a strut or a
+/// nearer ridge outside the band cannot capture the boundary. Confidence is measured
+/// against other rows inside the band.
+pub fn detect_skyline_in_band(
+    image: &ImageRef,
+    opts: &DetectOptions,
+    band: &[Option<(f64, f64)>],
+) -> Skyline {
+    let mut sky = detect(image, opts, Some(band));
+    for (x, b) in band.iter().enumerate().take(sky.rows.len()) {
+        let inside = |r: f64| b.is_some_and(|(lo, hi)| r >= lo && r <= hi);
+        if !sky.rows[x].is_some_and(inside) {
+            sky.rows[x] = None;
+            sky.confidence[x] = 0.0;
+        }
+    }
+    sky
+}
+
+fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f64)>]>) -> Skyline {
     let (iw, ih, bpp) = (
         image.width as usize,
         image.height as usize,
@@ -589,6 +636,16 @@ pub fn detect_skyline(image: &ImageRef, opts: &DetectOptions) -> Skyline {
         opts.texture_floor.max(2.0 * t[t.len() / 2])
     };
     let bins = bin_indices(&rgb, &tex);
+    // The band in working rows (boundary b = number of sky rows) per working column.
+    let wband: Vec<Option<(usize, usize)>> = (0..w)
+        .map(|x| {
+            let (lo, hi) = band?.get((x * f + f / 2).min(iw - 1)).copied().flatten()?;
+            let lo = (lo / f as f64).floor().max(0.0) as usize;
+            let hi = ((hi / f as f64).ceil().max(0.0) as usize).min(h);
+            (lo <= hi).then_some((lo, hi))
+        })
+        .collect();
+    let in_band = |x: usize, b: usize| wband[x].is_none_or(|(lo, hi)| b >= lo && b <= hi);
     let feat = Features {
         rgb: &rgb,
         bins: &bins,
@@ -596,6 +653,7 @@ pub fn detect_skyline(image: &ImageRef, opts: &DetectOptions) -> Skyline {
         tex_floor,
         w,
         h,
+        band: &wband,
     };
     let mut edges = vec![0.0f32; w * hh];
     for x in 0..w {
@@ -621,6 +679,9 @@ pub fn detect_skyline(image: &ImageRef, opts: &DetectOptions) -> Skyline {
             }
             for b in 0..hh {
                 u[b] -= opts.edge_weight * (edges[x * hh + b] / escale).min(3.0);
+                if !in_band(x, b) {
+                    u[b] += OUT_OF_BAND;
+                }
             }
         }
         let s = solve_path(&unary, w, hh, opts);
@@ -640,7 +701,7 @@ pub fn detect_skyline(image: &ImageRef, opts: &DetectOptions) -> Skyline {
         let m = &marg[x * hh..(x + 1) * hh];
         let best = m[b];
         let gap = (0..hh)
-            .filter(|&r| r.abs_diff(b) > near)
+            .filter(|&r| r.abs_diff(b) > near && in_band(x, r))
             .map(|r| m[r] - best)
             .fold(f32::INFINITY, f32::min);
         let conf = 1.0 - (-gap / 8.0).exp();

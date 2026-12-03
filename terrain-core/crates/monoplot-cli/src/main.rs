@@ -10,6 +10,7 @@ mod panorama;
 mod render;
 pub(crate) mod sfm;
 mod sfm_ba;
+mod sfm_sky;
 mod sfm_sweep;
 mod sfm_synth;
 mod sfm_track;

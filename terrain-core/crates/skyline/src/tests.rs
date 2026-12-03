@@ -507,3 +507,40 @@ fn timing_1024x768() {
         .unwrap();
     println!("detect_skyline 1024x768: {best:?}");
 }
+
+#[test]
+fn band_confines_the_boundary() {
+    // Aircraft view: a grey wing (rows < 30), a band of sky, textured terrain from row 60.
+    let (w, h) = (320usize, 240usize);
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let noise = ((x * 7919 + y * 104_729) % 61) as u8;
+            let p = if y < 30 {
+                [150, 150, 155]
+            } else if y < 60 {
+                [150, 185, 230]
+            } else {
+                [50 + noise, 70 + noise / 2, 40]
+            };
+            data.extend_from_slice(&p);
+        }
+    }
+    let img = ImageRef {
+        width: w as u32,
+        height: h as u32,
+        format: PixelFormat::Rgb8,
+        data: &data,
+    };
+    let opts = DetectOptions::default();
+    let mut band = vec![Some((45.0, 90.0)); w];
+    band[5] = None;
+    let sky = detect_skyline_in_band(&img, &opts, &band);
+    assert!(sky.rows[5].is_none());
+    let rows: Vec<f64> = sky.rows.iter().flatten().copied().collect();
+    assert!(rows.len() > w * 8 / 10, "{} columns", rows.len());
+    assert!(rows.iter().all(|r| (55.0..65.0).contains(r)), "{rows:?}");
+    // A band around the wing edge finds that edge instead: the band decides.
+    let sky = detect_skyline_in_band(&img, &opts, &vec![Some((15.0, 45.0)); w]);
+    assert!(sky.rows.iter().flatten().all(|r| (25.0..35.0).contains(r)));
+}

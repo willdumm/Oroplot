@@ -10,7 +10,7 @@ mod detect;
 mod mask;
 mod skyline;
 
-pub use detect::{detect_skyline, DetectOptions};
+pub use detect::{detect_skyline, detect_skyline_in_band, DetectOptions};
 pub use mask::{skyline_from_mask, MaskOptions};
 pub use skyline::Skyline;
 

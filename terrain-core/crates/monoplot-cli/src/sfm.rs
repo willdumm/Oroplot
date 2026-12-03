@@ -98,6 +98,38 @@ pub struct Args {
     /// with the searched seeds. Repeatable.
     #[arg(long, allow_hyphen_values = true)]
     seed: Vec<String>,
+    /// Skyline of an image, NAME=PATH (repeatable): a photo, whose skyline is detected near
+    /// the horizon each solution predicts (--sky-band), or a CSV of x,y skyline points at the
+    /// camera's resolution. Adds a weak, robust skyline term to the best few solutions (see
+    /// sfm_sky.rs); frames whose skyline does not fit are dropped. `result.cost` then
+    /// includes it, and sky-<frame>.csv holds the best solution's misses.
+    #[arg(long)]
+    pub(crate) sky: Vec<String>,
+    /// Weight of the skyline term: like --gps-weight, all its columns together add about
+    /// ½·w²·ln(1 + (miss/σ)²) to the per-point cost.
+    #[arg(long, default_value_t = 1.0)]
+    sky_weight: f64,
+    /// σ of a skyline miss (px).
+    #[arg(long, default_value_t = 2.0)]
+    sky_sigma: f64,
+    /// Half-width (px) of the band around the predicted horizon in which a photo's skyline is
+    /// detected (half as wide after the first round).
+    #[arg(long, default_value_t = 100.0)]
+    sky_band: f64,
+    /// With --sky: prior focal (px) of the main camera; default the model's focal. The focal
+    /// moves under it unless --sky-fix-focal.
+    #[arg(long)]
+    focal_prior: Option<f64>,
+    /// Relative σ of --focal-prior (0.02 for a sensor-table focal, 0.04 for a
+    /// 35 mm-equivalent; see `lens-focal`).
+    #[arg(long, default_value_t = 0.02)]
+    focal_sigma: f64,
+    /// With --sky: keep the focal fixed.
+    #[arg(long)]
+    sky_fix_focal: bool,
+    /// Solutions (best first) the skyline term refines and re-ranks.
+    #[arg(long, default_value_t = 3)]
+    sky_solutions: usize,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
@@ -181,31 +213,31 @@ fn distinct(sorted: Vec<Candidate>, dist: f64, dyaw: f64, max: usize) -> Vec<Can
 // ---------------------------------------------------------------- COLMAP
 
 #[derive(Clone, Copy, PartialEq)]
-struct ColmapCamera {
-    width: u32,
-    height: u32,
-    f: f64,
-    cx: f64,
-    cy: f64,
-    k1: f64,
+pub(crate) struct ColmapCamera {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) f: f64,
+    pub(crate) cx: f64,
+    pub(crate) cy: f64,
+    pub(crate) k1: f64,
 }
 
-struct Frame {
-    name: String,
-    camera: ColmapCamera,
+pub(crate) struct Frame {
+    pub(crate) name: String,
+    pub(crate) camera: ColmapCamera,
     /// World-to-camera rotation.
-    r: Matrix3<f64>,
-    centre: Vector3<f64>,
+    pub(crate) r: Matrix3<f64>,
+    pub(crate) centre: Vector3<f64>,
 }
 
-struct Model {
+pub(crate) struct Model {
     /// The video camera: the one most images use.
-    camera: ColmapCamera,
+    pub(crate) camera: ColmapCamera,
     /// The video frames, in name order: they define the flight path and its timing.
-    frames: Vec<Frame>,
+    pub(crate) frames: Vec<Frame>,
     /// Images from other cameras (e.g. a Live Photo's still), posed in the same block.
-    extras: Vec<Frame>,
-    points: Vec<Vector3<f64>>,
+    pub(crate) extras: Vec<Frame>,
+    pub(crate) points: Vec<Vector3<f64>>,
 }
 
 impl Model {
@@ -499,8 +531,8 @@ impl Grid {
 // ---------------------------------------------------------------- the fit
 
 /// x = [yaw°, pitch°, roll° of frame 0, ln scale, east, north, up of frame 0].
-struct Block<'a> {
-    model: &'a Model,
+pub(crate) struct Block<'a> {
+    pub(crate) model: &'a Model,
     /// Soft bounds on ln scale (from the speed range) and on yaw (compass ± range).
     ln_scale: (f64, f64),
     yaw: (f64, f64),
@@ -524,7 +556,7 @@ struct GpsPrior {
 }
 
 impl Block<'_> {
-    fn rotation(&self, x: &[f64]) -> Matrix3<f64> {
+    pub(crate) fn rotation(&self, x: &[f64]) -> Matrix3<f64> {
         Orientation::new(x[0], x[1], x[2]).enu_from_cam() * self.model.frames[0].r
     }
 
@@ -537,14 +569,14 @@ impl Block<'_> {
         self.median_dist / (p - self.path_centre).norm().max(1e-9) * (mid - x[3]).exp()
     }
 
-    fn place(&self, x: &[f64], v: &Vector3<f64>, m: &Matrix3<f64>) -> Vector3<f64> {
+    pub(crate) fn place(&self, x: &[f64], v: &Vector3<f64>, m: &Matrix3<f64>) -> Vector3<f64> {
         x[3].exp() * (m * v) + Vector3::new(x[4], x[5], x[6])
     }
 }
 
 /// Cauchy-weighted residual: ½ r'² = ½ c² ln(1 + (r/c)²).
 #[inline]
-fn cauchy(r: f64, c: f64) -> f64 {
+pub(crate) fn cauchy(r: f64, c: f64) -> f64 {
     r.signum() * c * (1.0 + (r / c).powi(2)).ln().sqrt()
 }
 
@@ -552,7 +584,13 @@ const OUTSIDE: f64 = 500.0;
 /// Cameras must clear the terrain by this much (m).
 const CLEARANCE: f64 = 50.0;
 
-fn residuals(b: &Block, g: &Grid, x: &[f64], c: f64, pts: &[Vector3<f64>]) -> DVector<f64> {
+pub(crate) fn residuals(
+    b: &Block,
+    g: &Grid,
+    x: &[f64],
+    c: f64,
+    pts: &[Vector3<f64>],
+) -> DVector<f64> {
     let m = b.rotation(x);
     let mut r = Vec::with_capacity(pts.len() + b.cams.len());
     for p in pts {
@@ -657,6 +695,9 @@ struct Solution {
     offset_from_prior_m: f64,
     baseline_m: f64,
     speed_m_s: f64,
+    /// The skyline term's fit (with --sky), whose pose `result` then holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sky: Option<crate::sfm_sky::SkyFit>,
 }
 
 fn stats(b: &Block, g: &Grid, x: &[f64], sigma: f64, c: f64, pts: &[Vector3<f64>]) -> LevelStat {
@@ -1093,12 +1134,115 @@ pub fn run(a: Args) -> Res<()> {
                     offset_from_prior_m: x[4].hypot(x[5]),
                     baseline_m: baseline,
                     speed_m_s: baseline / a.duration,
+                    sky: None,
                 }
             })
             .collect()
     });
     let mut solutions = solutions;
     solutions.sort_by(|p, q| p.result.cost.total_cmp(&q.result.cost));
+
+    // ---- optional skyline term on the best few solutions
+    if !a.sky.is_empty() {
+        let main_cam = model.camera;
+        let obs = crate::sfm_sky::load_obs(&a.sky, |n| {
+            model.image(n).map(|f| (f, f.camera == main_cam))
+        })?;
+        if obs.is_empty() {
+            eprintln!("sky: no skyline points; the term is off");
+        } else {
+            let (sigma, g) = levels.last().unwrap();
+            let sky = crate::sfm_sky::Sky {
+                block: &block,
+                obs: &obs,
+                opts: crate::sfm_sky::SkyOpts {
+                    weight: a.sky_weight,
+                    sigma_px: a.sky_sigma,
+                    band_px: a.sky_band,
+                    focal: (!a.sky_fix_focal)
+                        .then(|| (a.focal_prior.unwrap_or(main_cam.f), a.focal_sigma)),
+                },
+                terrain: &terrain,
+                enu: &frame,
+                grid: g,
+                c: (sigma / 2.0).max(8.0),
+                pts: &fit_pts,
+            };
+            let k = a.sky_solutions.clamp(1, solutions.len());
+            let ts = Instant::now();
+            pool.install(|| {
+                let mut done: Vec<Candidate> = Vec::new();
+                for s in solutions.iter_mut().take(k) {
+                    let before = s.result.clone();
+                    // Seeds often converge to the same pose: refine it once.
+                    if done.iter().any(|d| {
+                        (d.east - before.east).hypot(d.north - before.north) < 50.0
+                            && ((d.yaw - before.yaw + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.5
+                    }) {
+                        continue;
+                    }
+                    done.push(before.clone());
+                    let fit = sky.refine(&before.x());
+                    let summary = fit
+                        .frames
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "{} {}/{} med {:.1} px{}",
+                                f.name,
+                                f.kept,
+                                f.points,
+                                f.median_abs_px,
+                                if f.used { "" } else { " DROPPED" }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if !fit.fits {
+                        eprintln!(
+                            "sky: no skyline fits the solution at yaw {:.1} [{summary}]; it ranks after those that fit",
+                            before.yaw
+                        );
+                        s.sky = Some(fit);
+                        continue;
+                    }
+                    let x = fit.x;
+                    s.result = Candidate::new(&x, fit.dem_cost + fit.sky_cost);
+                    s.first_frame = frame.enu_to_geodetic(&Vector3::new(x[4], x[5], x[6]));
+                    s.first_frame_height_above_ground =
+                        x[6] - g.at(x[4], x[5]).unwrap_or(f64::NAN);
+                    s.offset_from_prior_m = x[4].hypot(x[5]);
+                    s.baseline_m = chord * x[3].exp();
+                    s.speed_m_s = s.baseline_m / a.duration;
+                    let r = &s.result;
+                    eprintln!(
+                        "sky: yaw {:.1}->{:.1} pitch {:.1}->{:.1} roll {:.1}->{:.1} up {:.0}->{:.0}  focal {:.1} px  cost dem {:.3} + sky {:.3}  [{summary}]",
+                        before.yaw, r.yaw, before.pitch, r.pitch, before.roll, r.roll, before.up, r.up,
+                        fit.focal_px, fit.dem_cost, fit.sky_cost,
+                    );
+                    s.sky = Some(fit);
+                }
+            });
+            // Fits first, then solutions whose skyline did not fit, then unrefined ones.
+            let rank = |s: &Solution| match &s.sky {
+                Some(f) if f.fits => 0,
+                Some(_) => 1,
+                None => 2,
+            };
+            solutions[..k].sort_by(|p, q| {
+                rank(p)
+                    .cmp(&rank(q))
+                    .then(p.result.cost.total_cmp(&q.result.cost))
+            });
+            if let Some(fit) = &solutions[0].sky {
+                for (name, csv) in &fit.csv {
+                    let stem = name.rsplit_once('.').map_or(name.as_str(), |s| s.0);
+                    fs::write(a.out.join(format!("sky-{stem}.csv")), csv)?;
+                }
+            }
+            eprintln!("sky: {k} solutions in {:.1} s", ts.elapsed().as_secs_f64());
+        }
+    }
     let best = &solutions[0];
     {
         // Search ranks of the basins whose prescreen ended near the chosen solution.
@@ -1164,7 +1308,14 @@ pub fn run(a: Args) -> Res<()> {
                     k1: cam.k1,
                     ..Distortion::default()
                 },
-                ..Intrinsics::pinhole(cam.f, cam.f, cam.cx, cam.cy)
+                ..{
+                    // The skyline term may have moved the main camera's focal.
+                    let f = match &best.sky {
+                        Some(s) if s.fits && *cam == model.camera => s.focal_px,
+                        _ => cam.f,
+                    };
+                    Intrinsics::pinhole(f, f, cam.cx, cam.cy)
+                }
             },
             width: cam.width,
             height: cam.height,
