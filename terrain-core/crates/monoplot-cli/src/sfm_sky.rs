@@ -355,6 +355,10 @@ pub(crate) struct ShapeMatch {
     pub dy: f64,
     pub sigma: f64,
     pub contrast: f64,
+    /// Robust spread (px) of the detected rows about their median: the spread a flat
+    /// horizon would leave. `null / sigma` near 1: the horizon's shape explains none of
+    /// the line's.
+    pub null: f64,
 }
 
 fn shape_match(v: &View, pts: &[Pt], max_shift: f64) -> Option<ShapeMatch> {
@@ -380,11 +384,16 @@ fn shape_match(v: &View, pts: &[Pt], max_shift: f64) -> Option<ShapeMatch> {
                 dy,
                 sigma,
                 contrast: 0.0,
+                null: 0.0,
             });
         }
     }
     let mut b = best?;
     b.contrast = median(&mut all) / b.sigma.max(1e-9);
+    let mut ys: Vec<f64> = pts.iter().map(|p| p[1]).collect();
+    let my = median(&mut ys);
+    let mut a: Vec<f64> = pts.iter().map(|p| (p[1] - my).abs()).collect();
+    b.null = 1.4826 * median(&mut a);
     Some(b)
 }
 
@@ -563,14 +572,17 @@ impl Sky<'_, '_> {
             .flat_map(|i| abs(&signed(&x, &views, &pts, i)).into_iter().flatten())
             .collect();
         let med0 = median(&mut start);
-        for i in 0..nobs {
-            if let Some(m) = shape_match(&views[i], &pts[i], self.opts.band_px) {
-                eprintln!(
-                    "sky: {} shape: shift {:+.0} px, offset {:+.1} px, σ {:.1} px, contrast {:.1}",
-                    self.obs[i].name, m.shift, m.dy, m.sigma, m.contrast
-                );
+        let log_shape = |at: &str, views: &[View], pts: &[Vec<Pt>], half: f64| {
+            for i in 0..nobs {
+                if let Some(m) = shape_match(&views[i], &pts[i], half) {
+                    eprintln!(
+                        "sky: {} shape {at}: shift {:+.0} px, offset {:+.1} px, σ {:.1} px, flat {:.1} px, contrast {:.1}",
+                        self.obs[i].name, m.shift, m.dy, m.sigma, m.null, m.contrast
+                    );
+                }
             }
-        }
+        };
+        log_shape("at DEM pose", &views, &pts, self.opts.band_px);
         let mut nz = estimate(&x, &views, &pts);
         eprintln!(
             "sky: {} points, median miss at the DEM pose {med0:.1} px; σ/τ {}",
@@ -661,6 +673,7 @@ impl Sky<'_, '_> {
                         pts[i] = self.points(&self.obs[i], &views[i], 0.5 * self.opts.band_px);
                     }
                 }
+                log_shape("after round 0", &views, &pts, 0.5 * self.opts.band_px);
             }
             nz = estimate(&x, &views, &pts);
             if round + 1 == rounds.len() {
