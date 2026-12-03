@@ -372,6 +372,7 @@ async function onFile(file) {
 
   S.hfov = x.hfov ? clamp(x.hfov, 10, 120) : DEFAULT_FOV;
   $('fovSrc').textContent = x.hfov ? `From the photo's focal length (${x.f35} mm equivalent).` : `No focal length in the photo, using the default ${DEFAULT_FOV}°.`;
+  lensFov(photo);
   S.alt = x.alt;
   S.yawUnknown = x.heading == null; S.yaw = x.heading ?? 0;
   if (x.gps) {
@@ -392,6 +393,22 @@ async function onFile(file) {
   setStep(2);
   $('detectBtn').disabled = false;
   paint();
+}
+/**
+ * Refines the FOV from the lens focal and the engine's phone sensor table (`lens_focal`).
+ * The 35 mm-equivalent FOV set on load stays when the engine is unavailable, the camera is
+ * not in the table, or the user has changed the FOV meanwhile.
+ */
+function lensFov(photo) {
+  const fov0 = S.hfov;
+  call('lens_focal', { width: photo.W, height: photo.H, ...photo.exif.lens }).then((r) => {
+    if (!r || r.source !== 'table' || S.photo !== photo || S.hfov !== fov0) return;
+    S.hfov = clamp(r.hfov_deg, 10, 120);
+    $('fovRange').value = S.hfov; $('fovNum').value = S.hfov.toFixed(1);
+    const zoom = r.lens.zoom > 1 ? `, ${r.lens.zoom}× digital zoom` : '';
+    $('fovSrc').textContent = `From the ${r.lens.model} ${r.lens.camera} camera's lens (${photo.exif.lens.focal_mm ?? '?'} mm on a ${r.lens.sensor_width_mm} mm wide sensor${zoom}).`;
+    if (S.prior) map?.updatePrior({ hfov: S.hfov });
+  }).catch(() => { /* keep the 35 mm-equivalent FOV */ });
 }
 $('fileInput').addEventListener('change', (e) => onFile(e.target.files[0]));
 let dragDepth = 0;

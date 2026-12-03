@@ -113,6 +113,16 @@ const det = await runner.handle('detect', { width: w, height: h, rgba: rgba.buff
 log(`detect: ${det.rows.filter((r) => r !== null).length}/${w} columns`);
 assert.ok(det.rows.filter((r) => r !== null).length > 0.8 * w);
 
+// lens_focal: an iPhone 6s still at the page's working size uses the sensor table.
+const lens = await runner.handle('lens_focal', {
+  width: 1024, height: 768, lens_model: 'iPhone 6s back camera 4.15mm f/2.2',
+  focal_mm: 4.15, f35: 29, digital_zoom: null, frame_w: 4032, frame_h: 3024,
+});
+log(`lens_focal iPhone 6s: ${lens.source}, ${lens.focal_px.toFixed(1)} px, hfov ${lens.hfov_deg.toFixed(2)}°`);
+assert.equal(lens.source, 'table');
+assert.ok(Math.abs(lens.focal_px - (4.15 / 4.89) * 1024) < 1e-6);
+assert.equal(await runner.handle('lens_focal', { width: 1024, height: 768 }), null);
+
 await assert.rejects(runner.handle('nope'), /unknown op/);
 await assert.rejects(runner.handle('render', { camera: { lon: 1 } }), /bad arguments/);
 

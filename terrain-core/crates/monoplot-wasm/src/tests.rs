@@ -196,6 +196,36 @@ fn detect_finds_a_synthetic_skyline() {
 }
 
 #[test]
+fn lens_focal_uses_the_sensor_table_and_falls_back_to_the_equivalent() {
+    // iPhone 6s still downscaled to 1024 px: 4.15 mm over a 4.89 mm wide sensor.
+    let six_s = json!({
+        "width": 1024, "height": 768,
+        "lens_model": "iPhone 6s back camera 4.15mm f/2.2",
+        "focal_mm": 4.15, "f35": 29, "frame_w": 4032, "frame_h": 3024,
+    });
+    let r = crate::ops::lens_focal(&six_s).unwrap();
+    let want = 4.15 / 4.89 * 1024.0;
+    assert!((r["focal_px"].as_f64().unwrap() - want).abs() < 1e-9, "{r}");
+    assert_eq!(r["source"], "table");
+    assert_eq!(r["lens"]["model"], "iPhone 6s");
+    let hfov = r["hfov_deg"].as_f64().unwrap();
+    assert!((hfov - 2.0 * (512.0 / want).atan().to_degrees()).abs() < 1e-9);
+
+    // Unknown camera: the 35 mm-equivalent (diagonal convention), as the page computes it.
+    let r = crate::ops::lens_focal(&json!({ "width": 4000, "height": 3000, "f35": 26 })).unwrap();
+    assert_eq!(r["source"], "equivalent35");
+    assert!(r["lens"].is_null());
+    let want = 26.0 * 5000.0 / 36f64.hypot(24.0);
+    assert!((r["focal_px"].as_f64().unwrap() - want).abs() < 1e-9);
+
+    // No focal at all, and bad dimensions.
+    assert!(crate::ops::lens_focal(&json!({ "width": 10, "height": 10 }))
+        .unwrap()
+        .is_null());
+    assert!(crate::ops::lens_focal(&json!({ "width": 0, "height": 10, "f35": 26 })).is_err());
+}
+
+#[test]
 fn set_sources_keeps_unchanged_sources_and_drops_the_rest() {
     let mut c = Core::new();
     assert!(c

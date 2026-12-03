@@ -67,6 +67,9 @@ const ops = {
   async elevation({ lon, lat }) {
     return { elev: covered(lon, lat) ? ground(lon, lat) : null };
   },
+  async lens_focal() {
+    return null; // no sensor table in the mock: the page keeps its 35 mm-equivalent FOV
+  },
   async detect({ width, height, rgba }, post) {
     post('detecting skyline');
     await sleep(400);

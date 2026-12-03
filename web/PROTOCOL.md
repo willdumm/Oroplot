@@ -63,6 +63,14 @@ wins, and coarser zooms fill gaps. Each entry is:
 - `detect {width, height, rgba: ArrayBuffer}` (transferred) →
   `{rows: Array<number|null>}`: one sky/terrain boundary row per column (null
   = no skyline in that column).
+- `lens_focal {width, height, lens_model?, focal_mm?, f35?, digital_zoom?,
+  frame_w?, frame_h?}` (EXIF `LensModel`, `FocalLength`,
+  `FocalLengthIn35mmFormat`, `DigitalZoomRatio`, `ExifImageWidth/Height`) →
+  `null` (no focal in the EXIF) or `{focal_px, hfov_deg, rel_sigma, source:
+  "table"|"equivalent35", lens: {model, camera, sensor_width_mm, zoom}|null,
+  note}`. `table` = lens focal over the sensor width of a known phone camera
+  (`monoplot/data/lens_sensors.json`), used when it agrees with the 35 mm
+  equivalent within 6%; else the 35 mm equivalent (diagonal convention).
 - `solve {prior, skyline, control, yaw_search_deg}` → `{camera, misfit_px,
   inliers, ms}`
   - `prior`: a Camera JSON whose `alt` may be `null` (= ground + 1.6 m) and

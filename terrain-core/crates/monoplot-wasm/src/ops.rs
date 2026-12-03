@@ -772,6 +772,65 @@ pub fn detect(width: u32, height: u32, rgba: &[u8]) -> Res<Value> {
     Ok(json!({ "rows": rows }))
 }
 
+/// Focal length of a `width` x `height` image from its EXIF (`monoplot::lens`).
+///
+/// Args: `{width, height, lens_model?, focal_mm?, f35?, digital_zoom?, frame_w?, frame_h?}`
+/// (the EXIF `LensModel`, `FocalLength`, `FocalLengthIn35mmFormat`, `DigitalZoomRatio`,
+/// `ExifImageWidth`, `ExifImageHeight`). Returns `null` when the EXIF gives no focal,
+/// else `{focal_px, hfov_deg, rel_sigma, source: "table"|"equivalent35", note, lens}`,
+/// where `lens` = `{model, camera, sensor_width_mm, zoom}` for a table focal, else null.
+pub fn lens_focal(args: &Value) -> Res<Value> {
+    use monoplot::lens::{focal_from_exif, FocalSource, LensExif};
+    let dim = |k: &str| -> Res<u32> {
+        args.get(k)
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0 && *v <= u32::MAX as u64)
+            .map(|v| v as u32)
+            .ok_or_else(|| format!("lens_focal: '{k}' must be a positive integer"))
+    };
+    let (width, height) = (dim("width")?, dim("height")?);
+    let num = |k: &str| args.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+    let frame = match (num("frame_w"), num("frame_h")) {
+        (Some(w), Some(h)) if w >= 1.0 && h >= 1.0 => Some((w as u32, h as u32)),
+        _ => None,
+    };
+    let exif = LensExif {
+        lens_model: args
+            .get("lens_model")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        focal_mm: num("focal_mm"),
+        f35: num("f35"),
+        digital_zoom: num("digital_zoom"),
+        frame,
+    };
+    let Some(est) = focal_from_exif(&exif, width, height) else {
+        return Ok(Value::Null);
+    };
+    let f = est.intrinsics.fx;
+    let hfov_deg = 2.0 * (width as f64 / (2.0 * f)).atan().to_degrees();
+    let (source, lens) = match &est.source {
+        FocalSource::Table {
+            model,
+            camera,
+            sensor_width_mm,
+            zoom,
+        } => (
+            "table",
+            json!({ "model": model, "camera": camera, "sensor_width_mm": sensor_width_mm, "zoom": zoom }),
+        ),
+        FocalSource::Equivalent35 => ("equivalent35", Value::Null),
+    };
+    Ok(json!({
+        "focal_px": f,
+        "hfov_deg": hfov_deg,
+        "rel_sigma": est.rel_sigma,
+        "source": source,
+        "lens": lens,
+        "note": est.note,
+    }))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Point,

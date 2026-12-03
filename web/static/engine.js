@@ -10,7 +10,7 @@ import { FetchSource, PMTiles, FileSource, SharedPromiseCache, EtagMismatch, fin
 // in Runner.loadWasm, not at the top level: a top-level await would hold up worker.js's
 // onmessage and lose the first requests.
 const threaded = globalThis.crossOriginIsolated === true;
-let Engine, detect_skyline_rgba, tile_image_size;
+let Engine, detect_skyline_rgba, lens_focal, tile_image_size;
 
 export const PMTILES_URL = 'https://download.mapterhorn.com/planet.pmtiles';
 /** High-resolution (z13 and finer) tiles live in one archive per z6 parent tile. */
@@ -397,7 +397,7 @@ export class Runner {
   loadWasm() {
     this.wasmPromise ??= (async () => {
       const m = await (threaded ? import('./pkg-mt/monoplot_wasm.js') : import('./pkg/monoplot_wasm.js'));
-      ({ Engine, detect_skyline_rgba, tile_image_size } = m);
+      ({ Engine, detect_skyline_rgba, lens_focal, tile_image_size } = m);
       await m.default(this.wasm === undefined ? undefined : { module_or_path: this.wasm });
       if (threaded) await m.initThreadPool(Math.max(1, navigator.hardwareConcurrency || 1));
       this.engine = new Engine();
@@ -473,6 +473,9 @@ export class Runner {
         const { width, height, rgba } = args;
         return JSON.parse(detect_skyline_rgba(width, height, new Uint8Array(rgba)));
       }
+      case 'lens_focal':
+        await this.loadWasm();
+        return JSON.parse(lens_focal(JSON.stringify(args)));
       default:
         if (!TERRAIN_OPS.has(op)) throw new Error(`unknown op '${op}'`);
         await this.init();

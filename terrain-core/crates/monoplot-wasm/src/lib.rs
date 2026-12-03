@@ -122,5 +122,16 @@ pub fn detect_skyline_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Strin
         .map_err(|e| JsError::new(&e))
 }
 
+/// Focal length from EXIF fields (JSON, see `ops::lens_focal`); returns JSON, `null` when
+/// the EXIF gives none.
+#[wasm_bindgen]
+pub fn lens_focal(args_json: &str) -> Result<String, JsError> {
+    let args: serde_json::Value =
+        serde_json::from_str(args_json).map_err(|e| JsError::new(&e.to_string()))?;
+    ops::lens_focal(&args)
+        .map(|v| v.to_string())
+        .map_err(|e| JsError::new(&e))
+}
+
 #[cfg(test)]
 mod tests;

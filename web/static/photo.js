@@ -35,6 +35,12 @@ export async function readExif(file, W, H) {
   } catch { /* no or broken EXIF is fine */ }
   t = t || {};
   const out = { gps: null, alt: null, heading: null, hfov: null, f35: null, date: null, make: t.Make || null, model: t.Model || null };
+  // Raw focal fields for the engine's `lens_focal` op (sensor table, then the 35 mm path below).
+  out.lens = {
+    lens_model: typeof t.LensModel === 'string' ? t.LensModel : null,
+    focal_mm: num(t.FocalLength), f35: num(t.FocalLengthIn35mmFormat), digital_zoom: num(t.DigitalZoomRatio),
+    frame_w: num(t.ExifImageWidth), frame_h: num(t.ExifImageHeight),
+  };
   const lat = num(t.latitude), lon = num(t.longitude);
   if (lat != null && lon != null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) out.gps = { lat, lon };
   const alt = num(t.GPSAltitude);
