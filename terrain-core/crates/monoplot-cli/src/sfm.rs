@@ -121,6 +121,10 @@ pub struct Args {
     /// detected (half as wide after the first round).
     #[arg(long, default_value_t = 100.0)]
     sky_band: f64,
+    /// False-alarm rate of the test a photo's detected skyline must pass to be used: that
+    /// the predicted horizon's shape explains it better than a straight line would.
+    #[arg(long, default_value_t = 0.001)]
+    sky_alpha: f64,
     /// With --sky: prior focal (px) of the main camera; default the model's focal. The focal
     /// moves under it unless --sky-fix-focal.
     #[arg(long)]
@@ -690,7 +694,7 @@ pub(crate) fn cauchy(r: f64, c: f64) -> f64 {
     r.signum() * c * (1.0 + (r / c).powi(2)).ln().sqrt()
 }
 
-const OUTSIDE: f64 = 500.0;
+pub(crate) const OUTSIDE: f64 = 500.0;
 /// Cameras must clear the terrain by this much (m).
 const CLEARANCE: f64 = 50.0;
 
@@ -1320,6 +1324,7 @@ pub fn run(a: Args) -> Res<()> {
                     weight: a.sky_weight,
                     sigma_px: a.sky_sigma,
                     band_px: a.sky_band,
+                    alpha: a.sky_alpha,
                     focal: (!a.sky_fix_focal)
                         .then(|| (a.focal_prior.unwrap_or(main_cam.f), a.focal_sigma)),
                 },
@@ -1390,6 +1395,25 @@ pub fn run(a: Args) -> Res<()> {
                     s.sky = Some(fit);
                 }
             });
+            // Compare the fits under one noise model (`sfm_sky::Raw`).
+            if let Some(r) = crate::sfm_sky::Noise::reference(
+                solutions[..k].iter().filter_map(|s| s.sky.as_ref()),
+            ) {
+                for s in solutions[..k].iter_mut() {
+                    if let Some(fit) = &s.sky {
+                        let own = s.result.cost;
+                        s.result.cost = fit.raw.score(&r);
+                        eprintln!(
+                            "sky: solution at yaw {:.1}: cost {own:.3} under its own noise, {:.3} under the reference (points σ {:.1} m τ {:.0}; frames {})",
+                            s.result.yaw,
+                            s.result.cost,
+                            r.point.0,
+                            r.point.1,
+                            r.frames.iter().map(|(s, t)| format!("σ {s:.1} τ {t:.1}")).collect::<Vec<_>>().join(", ")
+                        );
+                    }
+                }
+            }
             // Fits first, then solutions whose skyline did not fit, then unrefined ones.
             let rank = |s: &Solution| match &s.sky {
                 Some(f) if f.fits => 0,

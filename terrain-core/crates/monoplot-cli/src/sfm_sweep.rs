@@ -22,6 +22,7 @@
 use crate::common::{write_json, Res};
 use crate::sfm;
 use crate::sfm_ba::{poses_from_colmap, read_tracks, triangulate, Pinhole, Point, Pose, Tracks};
+use crate::sfm_sky::{Noise, SkyFit};
 use clap::Args as ClapArgs;
 use nalgebra::{Matrix3, Rotation3, SymmetricEigen, Unit, UnitQuaternion, Vector3};
 use serde::Serialize;
@@ -70,6 +71,10 @@ struct Entry {
     up: f64,
     offset_from_prior_m: f64,
     speed_m_s: f64,
+    /// The skyline fit of the chosen solution (with --sky), to compare candidates under one
+    /// noise model (`rescore`).
+    #[serde(skip)]
+    sky: Option<SkyFit>,
 }
 
 /// Focal length and principal point from a COLMAP cameras.txt (first camera).
@@ -313,6 +318,7 @@ pub fn run(a: Args) -> Res<()> {
     let mut step = a.turn_step;
     for _ in 0..a.bisect {
         step /= 2.0;
+        rescore(&mut entries);
         let Some(best) = best_of(&entries, max_n, a.min_inlier_frac) else {
             break;
         };
@@ -327,6 +333,15 @@ pub fn run(a: Args) -> Res<()> {
         }
     }
     entries.sort_by(|x, y| x.offset_deg.total_cmp(&y.offset_deg));
+    rescore(&mut entries);
+    if entries.iter().any(|e| e.sky.is_some()) {
+        for e in &entries {
+            eprintln!(
+                "sweep: offset {:+.3}°: cost {:.3} under the reference noise",
+                e.offset_deg, e.cost
+            );
+        }
+    }
     let best = best_of(&entries, max_n, a.min_inlier_frac)
         .ok_or("sweep: no candidate registered with a plausible pose")?
         .clone();
@@ -395,6 +410,20 @@ impl Entry {
             up: f64::NAN,
             offset_from_prior_m: f64::NAN,
             speed_m_s: f64::NAN,
+            sky: None,
+        }
+    }
+}
+
+/// Re-prices candidates with skyline fits under the sharpest noise any of them measured
+/// (see `sfm_sky::Raw`): each fit's own noise model makes a poor fit look cheap.
+fn rescore(entries: &mut [Entry]) {
+    let Some(r) = Noise::reference(entries.iter().filter_map(|e| e.sky.as_ref())) else {
+        return;
+    };
+    for e in entries.iter_mut() {
+        if let Some(fit) = &e.sky {
+            e.cost = fit.raw.score(&r);
         }
     }
 }
@@ -432,5 +461,6 @@ fn read_best(path: &Path) -> Res<Entry> {
         up: f(&r["up"]),
         offset_from_prior_m: f(&s["offset_from_prior_m"]),
         speed_m_s: f(&s["speed_m_s"]),
+        sky: serde_json::from_value(s["sky"].clone()).ok(),
     })
 }
