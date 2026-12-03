@@ -24,6 +24,13 @@
 //! frame whose skyline does not fit is dropped entirely. The focal prior is a Gaussian
 //! likelihood on the same scale.
 //!
+//! The point heights enter this stage as a measured likelihood too: a Cauchy of the σ their
+//! weighted misfits show at the DEM pose, with the points counted as n/τ independent, τ
+//! from a correlogram of the misfits over ground distance (`point_noise`). Counted as
+//! independent, a few thousand points sharing DEM cells and BA errors would hold the pose
+//! far more stiffly than they know it (7300-7301: 27 of 3311 independent). Each point's
+//! relative σ also grows where its depth is poorly known (`Block::inflation`).
+//!
 //! The horizon comes from a panorama rendered at each sky frame's position. Small moves of
 //! the camera use the panorama's first-order parallax (`Panorama::skyline_el_from`), and
 //! the panorama is re-rendered between rounds when the camera has moved far.
@@ -33,7 +40,7 @@
 //! few-percent changes the prior allows.
 
 use crate::common::{load_photo, Res};
-use crate::sfm::{cauchy, residuals, Block, Frame, Grid};
+use crate::sfm::{cauchy, misfits, residuals, Block, Frame, Grid, Pt3};
 use geo_util::EnuFrame;
 use image::RgbImage;
 use monoplot::camera::az_el;
@@ -175,8 +182,11 @@ pub(crate) struct SkyFit {
     pub csv: Vec<(String, String)>,
     /// Main camera focal (px) after the fit.
     pub focal_px: f64,
-    /// Point-height part of the cost (per point, as `result.cost` without the term).
+    /// Point-height part of the cost (per point): a Cauchy likelihood of the measured σ
+    /// (`point_sigma_m`) with the points counted as n/τ independent (`point_tau`).
     pub dem_cost: f64,
+    pub point_sigma_m: f64,
+    pub point_tau: f64,
     /// Skyline part (per point; dropped and missing columns count at the gate).
     pub sky_cost: f64,
     /// Focal prior part (per point).
@@ -194,7 +204,7 @@ pub(crate) struct Sky<'a, 'b> {
     pub grid: &'b Grid,
     /// Cauchy scale of the point residuals (m).
     pub c: f64,
-    pub pts: &'b [Vector3<f64>],
+    pub pts: &'b [Pt3],
 }
 
 /// Noise of one frame's skyline: σ (px, at least `floor`) and correlation length τ
@@ -259,6 +269,127 @@ fn noise(pts: &[Pt], ms: &[Option<f64>], floor: f64) -> (f64, f64) {
     }
     (sigma, tau.min(n as f64))
 }
+
+/// Noise of the point heights at a DEM pose: σ (m, of the weighted misfits, about their
+/// median) and the correlation factor τ: one plus the mean number of neighbour points whose
+/// misfits move with a point's, from a correlogram over ground distance summed while
+/// positive. The points then count as n/τ independent ones. Neighbouring points share DEM
+/// cells, terrain the DEM smooths over and BA errors, so they are far from independent.
+fn point_noise(m: &[(f64, f64, Option<f64>)]) -> (f64, f64) {
+    let v: Vec<(f64, f64, f64)> = m
+        .iter()
+        .filter_map(|&(e, n, d)| d.map(|d| (e, n, d)))
+        .collect();
+    let mut d: Vec<f64> = v.iter().map(|p| p.2).collect();
+    let med = median(&mut d);
+    let mut a: Vec<f64> = v.iter().map(|p| (p.2 - med).abs()).collect();
+    let sigma = 1.4826 * median(&mut a);
+    if v.len() < 16 || !(sigma > 0.0) {
+        return (sigma.max(1e-9), 1.0);
+    }
+    // Inliers (the Cauchy loss down-weights the rest), subsampled for the O(n²) pairs.
+    let inl: Vec<(f64, f64, f64)> = v
+        .iter()
+        .filter(|p| (p.2 - med).abs() < 3.0 * sigma)
+        .map(|p| (p.0, p.1, p.2 - med))
+        .collect();
+    let step = (inl.len() / CORR_SAMPLE).max(1);
+    let s: Vec<&(f64, f64, f64)> = inl.iter().step_by(step).collect();
+    let ns = s.len();
+    if ns < 16 {
+        return (sigma, 1.0);
+    }
+    let var = s.iter().map(|p| p.2 * p.2).sum::<f64>() / ns as f64;
+    // Bins doubling in ground distance from the median nearest-neighbour spacing.
+    let mut nn: Vec<f64> = s
+        .iter()
+        .map(|p| {
+            s.iter()
+                .filter(|q| !std::ptr::eq(*q, p))
+                .map(|q| (q.0 - p.0).hypot(q.1 - p.1))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    let r0 = median(&mut nn).max(1.0);
+    let nb = 16;
+    let mut sum = vec![0.0; nb];
+    let mut cnt = vec![0usize; nb];
+    for (i, p) in s.iter().enumerate() {
+        for q in &s[i + 1..] {
+            let r = (q.0 - p.0).hypot(q.1 - p.1);
+            let b = if r < r0 {
+                0
+            } else {
+                ((r / r0).log2() as usize + 1).min(nb - 1)
+            };
+            sum[b] += p.2 * q.2;
+            cnt[b] += 1;
+        }
+    }
+    // Each pair gives two points a neighbour; the sample's neighbour counts scale up to
+    // the full set of inliers.
+    let up = inl.len() as f64 / ns as f64;
+    let mut tau = 1.0;
+    for b in 0..nb {
+        if cnt[b] == 0 {
+            continue;
+        }
+        let rho = sum[b] / cnt[b] as f64 / var;
+        if rho <= 0.0 {
+            break;
+        }
+        tau += rho * 2.0 * cnt[b] as f64 / ns as f64 * up;
+    }
+    (sigma, tau.min(inl.len() as f64))
+}
+
+/// How a detected skyline's shape matches the horizon a view predicts: the detected line
+/// slid sideways by `shift` px against the horizon, less its median offset `dy` (px; the
+/// predicted row is about y + dy), leaves residuals of robust spread `sigma` (px).
+/// `contrast` is the median spread over all shifts over the best one: a distinctive
+/// skyline that matches has a sharp best shift (large contrast); a flat skyline or a line
+/// whose shape is not the horizon's has none (contrast near 1).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShapeMatch {
+    pub shift: f64,
+    pub dy: f64,
+    pub sigma: f64,
+    pub contrast: f64,
+}
+
+fn shape_match(v: &View, pts: &[Pt], max_shift: f64) -> Option<ShapeMatch> {
+    let k = max_shift.ceil() as i64;
+    let mut best: Option<ShapeMatch> = None;
+    let mut all = Vec::new();
+    for s in -k..=k {
+        let s = s as f64;
+        let mut d: Vec<f64> = pts
+            .iter()
+            .filter_map(|p| skyline_row(&v.cam, &v.pano, p[0] + s).map(|h| h - p[1]))
+            .collect();
+        if d.len() < pts.len() / 2 || d.len() < 8 {
+            continue;
+        }
+        let dy = median(&mut d);
+        let mut a: Vec<f64> = d.iter().map(|x| (x - dy).abs()).collect();
+        let sigma = 1.4826 * median(&mut a);
+        all.push(sigma);
+        if best.is_none_or(|b| sigma < b.sigma) {
+            best = Some(ShapeMatch {
+                shift: s,
+                dy,
+                sigma,
+                contrast: 0.0,
+            });
+        }
+    }
+    let mut b = best?;
+    b.contrast = median(&mut all) / b.sigma.max(1e-9);
+    Some(b)
+}
+
+/// Points sampled for the point-noise correlogram.
+const CORR_SAMPLE: usize = 1500;
 
 /// σ (px) of a column's miss: the frame's σ and the detector's spread in quadrature.
 fn col_sigma(frame_sigma: f64, p: &Pt) -> f64 {
@@ -389,6 +520,27 @@ impl Sky<'_, '_> {
         let floor = self.opts.sigma_px;
         let free_focal = self.opts.focal.is_some();
         let prior_lf = self.opts.focal.map(|(f, s)| ((f / self.main_f()).ln(), s));
+        // The points' relative σ, at the DEM pose.
+        let phi = self.block.inflation(self.grid, x0, self.pts);
+        // The point term as a likelihood like the skyline's: Cauchy of scale σ_p on the
+        // weighted misfits, with the points counting as n/τ_p independent ones. Residual
+        // k·cauchy(d/σ_p, 1) = (k/σ_p)·cauchy(d, σ_p).
+        let (sp, tp) = point_noise(&misfits(self.block, self.grid, x0, self.pts, &phi));
+        let pk = c / (tp.sqrt() * sp);
+        let np = self.pts.len();
+        let point_res = |x: &[f64]| -> Vec<f64> {
+            let mut r = residuals(self.block, self.grid, x, sp, self.pts, &phi)
+                .as_slice()
+                .to_vec();
+            for v in &mut r[..np] {
+                *v *= pk;
+            }
+            r
+        };
+        eprintln!(
+            "sky: point term σ {sp:.1} m, τ {tp:.0} ({:.0} of {np} points independent)",
+            np as f64 / tp
+        );
         let mut x: Vec<f64> = x0.to_vec();
         x.push(0.0); // ln(focal / model focal)
         let nobs = self.obs.len();
@@ -411,6 +563,14 @@ impl Sky<'_, '_> {
             .flat_map(|i| abs(&signed(&x, &views, &pts, i)).into_iter().flatten())
             .collect();
         let med0 = median(&mut start);
+        for i in 0..nobs {
+            if let Some(m) = shape_match(&views[i], &pts[i], self.opts.band_px) {
+                eprintln!(
+                    "sky: {} shape: shift {:+.0} px, offset {:+.1} px, σ {:.1} px, contrast {:.1}",
+                    self.obs[i].name, m.shift, m.dy, m.sigma, m.contrast
+                );
+            }
+        }
         let mut nz = estimate(&x, &views, &pts);
         eprintln!(
             "sky: {} points, median miss at the DEM pose {med0:.1} px; σ/τ {}",
@@ -455,9 +615,7 @@ impl Sky<'_, '_> {
                 if !free_focal {
                     xv.push(0.0);
                 }
-                let mut r = residuals(self.block, self.grid, &xv[..7], c, self.pts)
-                    .as_slice()
-                    .to_vec();
+                let mut r = point_res(&xv[..7]);
                 for (i, ob) in self.obs.iter().enumerate() {
                     let (cols, k) = &scales[i];
                     let ms = self.misses(&xv[..7], xv[7].exp(), ob, &views[i], &pts[i]);
@@ -535,8 +693,10 @@ impl Sky<'_, '_> {
         // ungated or missing columns counted at the gate (so fits that drop a frame are not
         // cheaper for it), and the focal prior; all per point, on the point term's scale.
         let fs = x[7].exp();
-        let dem_cost =
-            0.5 * residuals(self.block, self.grid, &x[..7], c, self.pts).norm_squared() / n;
+        // With the Cauchy normalizer ln σ_p (per point, weighted like the losses), so that
+        // registrations whose points scatter more (larger σ_p) do not score lower for it.
+        let dem_cost = 0.5 * point_res(&x[..7]).iter().map(|v| v * v).sum::<f64>() / n
+            + 0.5 * c * c * sp.ln() / tp;
         let focal_cost = prior_lf.map_or(0.0, |(lf, s)| 0.5 * (c * (x[7] - lf) / s).powi(2) / n);
         let mut sky_cost = 0.0;
         let mut frames = Vec::new();
@@ -589,6 +749,8 @@ impl Sky<'_, '_> {
             fits: used.iter().any(|u| *u),
             focal_px: self.main_f() * fs,
             dem_cost,
+            point_sigma_m: sp,
+            point_tau: tp,
             sky_cost: sky_cost / n,
             focal_cost,
             frames,

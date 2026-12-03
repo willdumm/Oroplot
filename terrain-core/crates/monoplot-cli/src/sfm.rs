@@ -247,6 +247,18 @@ pub(crate) struct Model {
     /// Images from other cameras (e.g. a Live Photo's still), posed in the same block.
     pub(crate) extras: Vec<Frame>,
     pub(crate) points: Vec<Vector3<f64>>,
+    /// Per point: how well its depth is measured.
+    pub(crate) point_info: Vec<PointInfo>,
+}
+
+/// What the BA says about how well a point is measured.
+#[derive(Clone, Copy)]
+pub(crate) struct PointInfo {
+    /// Sine of the widest angle between rays to the point from cameras that see it. Depth
+    /// along the ray is known to about distance · σ_θ · √2 / sin(parallax).
+    pub(crate) sin_parallax: f64,
+    /// Mean centre (model frame) of those cameras: the ray's origin.
+    pub(crate) origin: Vector3<f64>,
 }
 
 impl Model {
@@ -298,6 +310,7 @@ fn read_model(dir: &Path) -> Res<Model> {
     // images.txt: one pose line then one observation line per image (which may be empty).
     let imgs = data_lines(&dir.join("images.txt"))?;
     let mut images = Vec::new();
+    let mut centres = std::collections::HashMap::new();
     for l in imgs.iter().step_by(2) {
         let t: Vec<&str> = l.split_whitespace().collect();
         if t.len() < 10 {
@@ -316,6 +329,7 @@ fn read_model(dir: &Path) -> Res<Model> {
             r,
             centre: -(r.transpose() * tv),
         };
+        centres.insert(t[0].to_owned(), frame.centre);
         images.push((t[8].to_owned(), frame));
     }
     images.sort_by(|a, b| a.1.name.cmp(&b.1.name));
@@ -336,6 +350,7 @@ fn read_model(dir: &Path) -> Res<Model> {
     let frames: Vec<Frame> = frames;
     let min_track = 4.min(frames.len());
     let mut points = Vec::new();
+    let mut point_info = Vec::new();
     for l in data_lines(&dir.join("points3D.txt"))? {
         let t: Vec<&str> = l.split_whitespace().collect();
         if t.len() < 8 {
@@ -344,7 +359,28 @@ fn read_model(dir: &Path) -> Res<Model> {
         let err: f64 = t[7].parse()?;
         let track = (t.len() - 8) / 2;
         if err < 1.0 && track >= min_track {
-            points.push(Vector3::new(t[1].parse()?, t[2].parse()?, t[3].parse()?));
+            let p = Vector3::new(t[1].parse()?, t[2].parse()?, t[3].parse()?);
+            let seen: Vec<Vector3<f64>> = t[8..]
+                .iter()
+                .step_by(2)
+                .filter_map(|id| centres.get(*id).copied())
+                .collect();
+            if seen.is_empty() {
+                continue;
+            }
+            let origin = seen.iter().sum::<Vector3<f64>>() / seen.len() as f64;
+            let rays: Vec<Vector3<f64>> = seen.iter().map(|c| (p - c).normalize()).collect();
+            let mut sin_parallax: f64 = 0.0;
+            for (i, a) in rays.iter().enumerate() {
+                for b in &rays[i + 1..] {
+                    sin_parallax = sin_parallax.max(a.cross(b).norm());
+                }
+            }
+            points.push(p);
+            point_info.push(PointInfo {
+                sin_parallax,
+                origin,
+            });
         }
     }
     Ok(Model {
@@ -352,6 +388,7 @@ fn read_model(dir: &Path) -> Res<Model> {
         frames,
         extras,
         points,
+        point_info,
     })
 }
 
@@ -520,6 +557,21 @@ impl Grid {
 
     /// Bilinear height at (east, north); `None` outside the grid.
     #[inline]
+    /// Terrain slope (∂h/∂e, ∂h/∂n) by central differences over one grid step; zero off
+    /// the grid.
+    pub(crate) fn gradient(&self, e: f64, n: f64) -> (f64, f64) {
+        let h = self.step;
+        match (
+            self.at(e + h, n),
+            self.at(e - h, n),
+            self.at(e, n + h),
+            self.at(e, n - h),
+        ) {
+            (Some(a), Some(b), Some(c), Some(d)) => ((a - b) / (2.0 * h), (c - d) / (2.0 * h)),
+            _ => (0.0, 0.0),
+        }
+    }
+
     pub(crate) fn at(&self, e: f64, nn: f64) -> Option<f64> {
         let x = (e + self.half) / self.step;
         let y = (nn + self.half) / self.step;
@@ -549,12 +601,25 @@ pub(crate) struct Block<'a> {
     path_centre: Vector3<f64>,
     median_dist: f64,
     /// Points relative to frame 0's centre.
-    pts: Vec<Vector3<f64>>,
+    pub(crate) pts: Vec<Pt3>,
     cams: Vec<Vector3<f64>>,
     gps: Option<GpsPrior>,
     /// --hold-pitch (degrees).
     hold_pitch: Option<f64>,
 }
+
+/// A block point (relative to frame 0's centre) and how well the BA fixed its depth.
+#[derive(Clone, Copy)]
+pub(crate) struct Pt3 {
+    pub(crate) p: Vector3<f64>,
+    /// Ray origin (mean centre of the cameras that see it), relative to frame 0's centre.
+    o: Vector3<f64>,
+    /// σ along the ray over σ across it: √2 / sin(parallax), capped.
+    along: f64,
+}
+
+/// Cap of a point's along-ray σ over its across-ray σ (a parallax of about 0.08°).
+const MAX_ALONG: f64 = 1000.0;
 
 /// Soft GPS prior on the first frame's position and altitude and on the travel direction, as
 /// Cauchy terms (see --gps-weight). The ENU origin is the GPS position of the first frame.
@@ -585,6 +650,38 @@ impl Block<'_> {
     pub(crate) fn place(&self, x: &[f64], v: &Vector3<f64>, m: &Matrix3<f64>) -> Vector3<f64> {
         x[3].exp() * (m * v) + Vector3::new(x[4], x[5], x[6])
     }
+
+    /// Each point's height-misfit σ relative to the median point's, at pose `x` on grid
+    /// `g`. A point is known to σ_θ·distance across its ray and `along` times that along it
+    /// (poorly for a far point seen with little parallax). Misplaced along the ray it slides
+    /// over the terrain, so its misfit changes by (u_z − ∇h·u_h) per metre; across the ray, by
+    /// about √(1 + |∇h|²). The distance itself is in the misfit's weight (`Block::weight`),
+    /// so this is the inflation over a point seen square-on with good parallax. Normalized
+    /// by the median, so that only the points' relative weights change.
+    pub(crate) fn inflation(&self, g: &Grid, x: &[f64], pts: &[Pt3]) -> Vec<f64> {
+        let m = self.rotation(x);
+        let mut phi: Vec<f64> = pts
+            .iter()
+            .map(|pt| {
+                let q = self.place(x, &pt.p, &m);
+                let (gx, gy) = g.gradient(q.x, q.y);
+                let u = (m * (pt.p - pt.o)).normalize();
+                let along = pt.along * (u.z - gx * u.x - gy * u.y);
+                (1.0 + gx * gx + gy * gy + along * along).sqrt()
+            })
+            .collect();
+        let mut s = phi.clone();
+        let med = if s.is_empty() {
+            1.0
+        } else {
+            let mid = s.len() / 2;
+            *s.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1
+        };
+        for v in &mut phi {
+            *v /= med;
+        }
+        phi
+    }
 }
 
 /// Cauchy-weighted residual: ½ r'² = ½ c² ln(1 + (r/c)²).
@@ -597,20 +694,43 @@ const OUTSIDE: f64 = 500.0;
 /// Cameras must clear the terrain by this much (m).
 const CLEARANCE: f64 = 50.0;
 
+/// Each point's ground position (E, N) and weighted misfit (the point residual before the
+/// Cauchy loss; `None` off the grid) at pose `x`.
+pub(crate) fn misfits(
+    b: &Block,
+    g: &Grid,
+    x: &[f64],
+    pts: &[Pt3],
+    phi: &[f64],
+) -> Vec<(f64, f64, Option<f64>)> {
+    let m = b.rotation(x);
+    pts.iter()
+        .zip(phi)
+        .map(|(pt, f)| {
+            let q = b.place(x, &pt.p, &m);
+            let d = g.at(q.x, q.y).map(|h| (q.z - h) * b.weight(x, &pt.p) / f);
+            (q.x, q.y, d)
+        })
+        .collect()
+}
+
+/// Point and prior residuals at pose `x`; `phi` is each point's relative σ
+/// (`Block::inflation`, held fixed through a fit).
 pub(crate) fn residuals(
     b: &Block,
     g: &Grid,
     x: &[f64],
     c: f64,
-    pts: &[Vector3<f64>],
+    pts: &[Pt3],
+    phi: &[f64],
 ) -> DVector<f64> {
     let m = b.rotation(x);
     let mut r = Vec::with_capacity(pts.len() + b.cams.len());
-    for p in pts {
-        let q = b.place(x, p, &m);
+    for (pt, f) in pts.iter().zip(phi) {
+        let q = b.place(x, &pt.p, &m);
         let d = g
             .at(q.x, q.y)
-            .map_or(OUTSIDE, |h| (q.z - h) * b.weight(x, p));
+            .map_or(OUTSIDE, |h| (q.z - h) * b.weight(x, &pt.p) / f);
         r.push(cauchy(d, c));
     }
     for p in &b.cams {
@@ -723,12 +843,12 @@ struct Solution {
     sky: Option<crate::sfm_sky::SkyFit>,
 }
 
-fn stats(b: &Block, g: &Grid, x: &[f64], sigma: f64, c: f64, pts: &[Vector3<f64>]) -> LevelStat {
+fn stats(b: &Block, g: &Grid, x: &[f64], sigma: f64, c: f64, pts: &[Pt3]) -> LevelStat {
     let m = b.rotation(x);
     let mut d: Vec<f64> = pts
         .iter()
-        .filter_map(|p| {
-            let q = b.place(x, p, &m);
+        .filter_map(|pt| {
+            let q = b.place(x, &pt.p, &m);
             g.at(q.x, q.y).map(|h| (q.z - h).abs())
         })
         .collect();
@@ -750,7 +870,7 @@ fn stats(b: &Block, g: &Grid, x: &[f64], sigma: f64, c: f64, pts: &[Vector3<f64>
     }
 }
 
-fn subsample(v: &[Vector3<f64>], n: usize) -> Vec<Vector3<f64>> {
+fn subsample<T: Copy>(v: &[T], n: usize) -> Vec<T> {
     let k = (v.len() / n.max(1)).max(1);
     v.iter().step_by(k).copied().collect()
 }
@@ -793,14 +913,23 @@ pub fn run(a: Args) -> Res<()> {
         yaw: (a.heading - a.heading_range, a.heading + a.heading_range),
         path_centre,
         median_dist,
-        pts: model.points.iter().map(|p| p - c0).collect(),
+        pts: model
+            .points
+            .iter()
+            .zip(&model.point_info)
+            .map(|(p, i)| Pt3 {
+                p: p - c0,
+                o: i.origin - c0,
+                along: (std::f64::consts::SQRT_2 / i.sin_parallax.max(1e-12)).min(MAX_ALONG),
+            })
+            .collect(),
         cams: model.frames.iter().map(|f| f.centre - c0).collect(),
         gps: None,
         hold_pitch: a.hold_pitch,
     };
     // Grid half-width: the search radius plus the block's reach at the largest scale.
-    let reach = block.pts.iter().map(|p| p.norm()).fold(0f64, f64::max) * smax;
-    let mut dists: Vec<f64> = block.pts.iter().map(|p| p.norm()).collect();
+    let reach = block.pts.iter().map(|p| p.p.norm()).fold(0f64, f64::max) * smax;
+    let mut dists: Vec<f64> = block.pts.iter().map(|p| p.p.norm()).collect();
     dists.sort_by(f64::total_cmp);
     let p99 = dists[dists.len() * 99 / 100] * smax;
     let half = (a.search_radius + p99 * 1.2 + 1000.0).min(25_000.0);
@@ -870,8 +999,8 @@ pub fn run(a: Args) -> Res<()> {
     let near: Vec<Vector3<f64>> = block
         .pts
         .iter()
+        .map(|p| p.p)
         .filter(|p| p.norm() * smax <= 1.2 * p99)
-        .copied()
         .collect();
     let few = subsample(&near, 400);
     let mut starts = Vec::new();
@@ -1031,9 +1160,10 @@ pub fn run(a: Args) -> Res<()> {
                 let mut x = seed.x();
                 let mut cost = f64::INFINITY;
                 for (sigma, g) in &levels[..2] {
+                    let phi = block.inflation(g, &x, &quick_pts);
                     let out = minimize(
                         |v: &DVector<f64>| {
-                            residuals(&block, g, v.as_slice(), sigma / 2.0, &quick_pts)
+                            residuals(&block, g, v.as_slice(), sigma / 2.0, &quick_pts, &phi)
                         },
                         DVector::from_column_slice(&x),
                         &steps,
@@ -1067,7 +1197,8 @@ pub fn run(a: Args) -> Res<()> {
         let m = block.rotation(x);
         let cam = &model.camera;
         let mut csv = String::from("u,v,dist_m,resid_m\n");
-        for p in &block.pts {
+        for pt in &block.pts {
+            let p = &pt.p;
             let c = model.frames[0].r * p;
             if c.z <= 0.0 {
                 continue;
@@ -1099,8 +1230,9 @@ pub fn run(a: Args) -> Res<()> {
         let x = [yaw, pitch, roll, scale.ln(), e, n, u];
         let (sigma, g) = levels.last().unwrap();
         let c = (sigma / 2.0).max(8.0);
+        let phi = block.inflation(g, &x, &fit_pts);
         let cost =
-            0.5 * residuals(&block, g, &x, c, &fit_pts).norm_squared() / fit_pts.len() as f64;
+            0.5 * residuals(&block, g, &x, c, &fit_pts, &phi).norm_squared() / fit_pts.len() as f64;
         let l = stats(&block, g, &x, *sigma, c, &fit_pts);
         eprintln!(
             "seed {} as given: cost {cost:.3}  med|r| {:.1} m  <10m {:.0}%  <30m {:.0}%  {:.0} m/s",
@@ -1130,8 +1262,11 @@ pub fn run(a: Args) -> Res<()> {
                     let mut cost = 0.0;
                     for (sigma, g) in lvls {
                         let c = (sigma / 2.0).max(8.0);
+                        let phi = block.inflation(g, &x, &fit_pts);
                         let out = minimize(
-                            |v: &DVector<f64>| residuals(&block, g, v.as_slice(), c, &fit_pts),
+                            |v: &DVector<f64>| {
+                                residuals(&block, g, v.as_slice(), c, &fit_pts, &phi)
+                            },
                             DVector::from_column_slice(&x),
                             &steps,
                             &opts,
@@ -1231,9 +1366,10 @@ pub fn run(a: Args) -> Res<()> {
                             "sky: no skyline fits the solution at yaw {:.1} [{summary}]; it ranks after those that fit",
                             before.yaw
                         );
-                        // Its cost includes the capped skyline cost too, so that callers
-                        // comparing costs across registrations (sfm-sweep) don't prefer it.
-                        s.result.cost += fit.sky_cost + fit.focal_cost;
+                        // Its cost is on the skyline fit's scale, with the capped skyline cost,
+                        // so that callers comparing costs across registrations (sfm-sweep)
+                        // don't prefer it.
+                        s.result.cost = fit.dem_cost + fit.sky_cost + fit.focal_cost;
                         s.sky = Some(fit);
                         continue;
                     }
