@@ -118,8 +118,9 @@ focals; `lens-focal` prints the value for scripts. `monoplot::lens` takes the le
 `LensModel` ("iPhone 6s back camera 4.15mm f/2.2" -> iPhone 6s, back), and falls back
 to the 35 mm-equivalent when the camera is not listed or the two disagree by more than
 6% (a 2x crop, another back camera, a resize). The table holds openMVG's iPhone rows
-(through the XS, one width per model, read as the main back camera); later iPhones and
-their other cameras still need sourcing. Estimates carry a relative sigma (2% table, 4%
+(through the XS, one width per model, read as the main back camera). TODO: source sensor
+widths for iPhone 11 and later, per camera (main, ultra-wide, tele); until then those fall
+back to the 35 mm-equivalent. Estimates carry a relative sigma (2% table, 4%
 equivalent) for a future focal prior.
 
 The table value differs from the 35 mm-equivalent by about 1% for both cameras here:
