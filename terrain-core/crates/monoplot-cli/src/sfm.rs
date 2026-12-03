@@ -135,6 +135,10 @@ pub struct Args {
     /// Solutions (best first) the skyline term refines and re-ranks.
     #[arg(long, default_value_t = 3)]
     sky_solutions: usize,
+    /// Diagnostic: hold the pitch (degrees) at this value through every refinement, the
+    /// skyline one included, so a run per value profiles the fit against pitch.
+    #[arg(long, allow_hyphen_values = true)]
+    hold_pitch: Option<f64>,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
@@ -548,6 +552,8 @@ pub(crate) struct Block<'a> {
     pts: Vec<Vector3<f64>>,
     cams: Vec<Vector3<f64>>,
     gps: Option<GpsPrior>,
+    /// --hold-pitch (degrees).
+    hold_pitch: Option<f64>,
 }
 
 /// Soft GPS prior on the first frame's position and altitude and on the travel direction, as
@@ -643,6 +649,7 @@ pub(crate) fn residuals(
         }
     }
     r.push(w * out_of(x[3], b.ln_scale, 0.02));
+    r.push(b.hold_pitch.map_or(0.0, |p| w * (x[1] - p) / 0.01));
     let dyaw = (x[0] - 0.5 * (b.yaw.0 + b.yaw.1) + 180.0).rem_euclid(360.0) - 180.0;
     r.push(
         w * out_of(
@@ -789,6 +796,7 @@ pub fn run(a: Args) -> Res<()> {
         pts: model.points.iter().map(|p| p - c0).collect(),
         cams: model.frames.iter().map(|f| f.centre - c0).collect(),
         gps: None,
+        hold_pitch: a.hold_pitch,
     };
     // Grid half-width: the search radius plus the block's reach at the largest scale.
     let reach = block.pts.iter().map(|p| p.norm()).fold(0f64, f64::max) * smax;
