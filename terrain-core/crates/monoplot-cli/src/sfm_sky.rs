@@ -19,8 +19,21 @@
 //! a Cauchy negative log-likelihood of scale c per point): each frame's misses have their
 //! own σ and correlation length τ (columns), estimated from the misses less an offset and a
 //! slope (which a pose error mostly produces), so a clean skyline constrains the pose
-//! strongly and a ragged one weakly. Each column adds ½·w²·c²/τ·ln(1 + (miss/σ)²) (w =
-//! `--sky-weight`, 1 for the plain likelihood). Columns are gated after each round.
+//! strongly and a ragged one weakly. Each kept column adds ½·w²·c²/τ·(miss/σ)² (w =
+//! `--sky-weight`, 1 for the plain likelihood; σ with the detector's spread in quadrature),
+//! a Gaussian, because once outliers are gated what remains wrong is coherent (a shared
+//! offset or tilt) and a Cauchy would price it only logarithmically. The first rounds use a
+//! Cauchy to widen the basin, of scale max(4σ, the median miss at the DEM pose) and then
+//! 2σ. Columns are gated after each round. When fits are compared, every detected column of
+//! a used frame counts its miss capped at the gate, whether or not the fit gated it, and a
+//! column with no horizon or a dropped frame's costs the gate at the frame's σ, so
+//! dropping data is never cheaper than fitting it.
+//!
+//! Fits (the three solutions here, the turn offsets in `sfm-sweep`) are compared under one
+//! reference noise model (`Noise::reference`: the sharpest σ, τ any fit measured, for the
+//! points and per frame) over a fixed extent (the most points and columns any fit had),
+//! from the misfits each fit saves (`Raw`). Under its own noise a wrong pose, with larger and
+//! more correlated misfits, counts fewer observations and scores lower.
 //!
 //! Detection fails without saying so: the detector may follow a nearer ridge, a cloud bank,
 //! or, where the DEM's horizon is the sea hidden in haze, coastal hills. A frame is used only
@@ -294,8 +307,13 @@ impl Noise {
 impl Raw {
     /// The fit's cost (per point) under noise model `r`, on the scale of `SkyFit`'s costs:
     /// a Cauchy likelihood with the points counted as n/τ independent (with the normalizer
-    /// ln σ), and a Gaussian one over each frame's kept columns, 1/τ each (`col_cost`);
-    /// dropped frames and gated or missing columns count at the gate.
+    /// ln σ), and a Gaussian one over each used frame's columns, 1/τ each (`col_cost`), the
+    /// miss capped at the reference gate; dropped frames and missing columns count at the gate.
+    ///
+    /// Columns the fit itself gated are scored like the rest: each fit gates relative to its
+    /// own median miss, so a sharper fit gates more, and charging the gate for those would
+    /// reward looser fits (IMG_7276-7278: 3.6/2.9 px lost to 3.8/6.7 px over 42 gated
+    /// columns against 12).
     ///
     /// Every fit is priced on the same data: the points' mean cost, and each frame over
     /// `r.cols` columns (those this fit predicts no horizon for count at the gate), per
@@ -317,10 +335,10 @@ impl Raw {
             let gate = (5.0 * s).max(GATE_MIN_PX);
             let k2 = (self.w * self.c).powi(2) / t;
             sky += k2 * gate_cost(gate, s) * cols.saturating_sub(fr.miss.len()) as f64;
-            for ((m, k), sd) in fr.miss.iter().zip(&fr.kept).zip(&fr.spread) {
+            for (m, sd) in fr.miss.iter().zip(&fr.spread) {
                 sky += k2
                     * match m {
-                        Some(m) if fr.used && *k => {
+                        Some(m) if fr.used => {
                             col_cost(f64::from(*m).abs().min(gate), s.hypot(f64::from(*sd)))
                         }
                         _ => gate_cost(gate, s),
@@ -598,10 +616,10 @@ fn col_cost(m: f64, s: f64) -> f64 {
     0.5 * (m / s).powi(2)
 }
 
-/// Cost of a column that does not count (its frame dropped, gated out, or no horizon
-/// there): the gate at the frame's σ, never eased by the detector's spread, which is large
-/// exactly where detection is poor (IMG_7300-7301: dropping a whole frame cost less than
-/// keeping one that fits at 3.6 px over fewer columns).
+/// Cost of a column that does not count (its frame dropped, or no horizon there): the gate
+/// at the frame's σ, never eased by the detector's spread, which is large exactly where
+/// detection is poor (IMG_7300-7301: dropping a whole frame cost less than keeping one that
+/// fits at 3.6 px over fewer columns).
 fn gate_cost(gate: f64, s: f64) -> f64 {
     col_cost(gate, s)
 }

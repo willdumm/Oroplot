@@ -137,18 +137,64 @@ On nine other 2019 pairs 1665 changed the cost by -1.5 to +2.9 and broke 7300-73
 (yaw 312.6, 2 km from GPS). Freeing the focal needs a constraint that separates it from
 altitude: the skyline term below, a tighter GPS altitude prior, or frames that rotate.
 
-## Future work: skyline term in sfm-register
+## Skyline term in sfm-register (2026-12-03)
 
-Add a residual comparing each frame's sky mask (or a sample of frames, plus any still) with
-the DEM horizon projected through the block pose, alongside the point-height residuals, and
-optionally let it free focal and k1 per camera.
+`sfm-register --sky NAME=PATH` (repeatable; also passed through by `sfm-sweep`) refines the
+best few DEM solutions with residuals between each listed frame's skyline and the DEM horizon
+seen from its posed camera, and lets the main camera's focal move under the lens prior
+(`--focal-prior`, `--focal-sigma`). Design notes are in the header of
+`terrain-core/crates/monoplot-cli/src/sfm_sky.rs`.
 
 Why: point-height residuals do not pin the block's pitch against its altitude over terrain
 seen at a shallow angle. Above, intrinsics choices moved the registered pitch by 1.3 deg
 and the altitude by 20 m while the median misfit stayed at 2.9-3.5 m; the skyline separated
 them at once (30-60 px). A skyline spanning near (2.5 km) and far (14 km) ridges fixes the
 rotation from the far band and the altitude from near-far parallax, and it would have caught
-both the wrong focal and the k1 doming. Today this check is manual (`solve` on one photo,
-focal and altitude scanned by hand, because `solve` frees focal only with >= 4 control
-points). Not built: the cheap fix (k1 = 0 block, the still's own k1 from its skyline) is
-good enough for IMG_3147.
+both the wrong focal and the k1 doming.
+
+What it does:
+- Detection is constrained to a band around the horizon each solution predicts
+  (`--sky-band`, halved after the first round): the unconstrained detector follows a nearer
+  ridge, a cloud bank or the wing on about a quarter of these photos.
+- A frame is used only while its detected line has the predicted horizon's shape (a
+  likelihood-ratio test against a straight line, columns counted per correlation length,
+  false-alarm rate `--sky-alpha`). Flat sea horizons (7317-7318) fail it at the DEM pose,
+  and the result falls back to the points alone.
+- Points and skyline are both measured likelihoods: each with its own σ and correlation
+  length (points over ground distance, skyline over columns), so thousands of correlated
+  point heights do not overrule a clean skyline, and a ragged skyline does not overrule
+  the points. Kept skyline columns are Gaussian (a coherent 14 px tilt must cost what it
+  is worth); the first rounds use a Cauchy for a wider basin.
+- Fits are compared (the solutions here, the turn offsets in `sfm-sweep`) under one
+  reference noise model and over a fixed extent: the sharpest σ any fit measured, the most
+  points and columns any fit had, and a column that does not count (gated, no horizon,
+  frame dropped) costs the gate. Each of these fixed a wrong pick: under its own noise a
+  bad fit counts fewer, broader observations and scores lower (7293-7294: a 16 m fit with a
+  frame dropped beat a 2.5 m fit with both skylines at 4 px); a turn predicting no skyline
+  paid nothing for it; and dropping a well-fitting frame cost less than keeping it where
+  the detector's spread was large (7300-7301).
+
+The free parameter the skyline mostly fixes is the turn of the two-frame block (rotation
+about the axis between the cameras), which tracks barely constrain (4306-4340 inliers over
+±0.375° on 7293-7294) and which couples to roll, focal and altitude.
+
+Results on the ten 2019 pairs (`sfm-sweep`, EXIF focal, skylines of both frames; pose
+yaw/pitch/altitude, median point misfit, median skyline miss per frame, X = frame dropped):
+
+| pair | turn | yaw / pitch / up | points | skyline px |
+|---|---|---|---|---|
+| 7276-7278 | +0.938 | 335.1 / -7.6 / 1258 | 9.8 m | 3.6 / 2.9 |
+| 7278-7280 | +0.563 | 333.3 / -12.5 / 1262 | 4.9 m | 3.9 / 4.4 |
+| 7276-7280 | +1.688 | 334.8 / -7.6 / 1259 | 6.0 m | 3.7 / 4.1 |
+| 7293-7294 | -0.188 | 151.5 / -16.0 / 1212 | 3.5 m | 4.1 / 3.6 |
+| 7294-7295 | 0 | 146.2 / -17.8 / 1237 | 2.5 m | 6.7 / 6.5 |
+| 7300-7301 | +0.563 | 235.9 / -21.2 / 1254 | 22.9 m | 11.4 / X |
+| 7301-7302 | -0.375 | 230.7 / -15.7 / 1268 | 8.1 m | X / X |
+| 7300-7302 | -0.375 | 234.3 / -21.3 / 1251 | 5.4 m | X / 2.1 |
+| 7317-7318 | +2.063 | 107.4 / -21.3 / 1255 | 7.6 m | X / X (flat sea horizon) |
+| 7334-7335 | 0 | 196.3 / -7.8 / 1222 | 5.6 m | 6.1 / 5.2 |
+
+With the earlier scoring (each fit under its own noise) the skylines missed by 8-38 px on
+seven of these pairs; overlays of every solution that changed were checked by eye. 7317-7318,
+whose skylines are a hazy sea horizon, now returns the points-only solution. A sweep takes
+2.5-7.5 min per pair with the skyline (about 50 min for the ten).

@@ -107,8 +107,10 @@ pub struct Args {
     /// the horizon each solution predicts (--sky-band), or a CSV of x,y skyline points at the
     /// camera's resolution. Adds a robust skyline likelihood, with each frame's σ and
     /// correlation length estimated from its misses, to the best few solutions (see
-    /// sfm_sky.rs); frames whose skyline does not fit are dropped. `result.cost` then
-    /// includes it, and sky-<frame>.csv holds the best solution's misses.
+    /// sfm_sky.rs); frames whose detected line lacks the predicted horizon's shape
+    /// (--sky-alpha) are dropped. The solutions are re-ranked under one reference noise
+    /// model; `result.cost` then includes the term, and sky-<frame>.csv holds the best
+    /// solution's misses.
     #[arg(long)]
     pub(crate) sky: Vec<String>,
     /// Tempering of the skyline likelihood: its cost is multiplied by w² (1 = as estimated).
