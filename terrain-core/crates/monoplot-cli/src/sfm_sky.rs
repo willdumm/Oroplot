@@ -232,6 +232,9 @@ pub(crate) struct SkyFit {
     pub frames: Vec<SkyFrameStat>,
     /// What the cost is made of, to score the fit under another noise model.
     pub raw: Raw,
+    /// The fit's log lines, for the caller to print (fits run in parallel).
+    #[serde(skip)]
+    pub log: Vec<String>,
 }
 
 /// A fit's misfits, from which its cost under any noise model follows (`Raw::score`).
@@ -780,10 +783,11 @@ impl Sky<'_, '_> {
             }
             r
         };
-        eprintln!(
+        let mut log = Vec::new();
+        log.push(format!(
             "sky: point term σ {sp:.1} m, τ {tp:.0} ({:.0} of {np} points independent)",
             np as f64 / tp
-        );
+        ));
         let mut x: Vec<f64> = x0.to_vec();
         x.push(0.0); // ln(focal / model focal)
         let nobs = self.obs.len();
@@ -809,7 +813,8 @@ impl Sky<'_, '_> {
                            pts: &[Vec<Pt>],
                            half: f64,
                            strict: bool,
-                           used: &mut [bool]| {
+                           used: &mut [bool],
+                           log: &mut Vec<String>| {
             for i in 0..nobs {
                 if !used[i] {
                     continue;
@@ -822,7 +827,7 @@ impl Sky<'_, '_> {
                 };
                 match shape_test(&views[i], &pts[i], half, floor, self.opts.alpha) {
                     Some(t) => {
-                        eprintln!(
+                        log.push(format!(
                                 "sky: {} shape {at}: shift {:+.0} px, σ {:.1} px (line {:.1} px), {:.0} effective columns, LR {:.1} (critical {:.1}){}",
                                 ob.name,
                                 t.shift,
@@ -832,11 +837,14 @@ impl Sky<'_, '_> {
                                 t.lr,
                                 t.critical,
                                 if t.passes(strict) { "" } else { fail }
-                            );
+                            ));
                         used[i] &= t.passes(strict) || ob.required;
                     }
                     None => {
-                        eprintln!("sky: {} shape {at}: too few columns{fail}", ob.name);
+                        log.push(format!(
+                            "sky: {} shape {at}: too few columns{fail}",
+                            ob.name
+                        ));
                         used[i] = ob.required;
                     }
                 }
@@ -849,6 +857,7 @@ impl Sky<'_, '_> {
             self.opts.band_px,
             true,
             &mut used,
+            &mut log,
         );
         let mut start: Vec<f64> = (0..nobs)
             .filter(|&i| used[i])
@@ -856,14 +865,14 @@ impl Sky<'_, '_> {
             .collect();
         let med0 = median(&mut start);
         let mut nz = estimate(&x, &views, &pts);
-        eprintln!(
+        log.push(format!(
             "sky: {} points, median miss at the DEM pose {med0:.1} px; σ/τ {}",
             pts.iter().map(Vec::len).sum::<usize>(),
             nz.iter()
                 .map(|(s, t)| format!("{s:.1} px/{t:.1}"))
                 .collect::<Vec<_>>()
                 .join(", ")
-        );
+        ));
 
         // Rounds: broad (all columns), then gated with the Cauchy scale at 2σ, then gated and
         // Gaussian at σ (`col_cost`, the likelihood the fit is scored by). The Cauchy scale
@@ -965,6 +974,7 @@ impl Sky<'_, '_> {
                     0.5 * self.opts.band_px,
                     false,
                     &mut used,
+                    &mut log,
                 );
             }
             nz = estimate(&x, &views, &pts);
@@ -983,6 +993,7 @@ impl Sky<'_, '_> {
                         0.5 * self.opts.band_px,
                         false,
                         &mut used,
+                        &mut log,
                     );
                     if used != was && used.iter().any(|u| *u) {
                         rounds.push(1.0);
@@ -1004,11 +1015,11 @@ impl Sky<'_, '_> {
                 let kept = keep[i].iter().filter(|k| **k).count();
                 if (kept as f64) < MIN_KEPT * ms.len() as f64 && !self.obs[i].required {
                     if used[i] {
-                        eprintln!(
+                        log.push(format!(
                             "sky: {}: dropped after round {round} (median miss {m:.1} px, {kept}/{} columns within {gate:.0} px)",
                             self.obs[i].name,
                             ms.len()
-                        );
+                        ));
                     }
                     used[i] = false;
                 }
@@ -1101,6 +1112,7 @@ impl Sky<'_, '_> {
             frames,
             csv,
             raw,
+            log,
         }
     }
 }

@@ -1343,65 +1343,74 @@ pub fn run(a: Args) -> Res<()> {
             };
             let k = a.sky_solutions.clamp(1, solutions.len());
             let ts = Instant::now();
-            pool.install(|| {
-                let mut done: Vec<Candidate> = Vec::new();
-                for s in solutions.iter_mut().take(k) {
-                    let before = s.result.clone();
-                    // Seeds often converge to the same pose: refine it once.
-                    if done.iter().any(|d| {
-                        (d.east - before.east).hypot(d.north - before.north) < 50.0
-                            && ((d.yaw - before.yaw + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.5
-                    }) {
-                        continue;
-                    }
-                    done.push(before.clone());
-                    let fit = sky.refine(&before.x());
-                    let summary = fit
-                        .frames
-                        .iter()
-                        .map(|f| {
-                            format!(
-                                "{} {}/{} med {:.1} px σ {:.1} τ {:.1}{}",
-                                f.name,
-                                f.kept,
-                                f.points,
-                                f.median_abs_px.unwrap_or(f64::NAN),
-                                f.sigma_px,
-                                f.tau,
-                                if f.used { "" } else { " DROPPED" }
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    if !fit.fits {
-                        eprintln!(
+            // Seeds often converge to the same pose: refine it once.
+            let mut todo: Vec<usize> = Vec::new();
+            for i in 0..k {
+                let p = &solutions[i].result;
+                if !todo.iter().any(|&j| {
+                    let d = &solutions[j].result;
+                    (d.east - p.east).hypot(d.north - p.north) < 50.0
+                        && ((d.yaw - p.yaw + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.5
+                }) {
+                    todo.push(i);
+                }
+            }
+            // The refinements are independent: run them in parallel, then report in order.
+            let fits: Vec<crate::sfm_sky::SkyFit> = pool.install(|| {
+                todo.par_iter()
+                    .map(|&i| sky.refine(&solutions[i].result.x()))
+                    .collect()
+            });
+            for (&i, fit) in todo.iter().zip(fits) {
+                let s = &mut solutions[i];
+                let before = s.result.clone();
+                for line in &fit.log {
+                    eprintln!("{line}");
+                }
+                let summary = fit
+                    .frames
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{} {}/{} med {:.1} px σ {:.1} τ {:.1}{}",
+                            f.name,
+                            f.kept,
+                            f.points,
+                            f.median_abs_px.unwrap_or(f64::NAN),
+                            f.sigma_px,
+                            f.tau,
+                            if f.used { "" } else { " DROPPED" }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !fit.fits {
+                    eprintln!(
                             "sky: no skyline fits the solution at yaw {:.1} [{summary}]; it ranks after those that fit",
                             before.yaw
                         );
-                        // Its cost is on the skyline fit's scale, with the capped skyline cost,
-                        // so that callers comparing costs across registrations (sfm-sweep)
-                        // don't prefer it.
-                        s.result.cost = fit.dem_cost + fit.sky_cost + fit.focal_cost;
-                        s.sky = Some(fit);
-                        continue;
-                    }
-                    let x = fit.x;
-                    s.result = Candidate::new(&x, fit.dem_cost + fit.sky_cost + fit.focal_cost);
-                    s.first_frame = frame.enu_to_geodetic(&Vector3::new(x[4], x[5], x[6]));
-                    s.first_frame_height_above_ground =
-                        x[6] - g.at(x[4], x[5]).unwrap_or(f64::NAN);
-                    s.offset_from_prior_m = x[4].hypot(x[5]);
-                    s.baseline_m = chord * x[3].exp();
-                    s.speed_m_s = s.baseline_m / a.duration;
-                    let r = &s.result;
-                    eprintln!(
+                    // Its cost is on the skyline fit's scale, with the capped skyline cost,
+                    // so that callers comparing costs across registrations (sfm-sweep)
+                    // don't prefer it.
+                    s.result.cost = fit.dem_cost + fit.sky_cost + fit.focal_cost;
+                    s.sky = Some(fit);
+                    continue;
+                }
+                let x = fit.x;
+                s.result = Candidate::new(&x, fit.dem_cost + fit.sky_cost + fit.focal_cost);
+                s.first_frame = frame.enu_to_geodetic(&Vector3::new(x[4], x[5], x[6]));
+                s.first_frame_height_above_ground = x[6] - g.at(x[4], x[5]).unwrap_or(f64::NAN);
+                s.offset_from_prior_m = x[4].hypot(x[5]);
+                s.baseline_m = chord * x[3].exp();
+                s.speed_m_s = s.baseline_m / a.duration;
+                let r = &s.result;
+                eprintln!(
                         "sky: yaw {:.1}->{:.1} pitch {:.1}->{:.1} roll {:.1}->{:.1} up {:.0}->{:.0}  focal {:.1} px  cost dem {:.3} + sky {:.3} + focal {:.3}  [{summary}]",
                         before.yaw, r.yaw, before.pitch, r.pitch, before.roll, r.roll, before.up, r.up,
                         fit.focal_px, fit.dem_cost, fit.sky_cost, fit.focal_cost,
                     );
-                    s.sky = Some(fit);
-                }
-            });
+                s.sky = Some(fit);
+            }
             // Compare the fits under one noise model (`sfm_sky::Raw`).
             if let Some(r) = crate::sfm_sky::Noise::reference(
                 solutions[..k].iter().filter_map(|s| s.sky.as_ref()),
