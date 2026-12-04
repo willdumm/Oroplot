@@ -33,6 +33,13 @@ pub struct DetectOptions {
     /// column's sky, so a hazy range just above a wrong (nearer) boundary does not
     /// pull the fit towards itself.
     pub fit_core: f32,
+    /// Walking down a column of sky, a brightness drop of more than this many times the
+    /// sky's row-to-row noise ends the sky used for the brightness fit.
+    pub walk_noise_k: f32,
+    /// Smallest brightness drop (0..1 scale) that ends the walk, for very smooth skies.
+    pub walk_floor: f32,
+    /// Rows (at working resolution) a brightness drop must last to end the walk.
+    pub walk_min_run: usize,
     /// Clamp of the colour-histogram log-odds per pixel.
     pub max_log_odds: f32,
     /// Snap each row to the strongest colour edge nearby at input resolution (when the
@@ -56,6 +63,9 @@ impl Default for DetectOptions {
             sky_margin: 0.01,
             dark_override: 4.0,
             fit_core: 0.8,
+            walk_noise_k: 8.0,
+            walk_floor: 0.02,
+            walk_min_run: 3,
             max_log_odds: 5.0,
             refine: true,
             min_confidence: 0.2,
@@ -83,6 +93,9 @@ impl DetectOptions {
                 "max_log_odds" => self.max_log_odds = num(v)? as f32,
                 "dark_override" => self.dark_override = num(v)? as f32,
                 "fit_core" => self.fit_core = num(v)? as f32,
+                "walk_noise_k" => self.walk_noise_k = num(v)? as f32,
+                "walk_floor" => self.walk_floor = num(v)? as f32,
+                "walk_min_run" => self.walk_min_run = num(v)? as usize,
                 "sky_margin" => self.sky_margin = num(v)? as f32,
                 "texture_weight" => self.texture_weight = num(v)? as f32,
                 "texture_floor" => self.texture_floor = num(v)? as f32,
@@ -275,77 +288,228 @@ fn lum([r, g, b]: Rgb) -> f32 {
     0.299 * r + 0.587 * g + 0.114 * b
 }
 
-/// Robust least-squares fit of a smooth sky brightness `l(x, y)` (quadratic in both) to the
-/// sky pixels. Returns, per pixel, how much darker than the fitted sky it is, in units of the
-/// sky's robust noise scale (negative where brighter). Distant ridges stay darker than the sky
+/// Smooth sky brightness `l(x, y)`, quadratic in both, with its robust noise scale.
+struct Brightness {
+    coef: [f64; 6],
+    sigma: f32,
+    w: usize,
+    h: usize,
+}
+
+impl Brightness {
+    fn basis(&self, x: usize, y: usize) -> [f64; 6] {
+        basis(self.w, self.h, x, y)
+    }
+
+    fn at(&self, x: usize, y: usize) -> f32 {
+        let f = self.basis(x, y);
+        (0..6).map(|k| self.coef[k] * f[k]).sum::<f64>() as f32
+    }
+
+    /// Robust least-squares fit to pixels `samples` (indices). Iteratively reweighted: each
+    /// Tukey round sheds more of the clouds and mislabelled terrain, which can take many
+    /// rounds when they cover a large share of the samples. `None` for fewer than 50.
+    fn fit(rgb: &[Rgb], w: usize, h: usize, samples: &[usize]) -> Option<Brightness> {
+        const K: usize = 6;
+        const MAX_ROUNDS: usize = 20;
+        if samples.len() < 50 {
+            return None;
+        }
+        let mut weights = vec![1.0f64; samples.len()];
+        let mut fit = Brightness {
+            coef: [0.0; K],
+            sigma: 0.0,
+            w,
+            h,
+        };
+        for round in 0..MAX_ROUNDS {
+            let mut a = [[0.0f64; K]; K];
+            let mut b = [0.0f64; K];
+            for (&i, &wt) in samples.iter().zip(&weights) {
+                let f = fit.basis(i % w, i / w);
+                let l = f64::from(lum(rgb[i]));
+                for r in 0..K {
+                    for c in 0..K {
+                        a[r][c] += wt * f[r] * f[c];
+                    }
+                    b[r] += wt * f[r] * l;
+                }
+            }
+            for r in 0..K {
+                a[r][r] += 1e-6 * (1.0 + a[r][r]);
+            }
+            fit.coef = solve_spd(a, b);
+            let res: Vec<f32> = samples
+                .iter()
+                .map(|&i| lum(rgb[i]) - fit.at(i % w, i / w))
+                .collect();
+            let mut abs: Vec<f32> = res.iter().map(|r| r.abs()).collect();
+            abs.sort_by(f32::total_cmp);
+            let prev = fit.sigma;
+            fit.sigma = (abs[abs.len() / 2] * 1.4826).max(0.01);
+            if round + 1 == MAX_ROUNDS || (prev - fit.sigma).abs() < 0.01 * fit.sigma {
+                break;
+            }
+            for (wt, r) in weights.iter_mut().zip(&res) {
+                let z = f64::from(r / (4.0 * fit.sigma));
+                *wt = if z.abs() < 1.0 {
+                    (1.0 - z * z).powi(2)
+                } else {
+                    0.0
+                };
+            }
+        }
+        Some(fit)
+    }
+}
+
+fn basis(w: usize, h: usize, x: usize, y: usize) -> [f64; 6] {
+    let (u, v) = (
+        2.0 * x as f64 / w as f64 - 1.0,
+        2.0 * y as f64 / h as f64 - 1.0,
+    );
+    [1.0, u, v, u * u, u * v, v * v]
+}
+
+/// Per pixel, how much darker than the smooth sky brightness it is, in units of the sky's
+/// robust noise scale (negative where brighter). Distant ridges stay darker than the sky
 /// behind them however hazy, while clouds and sun glare are brighter, so only darkness counts.
-fn sky_darkness(rgb: &[Rgb], w: usize, h: usize, sky: &dyn Fn(usize, usize) -> bool) -> Vec<f32> {
-    const K: usize = 6;
-    let basis = |x: usize, y: usize| {
-        let (u, v) = (
-            2.0 * x as f64 / w as f64 - 1.0,
-            2.0 * y as f64 / h as f64 - 1.0,
-        );
-        [1.0, u, v, u * u, u * v, v * v]
-    };
+///
+/// A hazy far range is smooth and sky-coloured, so a boundary placed below it would let the
+/// fit take it in as sky. Instead, each column is walked down from the top of its sky while
+/// the brightness does not step down (for `walk_min_run` rows) by more than `walk_noise_k`
+/// times the sky's row-to-row noise (at least `walk_floor`): the first clear darkening is
+/// the topmost terrain. Only the sky above those steps is fitted, and the fit is not
+/// extrapolated below them, where the quadratic's curvature is unconstrained. If too little
+/// A sharp brightening (a cloud) is walked through: inside it only a drop below the sky above
+/// it ends the walk, until its underside levels off. If too little
+/// sky is left, the fit falls back to the `core` pixels (the upper part of each column's
+/// current sky).
+fn sky_darkness(
+    rgb: &[Rgb],
+    w: usize,
+    h: usize,
+    core: &dyn Fn(usize, usize) -> bool,
+    sky: &dyn Fn(usize, usize) -> bool,
+    opts: &DetectOptions,
+) -> Vec<f32> {
     let step = ((w * h) / 20000).max(1);
     let samples: Vec<usize> = (0..w * h)
         .step_by(step)
-        .filter(|&i| sky(i % w, i / w))
+        .filter(|&i| core(i % w, i / w))
         .collect();
-    if samples.len() < 50 {
-        return vec![0.0; w * h];
-    }
-    let mut weights = vec![1.0f64; samples.len()];
-    let mut coef = [0.0f64; K];
-    let mut sigma = 0.0f32;
-    let pred = |coef: &[f64; K], x: usize, y: usize| {
-        let f = basis(x, y);
-        (0..K).map(|k| coef[k] * f[k]).sum::<f64>() as f32
+    // Row-to-row brightness noise of the core sky.
+    let mut dl: Vec<f32> = samples
+        .iter()
+        .filter(|&&i| i >= w && core(i % w, i / w - 1))
+        .map(|&i| (lum(rgb[i]) - lum(rgb[i - w])).abs())
+        .collect();
+    let noise = if dl.is_empty() {
+        0.0
+    } else {
+        let m = dl.len() / 2;
+        1.4826 * *dl.select_nth_unstable_by(m, f32::total_cmp).1
     };
-    // Iteratively reweighted: each Tukey round sheds more of the clouds and mislabelled
-    // terrain, which can take many rounds when they cover a large share of the samples.
-    const MAX_ROUNDS: usize = 20;
-    for round in 0..MAX_ROUNDS {
-        let mut a = [[0.0f64; K]; K];
-        let mut b = [0.0f64; K];
-        for (&i, &wt) in samples.iter().zip(&weights) {
-            let f = basis(i % w, i / w);
-            let l = f64::from(lum(rgb[i]));
-            for r in 0..K {
-                for c in 0..K {
-                    a[r][c] += wt * f[r] * f[c];
+    let thresh = (opts.walk_noise_k * noise).max(opts.walk_floor);
+    let stop: Vec<Option<usize>> = (0..w)
+        .map(|x| {
+            let y0 = (0..h).find(|&y| sky(x, y))?;
+            // Exponential average of the sky brightness walked so far. Rows clearly
+            // brighter (clouds, glare) are stepped over without raising it, and a drop must
+            // last `walk_min_run` rows (not a cable or wire) to end the walk.
+            // Started at the median of the first few sky rows, so one or two rows blended
+            // with an occluder above (wing, frame edge) cannot set it.
+            let mut first: Vec<f32> = (y0..h.min(y0 + 2 * opts.walk_min_run + 1))
+                .take_while(|&y| sky(x, y))
+                .map(|y| lum(rgb[y * w + x]))
+                .collect();
+            let m = first.len() / 2;
+            let mut r = *first.select_nth_unstable_by(m, f32::total_cmp).1;
+            let (mut last, mut dark_run, mut under_run, mut prev) = (y0, 0, 0, r);
+            // Inside a bright cloud: the sky brightness just above it, and whether its
+            // underside (the brightness falling back) has begun.
+            let mut cloud: Option<(f32, bool)> = None;
+            for y in y0 + 1..h {
+                if !sky(x, y) {
+                    break;
                 }
-                b[r] += wt * f[r] * l;
+                let l = lum(rgb[y * w + x]);
+                let fall = prev - l;
+                prev = l;
+                // Terrain is darker than the sky above it; inside a cloud, than the sky
+                // above the cloud.
+                let base = cloud.map_or(r, |(above, _)| above);
+                if base - l > thresh {
+                    dark_run += 1;
+                    if dark_run >= opts.walk_min_run {
+                        break;
+                    }
+                    continue;
+                }
+                last = y;
+                dark_run = 0;
+                match cloud {
+                    None if l - r > thresh => cloud = Some((r, false)),
+                    // Like a drop to terrain, the underside must last (not a cable).
+                    Some((above, false)) if r - l > thresh => {
+                        under_run += 1;
+                        if under_run >= opts.walk_min_run {
+                            cloud = Some((above, true));
+                        }
+                        continue;
+                    }
+                    // The underside has levelled off: sky below the cloud.
+                    Some((_, true)) if fall <= 0.5 * thresh => {
+                        cloud = None;
+                        r = l;
+                        continue;
+                    }
+                    _ => {}
+                }
+                under_run = 0;
+                r = 0.7 * r + 0.3 * l;
             }
-        }
-        for r in 0..K {
-            a[r][r] += 1e-6 * (1.0 + a[r][r]);
-        }
-        coef = solve_spd(a, b);
-        let res: Vec<f32> = samples
-            .iter()
-            .map(|&i| lum(rgb[i]) - pred(&coef, i % w, i / w))
-            .collect();
-        let mut abs: Vec<f32> = res.iter().map(|r| r.abs()).collect();
-        abs.sort_by(f32::total_cmp);
-        let prev = sigma;
-        sigma = (abs[abs.len() / 2] * 1.4826).max(0.01);
-        if round + 1 == MAX_ROUNDS || (prev - sigma).abs() < 0.01 * sigma {
-            break;
-        }
-        for (wt, r) in weights.iter_mut().zip(&res) {
-            let z = f64::from(r / (4.0 * sigma));
-            *wt = if z.abs() < 1.0 {
-                (1.0 - z * z).powi(2)
-            } else {
-                0.0
-            };
-        }
-    }
+            Some(last)
+        })
+        .collect();
+    let above_stop: Vec<usize> = (0..w * h)
+        .step_by(step)
+        .filter(|&i| sky(i % w, i / w) && stop[i % w].is_some_and(|s| i / w <= s))
+        .collect();
+    let (fit, mut ymax) = match Brightness::fit(rgb, w, h, &above_stop) {
+        Some(f) => (f, stop),
+        None => match Brightness::fit(rgb, w, h, &samples) {
+            Some(f) => (
+                f,
+                (0..w).map(|x| (0..h).rev().find(|&y| core(x, y))).collect(),
+            ),
+            None => return vec![0.0; w * h],
+        },
+    };
+    fill_nearest(&mut ymax);
     (0..w * h)
-        .map(|i| (pred(&coef, i % w, i / w) - lum(rgb[i])) / sigma)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            // Below a column's lowest fitted row the sky is predicted as at that row.
+            let yp = ymax[x].map_or(y, |m| y.min(m));
+            (fit.at(x, yp) - lum(rgb[i])) / fit.sigma
+        })
         .collect()
+}
+
+/// Replaces each `None` by the nearest `Some` (left on ties); all `None` stays.
+fn fill_nearest(v: &mut [Option<usize>]) {
+    let src = v.to_vec();
+    for (x, o) in v.iter_mut().enumerate() {
+        if o.is_some() {
+            continue;
+        }
+        *o = (1..src.len()).find_map(|d| {
+            x.checked_sub(d)
+                .and_then(|l| src[l])
+                .or_else(|| src.get(x + d).copied().flatten())
+        });
+    }
 }
 
 /// Solves `a x = b` for a small symmetric positive-definite `a` (Cholesky).
@@ -428,9 +592,14 @@ fn log_odds(feat: &Features, path: Option<&[usize]>, opts: &DetectOptions) -> Ve
     }
     let (ls, lg) = (log_density(&hs), log_density(&hg));
     let dark = match path {
-        Some(p) if opts.fit_weight > 0.0 => sky_darkness(rgb, w, h, &|x, y| {
-            weight(x, y).0 > 0.0 && (y as f32) < opts.fit_core * p[x].max(1) as f32
-        }),
+        Some(p) if opts.fit_weight > 0.0 => sky_darkness(
+            rgb,
+            w,
+            h,
+            &|x, y| weight(x, y).0 > 0.0 && (y as f32) < opts.fit_core * p[x].max(1) as f32,
+            &|x, y| weight(x, y).0 > 0.0,
+            opts,
+        ),
         _ => vec![0.0; w * h],
     };
     (0..w * h)
