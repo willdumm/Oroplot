@@ -77,8 +77,10 @@ use monoplot::{
 use nalgebra::{DVector, Matrix3, Vector3};
 use serde::{Deserialize, Serialize};
 use skyline::{detect_skyline_in_band, DetectOptions, ImageRef, PixelFormat};
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
+use std::time::Instant;
 use terrain::Terrain;
 
 /// Columns missing the horizon by more than the larger of this (px) and GATE_SPREAD times
@@ -193,6 +195,8 @@ struct View {
     pano: Panorama,
     at: Vector3<f64>,
     cam: Camera,
+    /// The pose and ln focal scale it was rendered for.
+    x: [f64; 8],
 }
 
 /// Per-frame result of the skyline term.
@@ -674,8 +678,9 @@ impl Sky<'_, '_> {
         (m * fr.r.transpose(), pos, intr)
     }
 
-    fn render(&self, x: &[f64], fs: f64, ob: &SkyObs) -> View {
-        let (rot, pos, intr) = self.pose(x, fs, ob);
+    /// The view of `ob` from pose `x` with the main camera's focal scaled by exp(x[7]).
+    fn render(&self, x: &[f64], ob: &SkyObs) -> View {
+        let (rot, pos, intr) = self.pose(x, x[7].exp(), ob);
         let params = CameraParams {
             position: self.enu.enu_to_geodetic(&pos),
             orientation: Orientation::from_enu_from_cam(&rot),
@@ -695,6 +700,7 @@ impl Sky<'_, '_> {
             pano: Panorama::render(self.terrain, params.position, params.refraction_k, &opts),
             at: pos,
             cam,
+            x: x[..8].try_into().unwrap(),
         }
     }
 
@@ -784,6 +790,32 @@ impl Sky<'_, '_> {
             r
         };
         let mut log = Vec::new();
+        // Time spent rendering panoramas, detecting skylines and in LM: (calls, seconds).
+        let t0 = Instant::now();
+        let spent: [Cell<(usize, f64)>; 3] = Default::default();
+        let timed = |k: usize, t: Instant| {
+            let (n, s) = spent[k].get();
+            spent[k].set((n + 1, s + t.elapsed().as_secs_f64()));
+        };
+        let render = |x: &[f64], ob: &SkyObs| {
+            let t = Instant::now();
+            let v = self.render(x, ob);
+            timed(0, t);
+            v
+        };
+        // Renders frame `i` at `x` unless its view already is that render.
+        let refresh = |views: &mut [View], i: usize, x: &[f64]| {
+            if views[i].x[..] != x[..8] {
+                views[i] = render(x, &self.obs[i]);
+            }
+        };
+        let detect = |ob: &SkyObs, v: &View, half: f64| {
+            let t = Instant::now();
+            let p = self.points(ob, v, half);
+            timed(1, t);
+            p
+        };
+        let mut lm_iters = 0;
         log.push(format!(
             "sky: point term σ {sp:.1} m, τ {tp:.0} ({:.0} of {np} points independent)",
             np as f64 / tp
@@ -791,9 +823,9 @@ impl Sky<'_, '_> {
         let mut x: Vec<f64> = x0.to_vec();
         x.push(0.0); // ln(focal / model focal)
         let nobs = self.obs.len();
-        let mut views: Vec<View> = self.obs.iter().map(|o| self.render(&x, 1.0, o)).collect();
+        let mut views: Vec<View> = self.obs.iter().map(|o| render(&x, o)).collect();
         let mut pts: Vec<Vec<Pt>> = (0..nobs)
-            .map(|i| self.points(&self.obs[i], &views[i], self.opts.band_px))
+            .map(|i| detect(&self.obs[i], &views[i], self.opts.band_px))
             .collect();
         let mut keep: Vec<Vec<bool>> = pts.iter().map(|p| vec![true; p.len()]).collect();
         let mut used: Vec<bool> = pts.iter().map(|p| !p.is_empty()).collect();
@@ -939,6 +971,7 @@ impl Sky<'_, '_> {
                 DVector::from_vec(r)
             };
             let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0, 1e-4];
+            let t = Instant::now();
             let out = minimize(
                 f,
                 DVector::from_column_slice(&x[..nv]),
@@ -949,22 +982,24 @@ impl Sky<'_, '_> {
                     ..LmOptions::default()
                 },
             );
+            timed(2, t);
+            lm_iters += out.iterations;
             x[..nv].copy_from_slice(out.x.as_slice());
 
             // Re-render panoramas the cameras have moved away from.
             for (i, ob) in self.obs.iter().enumerate() {
                 let (_, pos, _) = self.pose(&x[..7], x[7].exp(), ob);
                 if (pos - views[i].at).norm() > RERENDER_M {
-                    views[i] = self.render(&x, x[7].exp(), ob);
+                    views[i] = render(&x, ob);
                 }
             }
             // After the broad round, detect again in a narrower band around the new horizon.
             if round == 0 {
                 for i in 0..nobs {
                     if used[i] {
-                        // The view's camera holds the old pose: re-render for the band.
-                        views[i] = self.render(&x, x[7].exp(), &self.obs[i]);
-                        pts[i] = self.points(&self.obs[i], &views[i], 0.5 * self.opts.band_px);
+                        // The view's camera may hold the old pose: re-render for the band.
+                        refresh(&mut views, i, &x);
+                        pts[i] = detect(&self.obs[i], &views[i], 0.5 * self.opts.band_px);
                     }
                 }
                 check_shape(
@@ -983,7 +1018,7 @@ impl Sky<'_, '_> {
                     let was = used.clone();
                     for i in 0..nobs {
                         if used[i] {
-                            views[i] = self.render(&x, x[7].exp(), &self.obs[i]);
+                            refresh(&mut views, i, &x);
                         }
                     }
                     check_shape(
@@ -1098,6 +1133,11 @@ impl Sky<'_, '_> {
             });
         }
         raw.focal_cost = focal_cost;
+        let [(nr, tr), (nd, td), (nl, tl)] = spent.map(Cell::into_inner);
+        log.push(format!(
+            "sky: refined in {:.1} s: {nr} renders {tr:.1} s, {nd} detections {td:.1} s, {nl} LM rounds ({lm_iters} iterations) {tl:.1} s",
+            t0.elapsed().as_secs_f64()
+        ));
         let mut xo = [0.0; 7];
         xo.copy_from_slice(&x[..7]);
         SkyFit {
