@@ -316,13 +316,15 @@ impl Raw {
         for ((fr, &(s, t)), &cols) in self.frames.iter().zip(&r.frames).zip(&r.cols) {
             let gate = (5.0 * s).max(GATE_MIN_PX);
             let k2 = (self.w * self.c).powi(2) / t;
-            sky += k2 * col_cost(gate, s) * cols.saturating_sub(fr.miss.len()) as f64;
+            sky += k2 * gate_cost(gate, s) * cols.saturating_sub(fr.miss.len()) as f64;
             for ((m, k), sd) in fr.miss.iter().zip(&fr.kept).zip(&fr.spread) {
-                let m = match m {
-                    Some(m) if fr.used && *k => f64::from(*m).abs().min(gate),
-                    _ => gate,
-                };
-                sky += k2 * col_cost(m, s.hypot(f64::from(*sd)));
+                sky += k2
+                    * match m {
+                        Some(m) if fr.used && *k => {
+                            col_cost(f64::from(*m).abs().min(gate), s.hypot(f64::from(*sd)))
+                        }
+                        _ => gate_cost(gate, s),
+                    };
             }
         }
         (pts + 0.5 * self.prior2) / n + sky / r.n_points.max(1) as f64 + self.focal_cost
@@ -594,6 +596,14 @@ fn col_sigma(frame_sigma: f64, p: &Pt) -> f64 {
 /// costs ½(a / (σ/√(n/τ)))², the precision a detected skyline gives.
 fn col_cost(m: f64, s: f64) -> f64 {
     0.5 * (m / s).powi(2)
+}
+
+/// Cost of a column that does not count (its frame dropped, gated out, or no horizon
+/// there): the gate at the frame's σ, never eased by the detector's spread, which is large
+/// exactly where detection is poor (IMG_7300-7301: dropping a whole frame cost less than
+/// keeping one that fits at 3.6 px over fewer columns).
+fn gate_cost(gate: f64, s: f64) -> f64 {
+    col_cost(gate, s)
 }
 
 fn median(v: &mut [f64]) -> f64 {
@@ -1016,11 +1026,11 @@ impl Sky<'_, '_> {
             let median_abs_px = (!all.is_empty()).then(|| median(&mut all));
             let k2 = (w * c).powi(2) / tau;
             for ((m, k), p) in ms.iter().zip(&keep[i]).zip(&pts[i]) {
-                let m = match m {
-                    Some(m) if used[i] && *k => m.min(gate),
-                    _ => gate,
-                };
-                sky_cost += k2 * col_cost(m, col_sigma(sigma, p));
+                sky_cost += k2
+                    * match m {
+                        Some(m) if used[i] && *k => col_cost(m.min(gate), col_sigma(sigma, p)),
+                        _ => gate_cost(gate, sigma),
+                    };
             }
             frames.push(SkyFrameStat {
                 name: ob.name.clone(),
