@@ -26,7 +26,8 @@ pub struct Args {
     /// Columns of the ray-cast depth map (rows follow the aspect ratio).
     #[arg(long, default_value_t = 320)]
     depth_cols: u32,
-    /// Model opacity when blended over a photo.
+    /// Opacity of the shaded terrain surface when blended over a photo; the skyline and
+    /// ridges are always drawn opaque on top, so 0 shows only the lines over the photo.
     #[arg(long, default_value_t = 0.5)]
     alpha: f64,
     #[arg(long)]
@@ -168,8 +169,14 @@ pub fn run(a: Args) -> Res<()> {
             &HorizonOptions::for_camera(&cam),
         )
     });
-    let (mut model, t_depth) = timed(|| shaded_depth(&cam, &terrain, a.depth_cols, &pano));
-    draw_skyline_and_ridges(&mut model, &cam, &pano);
+    let alpha = a.alpha.clamp(0.0, 1.0);
+    let (mut model, t_depth) = timed(|| {
+        if a.photo.is_some() && alpha == 0.0 {
+            RgbImage::new(cam.width, cam.height)
+        } else {
+            shaded_depth(&cam, &terrain, a.depth_cols, &pano)
+        }
+    });
     println!(
         "render: depth {t_depth:.2} s, panorama {t_pano:.2} s, peak RSS {} MiB",
         peak_rss_mib().map_or("n/a".into(), |m| format!("{m:.0}"))
@@ -191,12 +198,14 @@ pub fn run(a: Args) -> Res<()> {
                 imageops::FilterType::Triangle,
             );
         }
-        let alpha = a.alpha.clamp(0.0, 1.0);
-        for (o, m) in photo.pixels_mut().zip(model.pixels()) {
-            *o = Rgb(lerp_color(o.0, m.0, alpha));
+        if alpha > 0.0 {
+            for (o, m) in photo.pixels_mut().zip(model.pixels()) {
+                *o = Rgb(lerp_color(o.0, m.0, alpha));
+            }
         }
         model = photo;
     }
+    draw_skyline_and_ridges(&mut model, &cam, &pano);
     save_png(&model, &a.out, a.terrain.needs_attribution())?;
     println!(
         "wrote {} ({}x{})",
