@@ -12,12 +12,15 @@
 //! eigenvector), triangulates the tracks and registers the block blind with `sfm-register`
 //! (all its options, the GPS prior included). It keeps the shape with the lowest registration
 //! cost among those the images still support (at least --min-inlier-frac of the most epipolar
-//! inliers) with a plausible pose: a coarse pass over the range, then bisection around the best.
-//! Models are cheap; only eligible candidates are registered.
+//! inliers) with a plausible pose: a coarse pass over the range (nearest the model's own
+//! rotation first), then bisection around the best. Models are cheap; only eligible
+//! candidates are registered. With --sky, every skyline frame some plausible candidate used is
+//! required of all of them (`--sky-require`), so that they are compared on the same frames.
 //!
 //! Output: `<out>/sweep.json` (offset, cost and pose per candidate; the best), each
-//! candidate's model and registration under `<out>/turn<offset>/`, and the best candidate's
-//! `register.json`, `points.csv` and camera JSONs copied to `<out>/`.
+//! candidate's model and registration under `<out>/turn<offset>/` (`reg`, or `reg-req<N>`
+//! when registered requiring N skyline frames), and the best candidate's `register.json`,
+//! `points.csv` and camera JSONs copied to `<out>/`.
 
 use crate::common::{write_json, Res};
 use crate::sfm;
@@ -71,6 +74,10 @@ struct Entry {
     up: f64,
     offset_from_prior_m: f64,
     speed_m_s: f64,
+    /// Skyline frames the registration was told to use (`--sky-require`; see `settle`).
+    required: Vec<String>,
+    /// The registration's output directory.
+    reg_dir: String,
     /// The skyline fit of the chosen solution (with --sky), to compare candidates under one
     /// noise model (`rescore`).
     #[serde(skip)]
@@ -264,8 +271,17 @@ pub fn run(a: Args) -> Res<()> {
         )?;
         Ok(Cand { off, r, c, n, dir })
     };
-    let register = |k: &Cand, max_n: usize| -> Entry {
-        let mut e = Entry::skipped(k);
+    let register = |k: &Cand, max_n: usize, req: &[String]| -> Entry {
+        let reg_dir = k.dir.join(if req.is_empty() {
+            "reg".to_owned()
+        } else {
+            format!("reg-req{}", req.len())
+        });
+        let mut e = Entry {
+            required: req.to_vec(),
+            reg_dir: reg_dir.display().to_string(),
+            ..Entry::skipped(k)
+        };
         if (k.n as f64) < a.min_inlier_frac * max_n as f64 {
             eprintln!(
                 "sweep: offset {:+.3}°: {} inliers < {:.0}% of {max_n}, not registered",
@@ -277,9 +293,10 @@ pub fn run(a: Args) -> Res<()> {
         }
         let mut reg = a.reg.clone();
         reg.model = k.dir.join("model");
-        reg.out = k.dir.join("reg");
+        reg.out = reg_dir.clone();
+        reg.sky_require = req.to_vec();
         let t0 = std::time::Instant::now();
-        match sfm::run(reg).and_then(|_| read_best(&k.dir.join("reg/register.json"))) {
+        match sfm::run(reg).and_then(|_| read_best(&reg_dir.join("register.json"))) {
             Ok(r) => {
                 e = Entry {
                     cost: r.cost,
@@ -296,10 +313,11 @@ pub fn run(a: Args) -> Res<()> {
             Err(err) => eprintln!("sweep: offset {:+.3}°: register failed: {err}", k.off),
         }
         eprintln!(
-            "sweep: offset {:+.3}° rot {:.2}° pts {}: cost {:.2} yaw {:.1} pitch {:.1} up {:.0} off {:.0} m ({:.1} s)",
+            "sweep: offset {:+.3}° rot {:.2}° pts {}{}: cost {:.2} yaw {:.1} pitch {:.1} up {:.0} off {:.0} m ({:.1} s)",
             k.off,
             e.rotation_deg,
             k.n,
+            requiring(req),
             e.cost,
             e.yaw,
             e.pitch,
@@ -310,12 +328,73 @@ pub fn run(a: Args) -> Res<()> {
         e
     };
 
+    // Skyline frame use is decided once per sweep, not per candidate: every frame that some
+    // plausible candidate's fit used is required of all of them (`--sky-require`), from the
+    // registration after it was first used on, and candidates registered before that are
+    // registered again (`settle`). Otherwise a frame whose shape test falls just short of
+    // its threshold at one candidate's DEM pose is dropped there and costs the gate on every
+    // column, so candidates a tenth of a degree apart differ by a whole frame (IMG_7276-7278:
+    // +0.750° and +1.031° scored ~18 between neighbours at ~2.4).
+    let order = |n: &String| {
+        a.reg
+            .sky
+            .iter()
+            .position(|s| s.split_once('=').is_some_and(|(m, _)| m == n))
+    };
+    let grow = |req: &mut Vec<String>, entries: &[Entry], max_n: usize| {
+        for e in entries
+            .iter()
+            .filter(|e| eligible(e, max_n, a.min_inlier_frac))
+        {
+            for f in e.sky.iter().flat_map(|s| &s.frames).filter(|f| f.used) {
+                if !req.contains(&f.name) {
+                    req.push(f.name.clone());
+                }
+            }
+        }
+        req.sort_by_key(|n| order(n));
+    };
+    let settle = |entries: &mut Vec<Entry>, req: &mut Vec<String>, cands: &[Cand], max_n| loop {
+        grow(req, entries, max_n);
+        let mut todo: Vec<f64> = Vec::new();
+        for e in entries
+            .iter()
+            .filter(|e| eligible(e, max_n, a.min_inlier_frac))
+        {
+            let off = e.offset_deg;
+            let done = entries
+                .iter()
+                .any(|v| v.offset_deg == off && (v.required == *req || uses_all(v, req)));
+            if !done && !todo.contains(&off) {
+                todo.push(off);
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        for off in todo {
+            if let Some(k) = cands.iter().find(|k| k.off == off) {
+                entries.push(register(k, max_n, req));
+            }
+        }
+    };
+
     let steps = (a.turn_range / a.turn_step).round() as i64;
-    let coarse: Vec<Cand> = (-steps..=steps)
+    // Nearest the model's own rotation first, so the frames it uses are required early.
+    let mut order_k: Vec<i64> = (-steps..=steps).collect();
+    order_k.sort_by_key(|k| (k.abs(), *k));
+    let mut cands: Vec<Cand> = order_k
+        .into_iter()
         .map(|k| build(k as f64 * a.turn_step))
         .collect::<Res<_>>()?;
-    let mut max_n = coarse.iter().map(|k| k.n).max().unwrap_or(0);
-    let mut entries: Vec<Entry> = coarse.iter().map(|k| register(k, max_n)).collect();
+    let mut max_n = cands.iter().map(|k| k.n).max().unwrap_or(0);
+    let mut req: Vec<String> = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    for k in &cands {
+        entries.push(register(k, max_n, &req));
+        grow(&mut req, &entries, max_n);
+    }
+    settle(&mut entries, &mut req, &cands, max_n);
     let mut step = a.turn_step;
     for _ in 0..a.bisect {
         step /= 2.0;
@@ -330,23 +409,32 @@ pub fn run(a: Args) -> Res<()> {
             }
             let k = build(off)?;
             max_n = max_n.max(k.n);
-            entries.push(register(&k, max_n));
+            entries.push(register(&k, max_n, &req));
+            cands.push(k);
+            grow(&mut req, &entries, max_n);
         }
+        settle(&mut entries, &mut req, &cands, max_n);
     }
-    entries.sort_by(|x, y| x.offset_deg.total_cmp(&y.offset_deg));
+    entries.sort_by(|x, y| {
+        x.offset_deg
+            .total_cmp(&y.offset_deg)
+            .then(x.required.len().cmp(&y.required.len()))
+    });
     rescore(&mut entries);
     if entries.iter().any(|e| e.sky.is_some()) {
         for e in &entries {
             eprintln!(
-                "sweep: offset {:+.3}°: cost {:.3} under the reference noise",
-                e.offset_deg, e.cost
+                "sweep: offset {:+.3}°{}: cost {:.3} under the reference noise",
+                e.offset_deg,
+                requiring(&e.required),
+                e.cost
             );
         }
     }
     let best = best_of(&entries, max_n, a.min_inlier_frac)
         .ok_or("sweep: no candidate registered with a plausible pose")?
         .clone();
-    let bdir = out.join(format!("turn{:+.3}/reg", best.offset_deg));
+    let bdir = std::path::PathBuf::from(&best.reg_dir);
     for f in fs::read_dir(&bdir)? {
         let f = f?;
         let name = f.file_name();
@@ -360,6 +448,8 @@ pub fn run(a: Args) -> Res<()> {
         base_rotation_deg: f64,
         turn_axis_cam0: [f64; 3],
         max_inliers: usize,
+        /// Skyline frames every candidate was compared on (`settle`).
+        sky_required: &'a [String],
         best: &'a Entry,
         best_dir: String,
         candidates: &'a [Entry],
@@ -370,8 +460,9 @@ pub fn run(a: Args) -> Res<()> {
             base_rotation_deg: base_rot,
             turn_axis_cam0: [axis.x, axis.y, axis.z],
             max_inliers: max_n,
+            sky_required: &req,
             best: &best,
-            best_dir: bdir.display().to_string(),
+            best_dir: best.reg_dir.clone(),
             candidates: &entries,
         },
     )?;
@@ -411,9 +502,28 @@ impl Entry {
             up: f64::NAN,
             offset_from_prior_m: f64::NAN,
             speed_m_s: f64::NAN,
+            required: Vec::new(),
+            reg_dir: String::new(),
             sky: None,
         }
     }
+}
+
+/// " requiring A, B" for a log line, or nothing.
+fn requiring(req: &[String]) -> String {
+    if req.is_empty() {
+        String::new()
+    } else {
+        format!(" requiring {}", req.join(", "))
+    }
+}
+
+/// Whether the candidate's skyline fit used every frame of `req`.
+fn uses_all(e: &Entry, req: &[String]) -> bool {
+    e.sky.as_ref().is_some_and(|s| {
+        req.iter()
+            .all(|n| s.frames.iter().any(|f| f.used && f.name == *n))
+    })
 }
 
 /// Re-prices candidates with skyline fits under the sharpest noise any of them measured
@@ -435,13 +545,16 @@ fn rescore(entries: &mut [Entry]) {
 fn best_of(entries: &[Entry], max_n: usize, frac: f64) -> Option<&Entry> {
     entries
         .iter()
-        .filter(|e| {
-            e.cost.is_finite()
-                && e.points as f64 >= frac * max_n as f64
-                && e.pitch.abs() < MAX_TILT_DEG
-                && e.roll.abs() < MAX_TILT_DEG
-        })
+        .filter(|e| eligible(e, max_n, frac))
         .min_by(|x, y| x.cost.total_cmp(&y.cost))
+}
+
+/// Whether a candidate registered, keeps enough inliers and has a plausible pose (`best_of`).
+fn eligible(e: &Entry, max_n: usize, frac: f64) -> bool {
+    e.cost.is_finite()
+        && e.points as f64 >= frac * max_n as f64
+        && e.pitch.abs() < MAX_TILT_DEG
+        && e.roll.abs() < MAX_TILT_DEG
 }
 
 /// The best solution of an `sfm-register` output.
@@ -462,6 +575,8 @@ fn read_best(path: &Path) -> Res<Entry> {
         up: f(&r["up"]),
         offset_from_prior_m: f(&s["offset_from_prior_m"]),
         speed_m_s: f(&s["speed_m_s"]),
+        required: Vec::new(),
+        reg_dir: String::new(),
         sky: match &s["sky"] {
             serde_json::Value::Null => None,
             v => match serde_json::from_value(v.clone()) {

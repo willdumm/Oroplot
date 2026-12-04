@@ -127,6 +127,11 @@ pub struct Args {
     /// the predicted horizon's shape explains it better than a straight line would.
     #[arg(long, default_value_t = 0.001)]
     sky_alpha: f64,
+    /// With --sky: a frame (NAME as in --sky) whose skyline is used whatever the shape tests
+    /// say, and never dropped (repeatable). `sfm-sweep` sets it so that its candidates are
+    /// compared on the same frames.
+    #[arg(long)]
+    pub(crate) sky_require: Vec<String>,
     /// With --sky: prior focal (px) of the main camera; default the model's focal. The focal
     /// moves under it unless --sky-fix-focal.
     #[arg(long)]
@@ -1312,7 +1317,7 @@ pub fn run(a: Args) -> Res<()> {
     // ---- optional skyline term on the best few solutions
     if !a.sky.is_empty() {
         let main_cam = model.camera;
-        let obs = crate::sfm_sky::load_obs(&a.sky, |n| {
+        let obs = crate::sfm_sky::load_obs(&a.sky, &a.sky_require, |n| {
             model.image(n).map(|f| (f, f.camera == main_cam))
         })?;
         if obs.is_empty() {

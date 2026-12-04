@@ -42,7 +42,10 @@
 //! length, at false-alarm rate `--sky-alpha`), tested at the DEM pose, after the first
 //! round's re-detection and at the fitted pose (then the last round is run again without
 //! the frames that failed). The test proper is at the DEM pose; later the horizon's shape
-//! need only explain the line at least as well as a straight line does.
+//! need only explain the line at least as well as a straight line does. A frame named in
+//! `--sky-require` is used whatever the tests say and is never dropped: `sfm-sweep` requires
+//! every frame some candidate used, so that candidates whose test fell either side of the
+//! threshold by a hair are still compared on the same data.
 //!
 //! The focal prior is a Gaussian likelihood on the same scale.
 //!
@@ -123,15 +126,26 @@ pub(crate) struct SkyObs<'a> {
     frame: &'a Frame,
     /// Whether the image uses the main camera, whose focal the fit may move.
     main: bool,
+    /// Used whatever the shape tests say, and never dropped (`--sky-require`).
+    required: bool,
     source: Source,
 }
 
 /// Reads `NAME=PATH` specs: PATH is a photo or a CSV of `x,y` skyline points at the
-/// camera's resolution.
+/// camera's resolution. Frames named in `require` are used whatever the shape tests say.
 pub(crate) fn load_obs<'a>(
     specs: &[String],
+    require: &[String],
     image: impl Fn(&str) -> Option<(&'a Frame, bool)>,
 ) -> Res<Vec<SkyObs<'a>>> {
+    for r in require {
+        if !specs
+            .iter()
+            .any(|s| s.split_once('=').is_some_and(|(n, _)| n == r))
+        {
+            return Err(format!("--sky-require {r}: no --sky {r}=PATH").into());
+        }
+    }
     let mut out = Vec::new();
     for s in specs {
         let (name, path) = s
@@ -156,6 +170,7 @@ pub(crate) fn load_obs<'a>(
             name: name.to_owned(),
             frame,
             main,
+            required: require.iter().any(|r| r == name),
             source,
         });
     }
@@ -787,7 +802,8 @@ impl Sky<'_, '_> {
                 .map(|i| noise(&pts[i], &signed(x, views, pts, i), floor))
                 .collect()
         };
-        // A frame is used only while its detected line has the predicted skyline's shape.
+        // A frame is used only while its detected line has the predicted skyline's shape,
+        // unless it is required.
         let check_shape = |at: &str,
                            views: &[View],
                            pts: &[Vec<Pt>],
@@ -798,24 +814,30 @@ impl Sky<'_, '_> {
                 if !used[i] {
                     continue;
                 }
-                let name = &self.obs[i].name;
+                let ob = &self.obs[i];
+                let fail = if ob.required {
+                    ": fails, required"
+                } else {
+                    ": DROPPED"
+                };
                 match shape_test(&views[i], &pts[i], half, floor, self.opts.alpha) {
                     Some(t) => {
                         eprintln!(
-                                "sky: {name} shape {at}: shift {:+.0} px, σ {:.1} px (line {:.1} px), {:.0} effective columns, LR {:.1} (critical {:.1}){}",
+                                "sky: {} shape {at}: shift {:+.0} px, σ {:.1} px (line {:.1} px), {:.0} effective columns, LR {:.1} (critical {:.1}){}",
+                                ob.name,
                                 t.shift,
                                 t.sigma,
                                 t.null,
                                 t.n_eff,
                                 t.lr,
                                 t.critical,
-                                if t.passes(strict) { "" } else { ": DROPPED" }
+                                if t.passes(strict) { "" } else { fail }
                             );
-                        used[i] &= t.passes(strict);
+                        used[i] &= t.passes(strict) || ob.required;
                     }
                     None => {
-                        eprintln!("sky: {name} shape {at}: too few columns: DROPPED");
-                        used[i] = false;
+                        eprintln!("sky: {} shape {at}: too few columns{fail}", ob.name);
+                        used[i] = ob.required;
                     }
                 }
             }
@@ -980,7 +1002,7 @@ impl Sky<'_, '_> {
                 let gate = (5.0 * nz[i].0).max(GATE_MIN_PX).max(GATE_SPREAD * m);
                 keep[i] = ms.iter().map(|r| r.is_some_and(|r| r < gate)).collect();
                 let kept = keep[i].iter().filter(|k| **k).count();
-                if (kept as f64) < MIN_KEPT * ms.len() as f64 {
+                if (kept as f64) < MIN_KEPT * ms.len() as f64 && !self.obs[i].required {
                     if used[i] {
                         eprintln!(
                             "sky: {}: dropped after round {round} (median miss {m:.1} px, {kept}/{} columns within {gate:.0} px)",
