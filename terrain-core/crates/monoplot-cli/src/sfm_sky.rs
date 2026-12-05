@@ -657,6 +657,63 @@ fn edge_ratio(img: &RgbImage, pts: &[Pt], sx: f64, sy: f64) -> Option<f64> {
     Some(median(&mut across) / median(&mut sky).max(1.0 / 255.0))
 }
 
+/// Colour distance (RGB in 0..1) from the frame's sky at which the window just above a
+/// detected skyline point is an occluder, not sky. Measured on ten aircraft pairs at their
+/// chosen poses: windows on the wing or strut 0.9-1.2 (the sunlit underside near the leading
+/// edge 0.3-0.6), on sky 0.01-0.12 typically and up to 0.47 near the sun or under cloud.
+const OCCLUDER_DIST: f64 = 0.6;
+/// Lower distance at which a point next to an occluded one is occluded too (hysteresis):
+/// the wing's sunlit edge, never a stretch of hazy or cloudy sky on its own.
+const OCCLUDER_DIST_LO: f64 = 0.25;
+
+/// Drops skyline points (camera px; `sx`, `sy` photo px per camera px) of `img` that lie
+/// under an occluder: the window just above a real skyline is sky, while under a wing or a
+/// strut the band-limited detector puts the line on the aircraft (its rivets, or its lower
+/// edge over a strip of sky), where it is not the skyline (IMG_7278-7280: 27 such columns
+/// kept at the chosen pose, 15-35 px off). The sky's colour is the median of those windows
+/// over all points, so most points must see sky. Pose-independent: it looks only at the
+/// photo just above each detection.
+fn drop_occluded(img: &RgbImage, pts: &mut Vec<Pt>, sx: f64, sy: f64) {
+    let (iw, ih) = img.dimensions();
+    let win = (ih as i64 / 96).max(4);
+    let gap = (ih as i64 / 480).max(2);
+    let above: Vec<Option<[f64; 3]>> = pts
+        .iter()
+        .map(|p| {
+            let x = ((p[0] * sx) as u32).min(iw - 1);
+            let y = (p[1] * sy).round() as i64 - gap;
+            (y - win >= 0 && y <= ih as i64).then(|| {
+                let mut s = [0.0; 3];
+                for yy in y - win..y {
+                    for (sk, pk) in s.iter_mut().zip(img.get_pixel(x, yy as u32).0) {
+                        *sk += f64::from(pk);
+                    }
+                }
+                s.map(|v| v / (win as f64 * 255.0))
+            })
+        })
+        .collect();
+    let known: Vec<[f64; 3]> = above.iter().flatten().copied().collect();
+    if known.len() < 8 {
+        return;
+    }
+    let sky = [0, 1, 2].map(|c| median(&mut known.iter().map(|a| a[c]).collect::<Vec<_>>()));
+    let dist: Vec<f64> = above
+        .iter()
+        .map(|a| a.map_or(0.0, |a| (0..3).map(|c| (a[c] - sky[c]).powi(2)).sum::<f64>().sqrt()))
+        .collect();
+    let mut drop: Vec<bool> = dist.iter().map(|&d| d >= OCCLUDER_DIST).collect();
+    // Grow each occluded run over neighbours above the lower threshold, both ways.
+    for i in 1..drop.len() {
+        drop[i] |= drop[i - 1] && dist[i] >= OCCLUDER_DIST_LO;
+    }
+    for i in (0..drop.len().saturating_sub(1)).rev() {
+        drop[i] |= drop[i + 1] && dist[i] >= OCCLUDER_DIST_LO;
+    }
+    let mut keep = drop.iter().map(|d| !d);
+    pts.retain(|_| keep.next().unwrap());
+}
+
 /// Points sampled for the point-noise correlogram.
 const CORR_SAMPLE: usize = 1500;
 
@@ -778,10 +835,11 @@ impl Sky<'_, '_> {
         };
         let mut sky = detect_skyline_in_band(&r, &detect_opts(), &band).scaled(cw, 1.0 / sy);
         sky.reject_jumps((cw as usize / 64).max(5), 0.03 * ch as f64);
-        let pts: Vec<Pt> = (0..sky.rows.len())
+        let mut pts: Vec<Pt> = (0..sky.rows.len())
             .step_by((cw as usize / 256).max(1))
             .filter_map(|x| sky.rows[x].map(|y| [x as f64 + 0.5, y, f64::from(sky.spread[x])]))
             .collect();
+        drop_occluded(img, &mut pts, sx, sy);
         if edge_ratio(img, &pts, sx, sy).is_some_and(|r| r < MIN_EDGE_RATIO) {
             return Vec::new();
         }
@@ -1194,5 +1252,39 @@ fn detect_opts() -> DetectOptions {
     match std::env::var("SKY_DETECT") {
         Ok(s) => o.with_overrides(&s).expect("SKY_DETECT"),
         Err(_) => o,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blue sky over grey ground at row 100; a dark wing hangs over columns 150..200 down to
+    /// the line, with a paler sunlit strip at 140..150 beside it, and a pale cloud patch over
+    /// 40..60 away from the wing.
+    #[test]
+    fn drop_occluded_removes_wing_columns_only() {
+        let (w, h) = (256u32, 200u32);
+        let img = RgbImage::from_fn(w, h, |x, y| {
+            let c = if y >= 100 {
+                [90, 90, 90]
+            } else if (150..200).contains(&x) {
+                [60, 62, 70]
+            } else if (140..150).contains(&x) {
+                [150, 155, 160]
+            } else if (40..60).contains(&x) && y >= 80 {
+                [215, 220, 225]
+            } else {
+                [170, 195, 225]
+            };
+            image::Rgb(c)
+        });
+        let mut pts: Vec<Pt> = (0..w).step_by(2).map(|x| [x as f64 + 0.5, 100.0, 1.0]).collect();
+        drop_occluded(&img, &mut pts, 1.0, 1.0);
+        let gone: Vec<u32> = (0..w)
+            .step_by(2)
+            .filter(|&x| !pts.iter().any(|p| p[0] as u32 == x))
+            .collect();
+        assert_eq!(gone, (140..200).step_by(2).collect::<Vec<_>>());
     }
 }
