@@ -12,7 +12,8 @@
 //! eigenvector), triangulates the tracks and registers the block blind with `sfm-register`
 //! (all its options, the GPS prior included). It keeps the shape with the lowest registration
 //! cost among those the images still support (at least --min-inlier-frac of the most epipolar
-//! inliers) with a plausible pose: a coarse pass over the range, then bisection around the best.
+//! inliers) with a plausible pose: a coarse pass over the range, then bisection around the best
+//! few local minima (`--basins`).
 //! Models are cheap; only eligible candidates are registered.
 //!
 //! Output: `<out>/sweep.json` (offset, cost and pose per candidate; the best), each
@@ -45,9 +46,14 @@ pub struct Args {
     /// Step of the coarse pass (degrees); each bisection round then halves it.
     #[arg(long, default_value_t = 0.75)]
     turn_step: f64,
-    /// Bisection rounds around the best coarse offset (two candidates each).
+    /// Bisection rounds (two candidates per refined minimum each).
     #[arg(long, default_value_t = 2)]
     bisect: usize,
+    /// Local minima of the cost over the offsets refined in each bisection round, best first.
+    /// A good shape can sit in a basin narrower than the coarse step whose coarse neighbour
+    /// scores badly (IMG_7278-7280: the 3rd-best coarse minimum held the best solution).
+    #[arg(long, default_value_t = 3)]
+    basins: usize,
     /// Epipolar inlier threshold (px): tracks farther from their epipolar line are left out of
     /// the candidate model (foreground fixed to the aircraft, mismatches).
     #[arg(long, default_value_t = 3.0)]
@@ -320,11 +326,11 @@ pub fn run(a: Args) -> Res<()> {
     for _ in 0..a.bisect {
         step /= 2.0;
         rescore(&mut entries);
-        let Some(best) = best_of(&entries, max_n, a.min_inlier_frac) else {
+        let centres = minima(&entries, max_n, a.min_inlier_frac, a.basins);
+        if centres.is_empty() {
             break;
-        };
-        let centre = best.offset_deg;
-        for off in [centre - step, centre + step] {
+        }
+        for off in centres.iter().flat_map(|&c| [c - step, c + step]) {
             if entries.iter().any(|e| (e.offset_deg - off).abs() < 1e-6) {
                 continue;
             }
@@ -435,13 +441,34 @@ fn rescore(entries: &mut [Entry]) {
 fn best_of(entries: &[Entry], max_n: usize, frac: f64) -> Option<&Entry> {
     entries
         .iter()
-        .filter(|e| {
-            e.cost.is_finite()
-                && e.points as f64 >= frac * max_n as f64
-                && e.pitch.abs() < MAX_TILT_DEG
-                && e.roll.abs() < MAX_TILT_DEG
-        })
+        .filter(|e| eligible(e, max_n, frac))
         .min_by(|x, y| x.cost.total_cmp(&y.cost))
+}
+
+fn eligible(e: &Entry, max_n: usize, frac: f64) -> bool {
+    e.cost.is_finite()
+        && e.points as f64 >= frac * max_n as f64
+        && e.pitch.abs() < MAX_TILT_DEG
+        && e.roll.abs() < MAX_TILT_DEG
+}
+
+/// Offsets of the `n` lowest local minima of the cost over the eligible candidates (in offset
+/// order, an ineligible neighbour counting as no bound); with `n` = 1, `best_of`'s offset.
+fn minima(entries: &[Entry], max_n: usize, frac: f64, n: usize) -> Vec<f64> {
+    let mut ok: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| eligible(e, max_n, frac))
+        .collect();
+    ok.sort_by(|x, y| x.offset_deg.total_cmp(&y.offset_deg));
+    let mut mins: Vec<&Entry> = (0..ok.len())
+        .filter(|&i| {
+            (i == 0 || ok[i - 1].cost >= ok[i].cost)
+                && ok.get(i + 1).is_none_or(|e| e.cost > ok[i].cost)
+        })
+        .map(|i| ok[i])
+        .collect();
+    mins.sort_by(|x, y| x.cost.total_cmp(&y.cost));
+    mins.into_iter().take(n).map(|e| e.offset_deg).collect()
 }
 
 /// The best solution of an `sfm-register` output.
@@ -476,4 +503,49 @@ fn read_best(path: &Path) -> Res<Entry> {
             },
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(off: f64, cost: f64) -> Entry {
+        Entry {
+            offset_deg: off,
+            rotation_deg: 0.0,
+            baseline_cam0: [0.0; 3],
+            points: 100,
+            cost,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            up: 0.0,
+            offset_from_prior_m: 0.0,
+            speed_m_s: 0.0,
+            sky: None,
+        }
+    }
+
+    #[test]
+    fn minima_ranks_local_minima_and_skips_ineligible() {
+        // IMG_7278-7280's coarse pass: minima at -2.25 (an end), -0.75 and +0.75.
+        let e: Vec<Entry> = [
+            (-3.0, f64::INFINITY),
+            (-2.25, 7.4),
+            (-1.5, 120.1),
+            (-0.75, 5.9),
+            (0.0, 220.9),
+            (0.75, 9.0),
+            (1.5, 248.9),
+        ]
+        .iter()
+        .map(|&(o, c)| entry(o, c))
+        .collect();
+        assert_eq!(minima(&e, 100, 0.8, 1), vec![-0.75]);
+        assert_eq!(minima(&e, 100, 0.8, 3), vec![-0.75, -2.25, 0.75]);
+        assert_eq!(
+            minima(&e, 100, 0.8, 1)[0],
+            best_of(&e, 100, 0.8).unwrap().offset_deg
+        );
+    }
 }
