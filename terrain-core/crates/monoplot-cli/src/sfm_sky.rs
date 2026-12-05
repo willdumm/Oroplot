@@ -606,6 +606,57 @@ fn shape_test(v: &View, pts: &[Pt], max_shift: f64, floor: f64, alpha: f64) -> O
     })
 }
 
+/// The least `edge_ratio` of a detected skyline. Without an edge the ratio is about 1; lines
+/// detected in open sky along a wrong pose's horizon measured 1.1-2.8 (IMG_7276-7280 f001 at
+/// yaw 89: 1.3, where a 0.9 px fit to a sky gradient set the reference σ and won the sweep),
+/// real skylines 5 (behind a wing) to 50, hazy ranges 15-19 (IMG_7300).
+const MIN_EDGE_RATIO: f64 = 3.0;
+
+/// Whether detected skyline points `pts` (camera px) lie on an edge of `img` (`sx`, `sy`
+/// photo px per camera px): the median colour step across the line (mean RGB of a window
+/// just below it minus one just above it) over the median step between that upper window
+/// and the next one above, the sky's own change over the same distance. A band-limited
+/// detector finds some boundary in any band, and in open sky it follows the predicted
+/// horizon itself, so the misses are small whatever the pose. `None` when fewer than 8
+/// columns have room for the windows.
+fn edge_ratio(img: &RgbImage, pts: &[Pt], sx: f64, sy: f64) -> Option<f64> {
+    let (iw, ih) = img.dimensions();
+    let win = (ih as i64 / 96).max(4);
+    let gap = (ih as i64 / 480).max(2);
+    let mean = |x: u32, a: i64, b: i64| -> [f64; 3] {
+        let mut s = [0.0; 3];
+        for y in a..b {
+            let p = img.get_pixel(x, y as u32).0;
+            for (sk, pk) in s.iter_mut().zip(p) {
+                *sk += f64::from(pk);
+            }
+        }
+        s.map(|v| v / ((b - a) as f64 * 255.0))
+    };
+    let dist = |a: [f64; 3], b: [f64; 3]| {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    let (mut across, mut sky): (Vec<f64>, Vec<f64>) = pts
+        .iter()
+        .filter_map(|p| {
+            let x = ((p[0] * sx) as u32).min(iw - 1);
+            let y = (p[1] * sy).round() as i64;
+            let top = y - gap - 2 * win;
+            if top < 0 || y + gap + win > ih as i64 {
+                return None;
+            }
+            let s = mean(x, top, top + win);
+            let a = mean(x, top + win, y - gap);
+            let b = mean(x, y + gap, y + gap + win);
+            Some((dist(a, b), dist(s, a)))
+        })
+        .unzip();
+    if across.len() < 8 {
+        return None;
+    }
+    Some(median(&mut across) / median(&mut sky).max(1.0 / 255.0))
+}
+
 /// Points sampled for the point-noise correlogram.
 const CORR_SAMPLE: usize = 1500;
 
@@ -727,10 +778,14 @@ impl Sky<'_, '_> {
         };
         let mut sky = detect_skyline_in_band(&r, &detect_opts(), &band).scaled(cw, 1.0 / sy);
         sky.reject_jumps((cw as usize / 64).max(5), 0.03 * ch as f64);
-        (0..sky.rows.len())
+        let pts: Vec<Pt> = (0..sky.rows.len())
             .step_by((cw as usize / 256).max(1))
             .filter_map(|x| sky.rows[x].map(|y| [x as f64 + 0.5, y, f64::from(sky.spread[x])]))
-            .collect()
+            .collect();
+        if edge_ratio(img, &pts, sx, sy).is_some_and(|r| r < MIN_EDGE_RATIO) {
+            return Vec::new();
+        }
+        pts
     }
 
     /// Signed misses (px; ray elevation minus horizon elevation, times the focal; the
