@@ -91,6 +91,9 @@ pub struct Args {
     /// not on the terrain. 0 keeps all.
     #[arg(long, default_value_t = 40.0)]
     cloud_px: f64,
+    /// LM iteration cap per pass.
+    #[arg(long, default_value_t = 100)]
+    max_iters: usize,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
@@ -595,12 +598,26 @@ impl Problem<'_> {
     }
 
     fn obs_residual(&self, o: &Obs, poses: &[Pose], s: &State) -> [f64; 2] {
+        self.obs_residual_ov(o, poses, None, s)
+    }
+
+    /// `obs_residual` with frame `ov.0`'s pose replaced by `ov.1` (numeric Jacobians perturb
+    /// one pose at a time; this avoids copying all poses per observation).
+    fn obs_residual_ov(&self, o: &Obs, poses: &[Pose], ov: Option<(usize, &Pose)>, s: &State) -> [f64; 2] {
         let reff = self.points[o.point].reff;
+        let get = |k: usize| match ov {
+            Some((j, p)) if j == k => p,
+            _ => &poses[k],
+        };
         if o.dem {
-            [self.dem_residual(reff, poses, s), 0.0]
-        } else {
-            self.residual(reff, poses, o.frame, s, &o.uv)
+            return [self.dem_residual(0, std::slice::from_ref(get(reff)), s), 0.0];
         }
+        if o.frame == reff {
+            let p = self.cam.project(&Vector3::new(s.x, s.y, 1.0));
+            return [p[0] - o.uv[0], p[1] - o.uv[1]];
+        }
+        let pair = [*get(reff), *get(o.frame)];
+        self.residual(0, &pair, 1, s, &o.uv)
     }
 
     fn obs_loss(&self, o: &Obs) -> f64 {
@@ -703,7 +720,6 @@ impl Problem<'_> {
                     // itself), and a DEM residual depends on the first frame only (jr).
                     let own = !o.dem && o.frame == pt.reff;
                     let h = 1e-6;
-                    let mut tmp = poses.to_vec();
                     for (is_k, k, jj) in [(true, o.frame, &mut jk), (false, pt.reff, &mut jr)] {
                         if own || self.fixed[k] || (is_k && o.dem) {
                             continue;
@@ -711,12 +727,11 @@ impl Problem<'_> {
                         for i in 0..6 {
                             let mut d = [0.0; 6];
                             d[i] = h;
-                            tmp[k] = apply(&poses[k], &d);
-                            let rp = self.obs_residual(o, &tmp, &s);
+                            let pp = apply(&poses[k], &d);
+                            let rp = self.obs_residual_ov(o, poses, Some((k, &pp)), &s);
                             d[i] = -h;
-                            tmp[k] = apply(&poses[k], &d);
-                            let rm = self.obs_residual(o, &tmp, &s);
-                            tmp[k] = poses[k];
+                            let pm = apply(&poses[k], &d);
+                            let rm = self.obs_residual_ov(o, poses, Some((k, &pm)), &s);
                             jj[0][i] = (rp[0] - rm[0]) / (2.0 * h);
                             jj[1][i] = (rp[1] - rm[1]) / (2.0 * h);
                         }
@@ -830,22 +845,32 @@ impl Problem<'_> {
                         d.try_inverse().unwrap_or_else(Matrix3::zeros)
                     })
                     .collect();
-                for j in 0..np {
-                    for (sa, va) in &hcp[j] {
-                        let vi = va * inv[j];
-                        let gsa = vi * gp[j];
-                        for a in 0..6 {
-                            gs[6 * sa + a] -= gsa[a];
-                        }
-                        for (sb, vb) in &hcp[j] {
-                            let blk = vi * vb.transpose();
-                            for a in 0..6 {
-                                for b in 0..6 {
-                                    s[(6 * sa + a, 6 * sb + b)] -= blk[(a, b)];
+                // Schur reduction, parallel over fixed chunks of points; each chunk accumulates
+                // its own (H_cp H_pp^-1 H_pc, H_cp H_pp^-1 g_p) and the chunks are subtracted in
+                // order, so the result does not depend on thread scheduling.
+                let ids: Vec<usize> = (0..np).collect();
+                let parts: Vec<(DMatrix<f64>, DVector<f64>)> = ids
+                    .par_chunks(np.div_ceil(16).max(1))
+                    .map(|chunk| {
+                        let mut m = DMatrix::<f64>::zeros(nc, nc);
+                        let mut g = DVector::<f64>::zeros(nc);
+                        for &j in chunk {
+                            for (sa, va) in &hcp[j] {
+                                let vi = va * inv[j];
+                                let mut gv = g.fixed_rows_mut::<6>(6 * sa);
+                                gv += vi * gp[j];
+                                for (sb, vb) in &hcp[j] {
+                                    let mut blk = m.fixed_view_mut::<6, 6>(6 * sa, 6 * sb);
+                                    blk += vi * vb.transpose();
                                 }
                             }
                         }
-                    }
+                        (m, g)
+                    })
+                    .collect();
+                for (m, g) in parts {
+                    s -= m;
+                    gs -= g;
                 }
                 let Some(ch) = s.cholesky() else {
                     lambda *= 10.0;
@@ -1135,7 +1160,7 @@ pub fn run(a: Args) -> Res<()> {
         let e = problem(cam, &pts, a.loss, &fixed, scale).errors(&poses, &st);
         (e.iter().map(|v| v * v).sum::<f64>() / e.len() as f64).sqrt()
     };
-    let s1 = problem(cam, &pts, a.loss, &fixed, scale).solve(&mut poses, &mut st, 100);
+    let s1 = problem(cam, &pts, a.loss, &fixed, scale).solve(&mut poses, &mut st, a.max_iters);
     eprintln!(
         "pass 1: {} tracks, cost {:.1}, rms {:.2} px (init {:.1}), median {:.2} px, {} iterations, {:.1} s",
         pts.len(),
@@ -1170,7 +1195,7 @@ pub fn run(a: Args) -> Res<()> {
         st = kept_st;
     }
     let pr = problem(cam, &pts, a.loss, &fixed, scale);
-    let s2 = pr.solve(&mut poses, &mut st, 100);
+    let s2 = pr.solve(&mut poses, &mut st, a.max_iters);
     let nobs: usize = pts.iter().map(|p| p.obs.len()).sum();
     eprintln!(
         "pass 2: {} tracks ({outliers} dropped, {fg} foreground), {nobs} obs, cost {:.1}, rms {:.2} px, median {:.2} px, {} iterations; total {:.1} s",
