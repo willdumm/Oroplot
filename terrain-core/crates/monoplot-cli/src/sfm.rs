@@ -23,6 +23,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[derive(ClapArgs, Clone)]
@@ -100,14 +101,15 @@ pub struct Args {
     seeds: usize,
     /// Grid search: `tilt` searches heading, scale, position and four pitches, fitting the
     /// height and small tilts per pose in closed form; `lattice` searches pitch and roll on a
-    /// lattice (slower, and ranks the true basin poorly).
+    /// lattice (slower, and ranks the true basin poorly); `none` skips the search and the
+    /// prescreen and refines only the --seed poses.
     #[arg(long, value_enum, default_value_t = Search::Tilt)]
-    search: Search,
+    pub(crate) search: Search,
     /// Extra starting pose YAW,PITCH,ROLL,SCALE,E,N,U (deg; metres per model unit; ENU metres
     /// from the prior, U = altitude): scored as given (stderr, points-seedK.csv), then refined
     /// with the searched seeds. Repeatable.
     #[arg(long, allow_hyphen_values = true)]
-    seed: Vec<String>,
+    pub(crate) seed: Vec<String>,
     /// Skyline of an image, NAME=PATH (repeatable): a photo, whose skyline is detected near
     /// the horizon each solution predicts (--sky-band), or a CSV of x,y skyline points at the
     /// camera's resolution. Adds a robust skyline likelihood, with each frame's σ and
@@ -159,6 +161,8 @@ pub struct Args {
 pub enum Search {
     Tilt,
     Lattice,
+    /// No search: refine only the --seed poses (a neighbouring candidate's solutions).
+    None,
 }
 
 /// Largest tilt (rad) the per-pose fit may add about each horizontal axis.
@@ -404,6 +408,11 @@ fn read_model(dir: &Path) -> Res<Model> {
 }
 
 // ---------------------------------------------------------------- DEM grid
+
+/// The grid levels (blur σ, grid) of the last registration in this process, with their terrain
+/// key and half-width.
+type GridLevels = Arc<Vec<(f64, Grid)>>;
+static GRID_CACHE: Mutex<Option<(String, f64, GridLevels)>> = Mutex::new(None);
 
 /// Terrain height (ENU up of the surface, m) on a square grid of the local ENU plane.
 pub(crate) struct Grid {
@@ -999,218 +1008,252 @@ pub fn run(mut a: Args) -> Res<()> {
     }
     let block = block;
     let terrain = a.terrain.load()?;
-    let base = Grid::sample(&terrain, &frame, half, 10.0, a.threads);
-    if a.map {
-        write_map(&base, &a.out.join("map.png"))?;
-    }
-    let mut levels: Vec<(f64, Grid)> = rayon::ThreadPoolBuilder::new()
-        .num_threads(a.threads)
-        .build()?
-        .install(|| {
-            [300.0, 100.0, 30.0]
-                .into_iter()
-                .map(|s| (s, base.blurred(s)))
-                .collect()
-        });
-    levels.push((0.0, base));
-    eprintln!("grids ready in {:.1} s", t0.elapsed().as_secs_f64());
-
-    // ---- grid search on the coarsest level
-    // The 300 m blur has no detail at 10 m: search on every 5th node, which fits in cache.
-    let coarse = &levels[0].1.decimated(5);
-    // Only points the grid covers at every scale and offset: one point off the grid rejects
-    // the whole start, and a block with a long depth tail could lose every start.
-    let near: Vec<Vector3<f64>> = block
-        .pts
-        .iter()
-        .map(|p| p.p)
-        .filter(|p| p.norm() * smax <= 1.2 * p99)
-        .collect();
-    let few = subsample(&near, 400);
-    let mut starts = Vec::new();
-    let pos_step = 250.0;
-    let k = (a.search_radius / pos_step).ceil() as i32;
-    for iy in -k..=k {
-        for ix in -k..=k {
-            let (e, n) = (ix as f64 * pos_step, iy as f64 * pos_step);
-            if e.hypot(n) > a.search_radius {
-                continue;
-            }
-            starts.push((e, n));
-        }
-    }
-    let yaw_step = 5.0;
-    let yaws: Vec<f64> = (0..)
-        .map(|i| a.heading - a.heading_range + i as f64 * yaw_step)
-        .take_while(|y| *y <= a.heading + a.heading_range + 1e-9)
-        .collect();
-    let (pitches, rolls): (Vec<f64>, Vec<f64>) = match a.search {
-        Search::Lattice => (
-            (0..9).map(|i| -2.0 - 5.0 * i as f64).collect(),
-            vec![-8.0, 0.0, 8.0],
-        ),
-        Search::Tilt => (vec![-7.0, -17.0, -27.0, -37.0], vec![0.0]),
+    // The grid levels of the last run in this process, reused when they cover this one
+    // (sfm-sweep registers many candidates of one block around one prior).
+    let key = format!(
+        "{:?} {} {:?} {}",
+        a.terrain.dem, a.terrain.dem_encoding, a.terrain.synthetic, a.prior
+    );
+    let cached = {
+        let c = GRID_CACHE.lock().unwrap();
+        c.as_ref()
+            .filter(|(k, h, _)| *k == key && *h >= half)
+            .map(|(_, h, l)| (*h, l.clone()))
     };
-    let scales: Vec<f64> = (0..4)
-        .map(|i| smin.ln() + (smax / smin).ln() * i as f64 / 3.0)
-        .collect();
-    let tau = 150.0;
+    let levels: Arc<Vec<(f64, Grid)>> = match cached {
+        Some((h, l)) => {
+            eprintln!("grids reused (±{h:.0} m)");
+            l
+        }
+        None => {
+            let base = Grid::sample(&terrain, &frame, half, 10.0, a.threads);
+            let mut levels: Vec<(f64, Grid)> = rayon::ThreadPoolBuilder::new()
+                .num_threads(a.threads)
+                .build()?
+                .install(|| {
+                    [300.0, 100.0, 30.0]
+                        .into_iter()
+                        .map(|s| (s, base.blurred(s)))
+                        .collect()
+                });
+            levels.push((0.0, base));
+            let levels = Arc::new(levels);
+            *GRID_CACHE.lock().unwrap() = Some((key, half, levels.clone()));
+            eprintln!("grids ready in {:.1} s", t0.elapsed().as_secs_f64());
+            levels
+        }
+    };
+    if a.map {
+        write_map(&levels.last().unwrap().1, &a.out.join("map.png"))?;
+    }
+
+    if a.search == Search::None && a.seed.is_empty() {
+        return Err("--search none needs at least one --seed".into());
+    }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(a.threads)
         .build()?;
-    // Rotation and scale outermost: the rotated points and their weights are shared by every
-    // horizontal offset.
-    let mut orients = Vec::new();
-    for &yaw in &yaws {
-        for &pitch in &pitches {
-            for &roll in &rolls {
-                for &ls in &scales {
-                    orients.push([yaw, pitch, roll, ls]);
+    let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
+    // ---- grid search on the coarsest level, then a prescreen of its basins
+    let (mut seeds, ranked, evaluated) = if a.search == Search::None {
+        (Vec::new(), Vec::new(), 0)
+    } else {
+        // The 300 m blur has no detail at 10 m: search on every 5th node, which fits in cache.
+        let coarse = &levels[0].1.decimated(5);
+        // Only points the grid covers at every scale and offset: one point off the grid rejects
+        // the whole start, and a block with a long depth tail could lose every start.
+        let near: Vec<Vector3<f64>> = block
+            .pts
+            .iter()
+            .map(|p| p.p)
+            .filter(|p| p.norm() * smax <= 1.2 * p99)
+            .collect();
+        let few = subsample(&near, 400);
+        let mut starts = Vec::new();
+        let pos_step = 250.0;
+        let k = (a.search_radius / pos_step).ceil() as i32;
+        for iy in -k..=k {
+            for ix in -k..=k {
+                let (e, n) = (ix as f64 * pos_step, iy as f64 * pos_step);
+                if e.hypot(n) > a.search_radius {
+                    continue;
+                }
+                starts.push((e, n));
+            }
+        }
+        let yaw_step = 5.0;
+        let yaws: Vec<f64> = (0..)
+            .map(|i| a.heading - a.heading_range + i as f64 * yaw_step)
+            .take_while(|y| *y <= a.heading + a.heading_range + 1e-9)
+            .collect();
+        let (pitches, rolls): (Vec<f64>, Vec<f64>) = match a.search {
+            Search::Lattice => (
+                (0..9).map(|i| -2.0 - 5.0 * i as f64).collect(),
+                vec![-8.0, 0.0, 8.0],
+            ),
+            Search::Tilt => (vec![-7.0, -17.0, -27.0, -37.0], vec![0.0]),
+            Search::None => unreachable!(),
+        };
+        let scales: Vec<f64> = (0..4)
+            .map(|i| smin.ln() + (smax / smin).ln() * i as f64 / 3.0)
+            .collect();
+        let tau = 150.0;
+        // Rotation and scale outermost: the rotated points and their weights are shared by every
+        // horizontal offset.
+        let mut orients = Vec::new();
+        for &yaw in &yaws {
+            for &pitch in &pitches {
+                for &roll in &rolls {
+                    for &ls in &scales {
+                        orients.push([yaw, pitch, roll, ls]);
+                    }
                 }
             }
         }
-    }
-    let inv_dist: Vec<f64> = few
-        .iter()
-        .map(|p| block.median_dist / (p - block.path_centre).norm().max(1e-9))
-        .collect();
-    let mid_ls = 0.5 * (block.ln_scale.0 + block.ln_scale.1);
-    let mut found: Vec<Candidate> = pool.install(|| {
-        orients
-            .par_iter()
-            .flat_map_iter(|&[yaw, pitch, roll, ls]| {
-                let x0 = [yaw, pitch, roll, ls, 0.0, 0.0, 0.0];
-                let m = block.rotation(&x0);
-                let pts: Vec<Vector3<f64>> = few.iter().map(|p| block.place(&x0, p, &m)).collect();
-                let cams: Vec<Vector3<f64>> =
-                    block.cams.iter().map(|p| block.place(&x0, p, &m)).collect();
-                let w: Vec<f64> = inv_dist.iter().map(|d| d * (mid_ls - ls).exp()).collect();
-                let xy: Vec<[f64; 2]> = pts.iter().map(|q| [q.x, q.y]).collect();
-                let tilt = a.search == Search::Tilt;
-                let mut d = Vec::with_capacity(pts.len());
-                let mut sel = Vec::with_capacity(pts.len());
-                let mut out = Vec::new();
-                'start: for &(e, n) in &starts {
-                    d.clear();
-                    for q in &pts {
-                        match coarse.at(q.x + e, q.y + n) {
-                            Some(h) => d.push(q.z - h),
-                            None => continue 'start,
+        let inv_dist: Vec<f64> = few
+            .iter()
+            .map(|p| block.median_dist / (p - block.path_centre).norm().max(1e-9))
+            .collect();
+        let mid_ls = 0.5 * (block.ln_scale.0 + block.ln_scale.1);
+        let mut found: Vec<Candidate> = pool.install(|| {
+            orients
+                .par_iter()
+                .flat_map_iter(|&[yaw, pitch, roll, ls]| {
+                    let x0 = [yaw, pitch, roll, ls, 0.0, 0.0, 0.0];
+                    let m = block.rotation(&x0);
+                    let pts: Vec<Vector3<f64>> =
+                        few.iter().map(|p| block.place(&x0, p, &m)).collect();
+                    let cams: Vec<Vector3<f64>> =
+                        block.cams.iter().map(|p| block.place(&x0, p, &m)).collect();
+                    let w: Vec<f64> = inv_dist.iter().map(|d| d * (mid_ls - ls).exp()).collect();
+                    let xy: Vec<[f64; 2]> = pts.iter().map(|q| [q.x, q.y]).collect();
+                    let tilt = a.search == Search::Tilt;
+                    let mut d = Vec::with_capacity(pts.len());
+                    let mut sel = Vec::with_capacity(pts.len());
+                    let mut out = Vec::new();
+                    'start: for &(e, n) in &starts {
+                        d.clear();
+                        for q in &pts {
+                            match coarse.at(q.x + e, q.y + n) {
+                                Some(h) => d.push(q.z - h),
+                                None => continue 'start,
+                            }
                         }
-                    }
-                    sel.clear();
-                    sel.extend_from_slice(&d);
-                    let mid = sel.len() / 2;
-                    let med = *sel.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
-                    if tilt {
-                        let p = fit_tilt(&d, &xy, &w, med, tau);
-                        let fit = |x: f64, y: f64| p[0] + p[1] * y + p[2] * x;
+                        sel.clear();
+                        sel.extend_from_slice(&d);
+                        let mid = sel.len() / 2;
+                        let med = *sel.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
+                        if tilt {
+                            let p = fit_tilt(&d, &xy, &w, med, tau);
+                            let fit = |x: f64, y: f64| p[0] + p[1] * y + p[2] * x;
+                            let mut cost = d
+                                .iter()
+                                .zip(&xy)
+                                .zip(&w)
+                                .map(|((r, &[x, y]), w)| ((r - fit(x, y)) * w).abs().min(tau))
+                                .sum::<f64>()
+                                / d.len() as f64;
+                            for q in &cams {
+                                if let Some(h) = coarse.at(q.x + e, q.y + n) {
+                                    if q.z - fit(q.x, q.y) - h < CLEARANCE {
+                                        cost += tau;
+                                    }
+                                }
+                            }
+                            // The tilt lowers a point at (x, y) by p1·y + p2·x: a rotation by
+                            // (-p1, p2, 0) about the first camera.
+                            let rot =
+                                UnitQuaternion::from_scaled_axis(Vector3::new(-p[1], p[2], 0.0));
+                            let o = Orientation::from_enu_from_cam(
+                                &(rot.to_rotation_matrix().into_inner()
+                                    * Orientation::new(yaw, pitch, roll).enu_from_cam()),
+                            );
+                            out.push(Candidate::new(
+                                &[o.yaw, o.pitch, o.roll, ls, e, n, -p[0]],
+                                cost,
+                            ));
+                            continue;
+                        }
                         let mut cost = d
                             .iter()
-                            .zip(&xy)
                             .zip(&w)
-                            .map(|((r, &[x, y]), w)| ((r - fit(x, y)) * w).abs().min(tau))
+                            .map(|(r, w)| ((r - med) * w).abs().min(tau))
                             .sum::<f64>()
                             / d.len() as f64;
+                        // Underground cameras are not a solution.
                         for q in &cams {
                             if let Some(h) = coarse.at(q.x + e, q.y + n) {
-                                if q.z - fit(q.x, q.y) - h < CLEARANCE {
+                                if q.z - med - h < CLEARANCE {
                                     cost += tau;
                                 }
                             }
                         }
-                        // The tilt lowers a point at (x, y) by p1·y + p2·x: a rotation by
-                        // (-p1, p2, 0) about the first camera.
-                        let rot = UnitQuaternion::from_scaled_axis(Vector3::new(-p[1], p[2], 0.0));
-                        let o = Orientation::from_enu_from_cam(
-                            &(rot.to_rotation_matrix().into_inner()
-                                * Orientation::new(yaw, pitch, roll).enu_from_cam()),
-                        );
-                        out.push(Candidate::new(
-                            &[o.yaw, o.pitch, o.roll, ls, e, n, -p[0]],
-                            cost,
-                        ));
-                        continue;
+                        out.push(Candidate::new(&[yaw, pitch, roll, ls, e, n, -med], cost));
                     }
-                    let mut cost = d
-                        .iter()
-                        .zip(&w)
-                        .map(|(r, w)| ((r - med) * w).abs().min(tau))
-                        .sum::<f64>()
-                        / d.len() as f64;
-                    // Underground cameras are not a solution.
-                    for q in &cams {
-                        if let Some(h) = coarse.at(q.x + e, q.y + n) {
-                            if q.z - med - h < CLEARANCE {
-                                cost += tau;
-                            }
-                        }
-                    }
-                    out.push(Candidate::new(&[yaw, pitch, roll, ls, e, n, -med], cost));
-                }
-                out
-            })
-            .collect()
-    });
-    let evaluated = found.len();
-    found.sort_by(|p, q| p.cost.total_cmp(&q.cost));
-    let basins = distinct(found, 600.0, 12.0, a.prescreen);
-    if basins.is_empty() {
-        return Err("grid search: no pose kept the points on the DEM grid".into());
-    }
-    eprintln!(
-        "search: {evaluated} poses in {:.1} s; {} basins, best cost {:.1} m",
-        t0.elapsed().as_secs_f64(),
-        basins.len(),
-        basins[0].cost
-    );
+                    out
+                })
+                .collect()
+        });
+        let evaluated = found.len();
+        found.sort_by(|p, q| p.cost.total_cmp(&q.cost));
+        let basins = distinct(found, 600.0, 12.0, a.prescreen);
+        if basins.is_empty() {
+            return Err("grid search: no pose kept the points on the DEM grid".into());
+        }
+        eprintln!(
+            "search: {evaluated} poses in {:.1} s; {} basins, best cost {:.1} m",
+            t0.elapsed().as_secs_f64(),
+            basins.len(),
+            basins[0].cost
+        );
 
-    // ---- prescreen: a short LM on the two blurred levels with few points.
-    // The grid score on the 300 m blur alone ranks the true basin of a real block
-    // behind dozens of false ones; a few LM steps separate them.
-    let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
-    let quick_pts = subsample(&block.pts, 250);
-    let quick_opts = LmOptions {
-        max_iters: 15,
-        rel_tol: 1e-5,
-        forward: true,
-        ..LmOptions::default()
+        // ---- prescreen: a short LM on the two blurred levels with few points.
+        // The grid score on the 300 m blur alone ranks the true basin of a real block
+        // behind dozens of false ones; a few LM steps separate them.
+        let quick_pts = subsample(&block.pts, 250);
+        let quick_opts = LmOptions {
+            max_iters: 15,
+            rel_tol: 1e-5,
+            forward: true,
+            ..LmOptions::default()
+        };
+        let screened: Vec<(Candidate, usize)> = pool.install(|| {
+            basins
+                .par_iter()
+                .enumerate()
+                .map(|(rank, seed)| {
+                    let mut x = seed.x();
+                    let mut cost = f64::INFINITY;
+                    for (sigma, g) in &levels[..2] {
+                        let phi = block.inflation(g, &x, &quick_pts);
+                        let out = minimize(
+                            |v: &DVector<f64>| {
+                                residuals(&block, g, v.as_slice(), sigma / 2.0, &quick_pts, &phi)
+                            },
+                            DVector::from_column_slice(&x),
+                            &steps,
+                            &quick_opts,
+                        );
+                        x.copy_from_slice(out.x.as_slice());
+                        cost = out.cost / quick_pts.len() as f64;
+                    }
+                    (Candidate::new(&x, cost), rank)
+                })
+                .collect()
+        });
+        let mut screened = screened;
+        screened.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
+        let ranked = screened.clone();
+        let screened: Vec<Candidate> = screened.into_iter().map(|s| s.0).collect();
+        let seeds = distinct(screened, 300.0, 6.0, a.seeds);
+        eprintln!(
+            "prescreen: {} seeds in {:.1} s; best cost {:.1}",
+            seeds.len(),
+            t0.elapsed().as_secs_f64(),
+            seeds[0].cost
+        );
+        (seeds, ranked, evaluated)
     };
-    let screened: Vec<(Candidate, usize)> = pool.install(|| {
-        basins
-            .par_iter()
-            .enumerate()
-            .map(|(rank, seed)| {
-                let mut x = seed.x();
-                let mut cost = f64::INFINITY;
-                for (sigma, g) in &levels[..2] {
-                    let phi = block.inflation(g, &x, &quick_pts);
-                    let out = minimize(
-                        |v: &DVector<f64>| {
-                            residuals(&block, g, v.as_slice(), sigma / 2.0, &quick_pts, &phi)
-                        },
-                        DVector::from_column_slice(&x),
-                        &steps,
-                        &quick_opts,
-                    );
-                    x.copy_from_slice(out.x.as_slice());
-                    cost = out.cost / quick_pts.len() as f64;
-                }
-                (Candidate::new(&x, cost), rank)
-            })
-            .collect()
-    });
-    let mut screened = screened;
-    screened.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
-    let ranked = screened.clone();
-    let screened: Vec<Candidate> = screened.into_iter().map(|s| s.0).collect();
-    let mut seeds = distinct(screened, 300.0, 6.0, a.seeds);
-    eprintln!(
-        "prescreen: {} seeds in {:.1} s; best cost {:.1}",
-        seeds.len(),
-        t0.elapsed().as_secs_f64(),
-        seeds[0].cost
-    );
 
     // ---- coarse-to-fine LM from each seed
     let fit_pts = subsample(&block.pts, 4000);
@@ -1443,17 +1486,30 @@ pub fn run(mut a: Args) -> Res<()> {
                     }
                 }
             }
-            // Fits first, then solutions whose skyline did not fit, then unrefined ones.
-            let rank = |s: &Solution| match &s.sky {
-                Some(f) if f.fits => 0,
-                Some(_) => 1,
-                None => 2,
-            };
-            solutions[..k].sort_by(|p, q| {
-                rank(p)
-                    .cmp(&rank(q))
-                    .then(p.result.cost.total_cmp(&q.result.cost))
-            });
+            // The block's shape and the DEM are the strong prior; the skyline adjusts their best
+            // solution. When no detected skyline has the predicted shape at that solution, the
+            // detection is taken to be failing (a nearer ridge, cloud, haze) and must not pick
+            // a worse DEM fit that a borderline line happens to pass at (IMG_3074: LR 16.5 vs
+            // critical 19.0 at the best, 19.9 vs 19.9 at a basin with 3x its point σ, 300 m
+            // away). The solutions then keep their DEM order.
+            if solutions[0].sky.as_ref().is_some_and(|f| !f.fits) {
+                eprintln!(
+                    "sky: no skyline fits the best DEM solution (yaw {:.1}); the skyline is ignored and the DEM order kept",
+                    solutions[0].result.yaw
+                );
+            } else {
+                // Fits first, then solutions whose skyline did not fit, then unrefined ones.
+                let rank = |s: &Solution| match &s.sky {
+                    Some(f) if f.fits => 0,
+                    Some(_) => 1,
+                    None => 2,
+                };
+                solutions[..k].sort_by(|p, q| {
+                    rank(p)
+                        .cmp(&rank(q))
+                        .then(p.result.cost.total_cmp(&q.result.cost))
+                });
+            }
             if let Some(fit) = &solutions[0].sky {
                 for (name, csv) in &fit.csv {
                     let stem = name.rsplit_once('.').map_or(name.as_str(), |s| s.0);

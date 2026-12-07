@@ -700,7 +700,11 @@ fn drop_occluded(img: &RgbImage, pts: &mut Vec<Pt>, sx: f64, sy: f64) {
     let sky = [0, 1, 2].map(|c| median(&mut known.iter().map(|a| a[c]).collect::<Vec<_>>()));
     let dist: Vec<f64> = above
         .iter()
-        .map(|a| a.map_or(0.0, |a| (0..3).map(|c| (a[c] - sky[c]).powi(2)).sum::<f64>().sqrt()))
+        .map(|a| {
+            a.map_or(0.0, |a| {
+                (0..3).map(|c| (a[c] - sky[c]).powi(2)).sum::<f64>().sqrt()
+            })
+        })
         .collect();
     let mut drop: Vec<bool> = dist.iter().map(|&d| d >= OCCLUDER_DIST).collect();
     // Grow each occluded run over neighbours above the lower threshold, both ways.
@@ -1279,7 +1283,10 @@ mod tests {
             };
             image::Rgb(c)
         });
-        let mut pts: Vec<Pt> = (0..w).step_by(2).map(|x| [x as f64 + 0.5, 100.0, 1.0]).collect();
+        let mut pts: Vec<Pt> = (0..w)
+            .step_by(2)
+            .map(|x| [x as f64 + 0.5, 100.0, 1.0])
+            .collect();
         drop_occluded(&img, &mut pts, 1.0, 1.0);
         let gone: Vec<u32> = (0..w)
             .step_by(2)

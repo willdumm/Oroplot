@@ -57,6 +57,11 @@ pub struct Args {
     /// Minimum track length (frames).
     #[arg(long, default_value_t = 8)]
     min_len: usize,
+    /// Use every Nth frame (aligned on the middle frame) plus the first and last. Neighbouring
+    /// video frames add little parallax: on 13 Live Photo clips, 2 registers within 25 m of 1
+    /// in a fifth of the BA time.
+    #[arg(long, default_value_t = 2)]
+    frame_step: usize,
     /// Keep at most this many tracks: the longest, spread over an 8x6 grid of first positions.
     #[arg(long, default_value_t = 1000)]
     max_tracks: usize,
@@ -94,8 +99,9 @@ pub struct Args {
     /// not on the terrain. 0 keeps all.
     #[arg(long, default_value_t = 40.0)]
     cloud_px: f64,
-    /// LM iteration cap per pass.
-    #[arg(long, default_value_t = 100)]
+    /// LM iteration cap per pass. On 13 Live Photo clips, 40 registers within 80 m of 100
+    /// (sky-free poses) in about half the BA time.
+    #[arg(long, default_value_t = 40)]
     max_iters: usize,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
@@ -145,6 +151,45 @@ pub fn read_tracks(path: &Path) -> Res<Tracks> {
         frames,
         obs,
     })
+}
+
+/// Keeps every `step`th frame counted from the middle one, plus the first and last, and the
+/// tracks' observations in them; returns the kept frames' times as fractions of the clip.
+fn thin_frames(t: Tracks, step: usize) -> (Tracks, Vec<f64>) {
+    let n = t.frames.len();
+    let last = (n.max(2) - 1) as f64;
+    if step <= 1 || n < 3 {
+        return (t, (0..n).map(|k| k as f64 / last).collect());
+    }
+    let mid = n / 2;
+    let keep: Vec<usize> = (0..n)
+        .filter(|&k| k == 0 || k == n - 1 || k.abs_diff(mid) % step == 0)
+        .collect();
+    let mut map = vec![usize::MAX; n];
+    for (j, &k) in keep.iter().enumerate() {
+        map[k] = j;
+    }
+    let obs = t
+        .obs
+        .into_iter()
+        .map(|o| {
+            o.into_iter()
+                .filter(|x| map[x.0] != usize::MAX)
+                .map(|(k, u, v)| (map[k], u, v))
+                .collect()
+        })
+        .collect();
+    let frames = keep.iter().map(|&k| t.frames[k].clone()).collect();
+    let frac = keep.iter().map(|&k| k as f64 / last).collect();
+    (
+        Tracks {
+            width: t.width,
+            height: t.height,
+            frames,
+            obs,
+        },
+        frac,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -606,14 +651,23 @@ impl Problem<'_> {
 
     /// `obs_residual` with frame `ov.0`'s pose replaced by `ov.1` (numeric Jacobians perturb
     /// one pose at a time; this avoids copying all poses per observation).
-    fn obs_residual_ov(&self, o: &Obs, poses: &[Pose], ov: Option<(usize, &Pose)>, s: &State) -> [f64; 2] {
+    fn obs_residual_ov(
+        &self,
+        o: &Obs,
+        poses: &[Pose],
+        ov: Option<(usize, &Pose)>,
+        s: &State,
+    ) -> [f64; 2] {
         let reff = self.points[o.point].reff;
         let get = |k: usize| match ov {
             Some((j, p)) if j == k => p,
             _ => &poses[k],
         };
         if o.dem {
-            return [self.dem_residual(0, std::slice::from_ref(get(reff)), s), 0.0];
+            return [
+                self.dem_residual(0, std::slice::from_ref(get(reff)), s),
+                0.0,
+            ];
         }
         if o.frame == reff {
             let p = self.cam.project(&Vector3::new(s.x, s.y, 1.0));
@@ -1002,7 +1056,13 @@ pub fn run(a: Args) -> Res<()> {
         .build_global()
         .ok();
     let t = read_tracks(&a.tracks)?;
+    let duration = (t.frames.len() - 1) as f64 / a.fps;
+    // Each kept frame's time as a fraction of the clip.
+    let (t, frac) = thin_frames(t, a.frame_step);
     let nf = t.frames.len();
+    if a.frame_step > 1 {
+        eprintln!("frames: every {}th, {nf} kept", a.frame_step);
+    }
     let f = match (a.focal, &a.exif) {
         (Some(f), _) => f,
         (None, Some(p)) => {
@@ -1067,7 +1127,7 @@ pub fn run(a: Args) -> Res<()> {
         })
         .collect();
 
-    // ---- direction of travel: constant velocity, c_k = (k / (n-1)) T, from (first, last) pairs
+    // ---- direction of travel: constant velocity, c_k = frac_k T, from (first, last) pairs
     let mut ns = Vec::new();
     for &i in &candidates {
         let o = &t.obs[i];
@@ -1098,7 +1158,7 @@ pub fn run(a: Args) -> Res<()> {
         let poses: Vec<Pose> = (0..nf)
             .map(|k| Pose {
                 r: rots[k],
-                c: s * tdir * k as f64 / (nf - 1) as f64,
+                c: s * tdir * frac[k],
             })
             .collect();
         let front = all_pts
@@ -1181,7 +1241,10 @@ pub fn run(a: Args) -> Res<()> {
         })
         .collect();
     while runs.len() > 1 && runs.iter().any(|r| !r.converged && r.iters < a.max_iters) {
-        for r in runs.iter_mut().filter(|r| !r.converged && r.iters < a.max_iters) {
+        for r in runs
+            .iter_mut()
+            .filter(|r| !r.converged && r.iters < a.max_iters)
+        {
             let n = a.race_iters.max(1).min(a.max_iters - r.iters);
             let s = pr.solve(&mut r.poses, &mut r.st, n);
             r.converged = s.iterations < n;
@@ -1290,7 +1353,7 @@ pub fn run(a: Args) -> Res<()> {
         },
     )?;
     if let Some(reg) = &a.register {
-        dem_stage(&a, reg, &t, cam, &poses, &pts, &st)?;
+        dem_stage(&a, reg, &t, duration, cam, &poses, &pts, &st)?;
     }
     Ok(())
 }
@@ -1433,6 +1496,7 @@ fn dem_stage(
     a: &Args,
     reg: &Path,
     t: &Tracks,
+    duration: f64,
     cam: Pinhole,
     rel: &[Pose],
     pts: &[Point],
@@ -1460,7 +1524,6 @@ fn dem_stage(
         .iter()
         .map(|x| State::new(x.x, x.y, x.z / s))
         .collect();
-    let duration = (t.frames.len() - 1) as f64 / a.fps;
     let speed = |p: &[Pose]| (p[p.len() - 1].c - p[0].c).norm() / duration;
     let reach = all_pts
         .iter()

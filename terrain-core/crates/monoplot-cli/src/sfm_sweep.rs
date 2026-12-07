@@ -14,7 +14,10 @@
 //! cost among those the images still support (at least --min-inlier-frac of the most epipolar
 //! inliers) with a plausible pose: a coarse pass over the range, then bisection around the best
 //! few local minima (`--basins`).
-//! Models are cheap; only eligible candidates are registered.
+//! Models are cheap; only eligible candidates are registered. Offset 0 is registered first,
+//! with the full search; every later candidate starts only from the best solutions of its
+//! nearest registered neighbours (`--neighbour-seeds`), which skips the search and prescreen
+//! (~20 of a candidate's ~30 s), and the DEM grids are shared.
 //!
 //! Output: `<out>/sweep.json` (offset, cost and pose per candidate; the best), each
 //! candidate's model and registration under `<out>/turn<offset>/`, and the best candidate's
@@ -62,6 +65,10 @@ pub struct Args {
     /// shape are not registered or chosen (tuned on 18 aerial pairs: 0.75-0.85 all work).
     #[arg(long, default_value_t = 0.8)]
     min_inlier_frac: f64,
+    /// Best solutions of each nearest eligible neighbour (one per side) that seed a candidate's
+    /// registration in place of the grid search; 0 searches every candidate blind.
+    #[arg(long, default_value_t = 4)]
+    neighbour_seeds: usize,
 }
 
 #[derive(Serialize, Clone)]
@@ -81,6 +88,9 @@ struct Entry {
     /// noise model (`rescore`).
     #[serde(skip)]
     sky: Option<SkyFit>,
+    /// The registration's best solutions as `sfm-register --seed` poses.
+    #[serde(skip)]
+    seeds: Vec<String>,
 }
 
 /// Focal length and principal point from a COLMAP cameras.txt (first camera).
@@ -270,7 +280,7 @@ pub fn run(a: Args) -> Res<()> {
         )?;
         Ok(Cand { off, r, c, n, dir })
     };
-    let register = |k: &Cand, max_n: usize| -> Entry {
+    let register = |k: &Cand, max_n: usize, seeds: Vec<String>| -> Entry {
         let mut e = Entry::skipped(k);
         if (k.n as f64) < a.min_inlier_frac * max_n as f64 {
             eprintln!(
@@ -284,9 +294,17 @@ pub fn run(a: Args) -> Res<()> {
         let mut reg = a.reg.clone();
         reg.model = k.dir.join("model");
         reg.out = k.dir.join("reg");
+        let seeded = !seeds.is_empty();
+        if seeded {
+            reg.search = sfm::Search::None;
+            reg.seed.extend(seeds);
+        }
         let t0 = std::time::Instant::now();
-        match sfm::run(reg).and_then(|_| read_best(&k.dir.join("reg/register.json"))) {
-            Ok(r) => {
+        let json = k.dir.join("reg/register.json");
+        let res = sfm::run(reg)
+            .and_then(|_| Ok((read_best(&json)?, read_seeds(&json, a.neighbour_seeds)?)));
+        match res {
+            Ok((r, seeds)) => {
                 e = Entry {
                     cost: r.cost,
                     yaw: r.yaw,
@@ -296,16 +314,18 @@ pub fn run(a: Args) -> Res<()> {
                     offset_from_prior_m: r.offset_from_prior_m,
                     speed_m_s: r.speed_m_s,
                     sky: r.sky,
+                    seeds,
                     ..e
                 }
             }
             Err(err) => eprintln!("sweep: offset {:+.3}°: register failed: {err}", k.off),
         }
         eprintln!(
-            "sweep: offset {:+.3}° rot {:.2}° pts {}: cost {:.2} yaw {:.1} pitch {:.1} up {:.0} off {:.0} m ({:.1} s)",
+            "sweep: offset {:+.3}° rot {:.2}° pts {}{}: cost {:.2} yaw {:.1} pitch {:.1} up {:.0} off {:.0} m ({:.1} s)",
             k.off,
             e.rotation_deg,
             k.n,
+            if seeded { " (seeded)" } else { "" },
             e.cost,
             e.yaw,
             e.pitch,
@@ -317,11 +337,19 @@ pub fn run(a: Args) -> Res<()> {
     };
 
     let steps = (a.turn_range / a.turn_step).round() as i64;
-    let coarse: Vec<Cand> = (-steps..=steps)
-        .map(|k| build(k as f64 * a.turn_step))
+    // Outward from offset 0, so each candidate has a registered neighbour nearer 0.
+    let mut order: Vec<i64> = (-steps..=steps).collect();
+    order.sort_by_key(|k| (k.abs(), *k < 0));
+    let coarse: Vec<Cand> = order
+        .iter()
+        .map(|&k| build(k as f64 * a.turn_step))
         .collect::<Res<_>>()?;
     let mut max_n = coarse.iter().map(|k| k.n).max().unwrap_or(0);
-    let mut entries: Vec<Entry> = coarse.iter().map(|k| register(k, max_n)).collect();
+    let mut entries: Vec<Entry> = Vec::new();
+    for k in &coarse {
+        let seeds = neighbour_seeds(&entries, k.off, max_n, a.min_inlier_frac);
+        entries.push(register(k, max_n, seeds));
+    }
     let mut step = a.turn_step;
     for _ in 0..a.bisect {
         step /= 2.0;
@@ -336,7 +364,8 @@ pub fn run(a: Args) -> Res<()> {
             }
             let k = build(off)?;
             max_n = max_n.max(k.n);
-            entries.push(register(&k, max_n));
+            let seeds = neighbour_seeds(&entries, off, max_n, a.min_inlier_frac);
+            entries.push(register(&k, max_n, seeds));
         }
     }
     entries.sort_by(|x, y| x.offset_deg.total_cmp(&y.offset_deg));
@@ -418,6 +447,7 @@ impl Entry {
             offset_from_prior_m: f64::NAN,
             speed_m_s: f64::NAN,
             sky: None,
+            seeds: Vec::new(),
         }
     }
 }
@@ -471,6 +501,44 @@ fn minima(entries: &[Entry], max_n: usize, frac: f64, n: usize) -> Vec<f64> {
     mins.into_iter().take(n).map(|e| e.offset_deg).collect()
 }
 
+/// The seeds of the nearest eligible candidate on each side of `off` (none before any
+/// candidate is registered: the first one is searched blind).
+fn neighbour_seeds(entries: &[Entry], off: f64, max_n: usize, frac: f64) -> Vec<String> {
+    let ok = || entries.iter().filter(|e| eligible(e, max_n, frac));
+    let below = ok()
+        .filter(|e| e.offset_deg < off)
+        .max_by(|x, y| x.offset_deg.total_cmp(&y.offset_deg));
+    let above = ok()
+        .filter(|e| e.offset_deg > off)
+        .min_by(|x, y| x.offset_deg.total_cmp(&y.offset_deg));
+    below
+        .into_iter()
+        .chain(above)
+        .flat_map(|e| e.seeds.iter().cloned())
+        .collect()
+}
+
+/// The first `n` solutions of an `sfm-register` output as `--seed` poses.
+fn read_seeds(path: &Path, n: usize) -> Res<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let sols = v["solutions"].as_array().ok_or("no solutions")?;
+    Ok(sols
+        .iter()
+        .take(n)
+        .filter_map(|s| {
+            let r = &s["result"];
+            let x = ["yaw", "pitch", "roll", "scale", "east", "north", "up"].map(|k| r[k].as_f64());
+            let x: Option<Vec<f64>> = x.into_iter().collect();
+            x.map(|x| {
+                x.iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+        })
+        .collect())
+}
+
 /// The best solution of an `sfm-register` output.
 fn read_best(path: &Path) -> Res<Entry> {
     let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
@@ -502,6 +570,7 @@ fn read_best(path: &Path) -> Res<Entry> {
                 }
             },
         },
+        seeds: Vec::new(),
     })
 }
 
@@ -523,6 +592,7 @@ mod tests {
             offset_from_prior_m: 0.0,
             speed_m_s: 0.0,
             sky: None,
+            seeds: Vec::new(),
         }
     }
 
@@ -547,5 +617,26 @@ mod tests {
             minima(&e, 100, 0.8, 1)[0],
             best_of(&e, 100, 0.8).unwrap().offset_deg
         );
+    }
+
+    #[test]
+    fn neighbour_seeds_take_the_nearest_eligible_on_each_side() {
+        let e: Vec<Entry> = [
+            (-1.5, 3.0),
+            (-0.75, f64::INFINITY),
+            (0.0, 2.0),
+            (0.75, 4.0),
+            (1.5, 1.0),
+        ]
+        .iter()
+        .map(|&(o, c)| Entry {
+            seeds: vec![format!("{o}")],
+            ..entry(o, c)
+        })
+        .collect();
+        // -0.75 is unregistered: below -0.375 the nearest eligible is -1.5.
+        assert_eq!(neighbour_seeds(&e, -0.375, 100, 0.8), ["-1.5", "0"]);
+        assert_eq!(neighbour_seeds(&e, 3.0, 100, 0.8), ["1.5"]);
+        assert!(neighbour_seeds(&[], 0.0, 100, 0.8).is_empty());
     }
 }
