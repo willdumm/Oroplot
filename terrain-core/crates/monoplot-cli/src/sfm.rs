@@ -157,18 +157,21 @@ pub struct Args {
     hold_pitch: Option<f64>,
     /// Measured gravity of an image, NAME=GX,GY,GZ (repeatable): the direction of "down" in
     /// that image's camera frame (x right, y down, z forward; any length), e.g. a phone's
-    /// accelerometer reading. Adds a soft prior on the block's tilt (--gravity-sigma,
-    /// --gravity-weight), and the grid search starts from the tilt it implies instead of
-    /// searching pitch, and drops poses whose fitted tilt is more than --gravity-gate from it.
-    /// Without it the full search runs.
+    /// accelerometer reading. The grid search starts from the tilt it implies instead of
+    /// searching pitch, and drops poses whose fitted tilt is more than --gravity-gate from it;
+    /// with --gravity-weight above 0 it is also a soft prior on the block's tilt. Without it
+    /// the full search runs.
     #[arg(long, allow_hyphen_values = true)]
     gravity: Vec<String>,
     /// σ of each measured gravity direction (degrees).
     #[arg(long, default_value_t = 3.0)]
     gravity_sigma: f64,
     /// Weight of the gravity prior: each image adds ½·w²·ln(1 + (misfit/σ)²) per tilt axis to
-    /// the per-point cost, like --gps-weight.
-    #[arg(long, default_value_t = 1.5)]
+    /// the per-point cost, like --gps-weight. 0 (the default) uses the measurement only to
+    /// steer the search: a phone's accelerometer in a turning or accelerating aircraft reads
+    /// apparent gravity, up to 7-8° off the true tilt (IMG_7300-7302), and a prior pulls the
+    /// pose there.
+    #[arg(long, default_value_t = 0.0)]
     gravity_weight: f64,
     /// Grid search with --gravity: poses whose tilt is more than this (degrees) from the
     /// measured gravity of any image are dropped.
