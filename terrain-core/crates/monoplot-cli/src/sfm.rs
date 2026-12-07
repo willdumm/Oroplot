@@ -155,6 +155,25 @@ pub struct Args {
     /// skyline one included, so a run per value profiles the fit against pitch.
     #[arg(long, allow_hyphen_values = true)]
     hold_pitch: Option<f64>,
+    /// Measured gravity of an image, NAME=GX,GY,GZ (repeatable): the direction of "down" in
+    /// that image's camera frame (x right, y down, z forward; any length), e.g. a phone's
+    /// accelerometer reading. Adds a soft prior on the block's tilt (--gravity-sigma,
+    /// --gravity-weight), and the grid search starts from the tilt it implies instead of
+    /// searching pitch, and drops poses whose fitted tilt is more than --gravity-gate from it.
+    /// Without it the full search runs.
+    #[arg(long, allow_hyphen_values = true)]
+    gravity: Vec<String>,
+    /// σ of each measured gravity direction (degrees).
+    #[arg(long, default_value_t = 3.0)]
+    gravity_sigma: f64,
+    /// Weight of the gravity prior: each image adds ½·w²·ln(1 + (misfit/σ)²) per tilt axis to
+    /// the per-point cost, like --gps-weight.
+    #[arg(long, default_value_t = 1.5)]
+    gravity_weight: f64,
+    /// Grid search with --gravity: poses whose tilt is more than this (degrees) from the
+    /// measured gravity of any image are dropped.
+    #[arg(long, default_value_t = 12.0)]
+    gravity_gate: f64,
     /// Rayon threads.
     #[arg(long, default_value_t = 2)]
     threads: usize,
@@ -627,8 +646,103 @@ pub(crate) struct Block<'a> {
     pub(crate) pts: Vec<Pt3>,
     cams: Vec<Vector3<f64>>,
     gps: Option<GpsPrior>,
+    gravity: Option<GravityPrior>,
     /// --hold-pitch (degrees).
     hold_pitch: Option<f64>,
+}
+
+/// Soft prior on the block's tilt from measured gravity directions (see --gravity).
+struct GravityPrior {
+    weight: f64,
+    /// σ (rad).
+    sigma: f64,
+    /// Per image: its camera-from-model rotation, the measured unit down vector in its camera
+    /// frame, and two unit vectors perpendicular to it (the tilt axes).
+    frames: Vec<(Matrix3<f64>, [Vector3<f64>; 3])>,
+}
+
+impl GravityPrior {
+    /// Each image's tilt misfit about its two axes (rad) for model-to-ENU rotation `m`.
+    fn misfits<'a>(&'a self, m: &Matrix3<f64>) -> impl Iterator<Item = [f64; 2]> + 'a {
+        let down = m.transpose() * Vector3::new(0.0, 0.0, -1.0);
+        self.frames.iter().map(move |(r, [g, e1, e2])| {
+            let p = r * down;
+            let c = p.dot(g);
+            [p.dot(e1).atan2(c), p.dot(e2).atan2(c)]
+        })
+    }
+
+    /// The largest angle (degrees) between a predicted and a measured down direction.
+    fn worst_deg(&self, m: &Matrix3<f64>) -> f64 {
+        self.misfits(m)
+            .map(|[a, b]| a.hypot(b).to_degrees())
+            .fold(0.0, f64::max)
+    }
+
+    /// Pitch and roll (degrees) of frame 0 that the measurements imply (their mean down
+    /// direction in frame 0's camera).
+    fn frame0_tilt(&self, r0: &Matrix3<f64>) -> (f64, f64) {
+        let d: Vector3<f64> = self
+            .frames
+            .iter()
+            .map(|(r, [g, _, _])| r0 * r.transpose() * g)
+            .sum::<Vector3<f64>>()
+            .normalize();
+        let up = -d;
+        let fwd = Vector3::new(0.0, 0.0, 1.0);
+        let north = (fwd - up * fwd.dot(&up)).normalize();
+        let east = north.cross(&up);
+        let o = Orientation::from_enu_from_cam(&Matrix3::from_rows(&[
+            east.transpose(),
+            north.transpose(),
+            up.transpose(),
+        ]));
+        (o.pitch, o.roll)
+    }
+}
+
+/// Parses --gravity NAME=GX,GY,GZ entries against the model's images.
+fn gravity_prior(
+    model: &Model,
+    specs: &[String],
+    sigma_deg: f64,
+    weight: f64,
+) -> Res<Option<GravityPrior>> {
+    if specs.is_empty() {
+        return Ok(None);
+    }
+    let mut frames = Vec::new();
+    for s in specs {
+        let (name, v) = s.split_once('=').ok_or("--gravity NAME=GX,GY,GZ")?;
+        let v: Vec<f64> = v
+            .split(',')
+            .map(|t| t.trim().parse::<f64>())
+            .collect::<Result<_, _>>()?;
+        let [x, y, z] = v[..] else {
+            return Err("--gravity NAME=GX,GY,GZ".into());
+        };
+        let g = Vector3::new(x, y, z);
+        if g.norm() < 1e-9 {
+            return Err(format!("--gravity {name}: zero vector").into());
+        }
+        let g = g.normalize();
+        let f = model
+            .image(name)
+            .ok_or_else(|| format!("--gravity: no image {name} in the model"))?;
+        let a = if g.x.abs() < 0.9 {
+            Vector3::x()
+        } else {
+            Vector3::y()
+        };
+        let e1 = g.cross(&a).normalize();
+        let e2 = g.cross(&e1);
+        frames.push((f.r, [g, e1, e2]));
+    }
+    Ok(Some(GravityPrior {
+        weight,
+        sigma: sigma_deg.to_radians(),
+        frames,
+    }))
 }
 
 /// A block point (relative to frame 0's centre) and how well the BA fixed its depth.
@@ -789,6 +903,13 @@ pub(crate) fn residuals(
             let d = m * last;
             let ang = (dir.x * d.y - dir.y * d.x).atan2(dir.x * d.x + dir.y * d.y);
             r.push(k * cauchy(ang / sigma, 1.0));
+        }
+    }
+    if let Some(gp) = &b.gravity {
+        let k = (pts.len() as f64).sqrt() * gp.weight;
+        for [a1, a2] in gp.misfits(&m) {
+            r.push(k * cauchy(a1 / gp.sigma, 1.0));
+            r.push(k * cauchy(a2 / gp.sigma, 1.0));
         }
     }
     r.push(w * out_of(x[3], b.ln_scale, 0.02));
@@ -958,8 +1079,18 @@ pub fn run(mut a: Args) -> Res<()> {
             .collect(),
         cams: model.frames.iter().map(|f| f.centre - c0).collect(),
         gps: None,
+        gravity: gravity_prior(&model, &a.gravity, a.gravity_sigma, a.gravity_weight)?,
         hold_pitch: a.hold_pitch,
     };
+    if let Some(gp) = &block.gravity {
+        let (p, r) = gp.frame0_tilt(&model.frames[0].r);
+        eprintln!(
+            "gravity: {} image(s), frame 0 pitch {p:.1}, roll {r:.1} (σ {:.1}°, gate {:.1}°)",
+            gp.frames.len(),
+            a.gravity_sigma,
+            a.gravity_gate
+        );
+    }
     // Grid half-width: the search radius plus the block's reach at the largest scale.
     let reach = block.pts.iter().map(|p| p.p.norm()).fold(0f64, f64::max) * smax;
     let mut dists: Vec<f64> = block.pts.iter().map(|p| p.p.norm()).collect();
@@ -1097,6 +1228,14 @@ pub fn run(mut a: Args) -> Res<()> {
             Search::Tilt => (vec![-7.0, -17.0, -27.0, -37.0], vec![0.0]),
             Search::None => unreachable!(),
         };
+        // Measured gravity fixes the tilt: one start, which the tilt fit adjusts.
+        let (pitches, rolls) = match &block.gravity {
+            Some(gp) => {
+                let (p, r) = gp.frame0_tilt(&model.frames[0].r);
+                (vec![p], vec![r])
+            }
+            None => (pitches, rolls),
+        };
         let scales: Vec<f64> = (0..4)
             .map(|i| smin.ln() + (smax / smin).ln() * i as f64 / 3.0)
             .collect();
@@ -1171,10 +1310,13 @@ pub fn run(mut a: Args) -> Res<()> {
                                 &(rot.to_rotation_matrix().into_inner()
                                     * Orientation::new(yaw, pitch, roll).enu_from_cam()),
                             );
-                            out.push(Candidate::new(
-                                &[o.yaw, o.pitch, o.roll, ls, e, n, -p[0]],
-                                cost,
-                            ));
+                            let x = [o.yaw, o.pitch, o.roll, ls, e, n, -p[0]];
+                            if let Some(gp) = &block.gravity {
+                                if gp.worst_deg(&block.rotation(&x)) > a.gravity_gate {
+                                    continue;
+                                }
+                            }
+                            out.push(Candidate::new(&x, cost));
                             continue;
                         }
                         let mut cost = d
@@ -1677,4 +1819,37 @@ fn write_map(g: &Grid, path: &Path) -> Res<()> {
         }
     }
     crate::common::save_png(&img, path, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gravity_prior_recovers_the_tilt() {
+        let o = Orientation::new(30.0, -15.0, 3.0);
+        let down = o.enu_from_cam().transpose() * Vector3::new(0.0, 0.0, -1.0);
+        // The image is frame 1, turned 10° about its optical axis from frame 0.
+        let r1 = UnitQuaternion::from_scaled_axis(Vector3::new(0.0, 0.0, 10f64.to_radians()))
+            .to_rotation_matrix()
+            .into_inner();
+        let g1 = r1 * down;
+        let a = if g1.x.abs() < 0.9 {
+            Vector3::x()
+        } else {
+            Vector3::y()
+        };
+        let e1 = g1.cross(&a).normalize();
+        let gp = GravityPrior {
+            weight: 1.0,
+            sigma: 0.05,
+            frames: vec![(r1, [g1, e1, g1.cross(&e1)])],
+        };
+        let (p, r) = gp.frame0_tilt(&Matrix3::identity());
+        assert!((p + 15.0).abs() < 1e-9 && (r - 3.0).abs() < 1e-9, "{p} {r}");
+        // Any heading fits; another tilt does not.
+        assert!(gp.worst_deg(&Orientation::new(200.0, -15.0, 3.0).enu_from_cam()) < 1e-9);
+        let off = gp.worst_deg(&Orientation::new(30.0, -20.0, 3.0).enu_from_cam());
+        assert!((off - 5.0).abs() < 1e-3, "{off}");
+    }
 }
