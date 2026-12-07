@@ -353,7 +353,7 @@ pub fn run(a: Args) -> Res<()> {
     let mut step = a.turn_step;
     for _ in 0..a.bisect {
         step /= 2.0;
-        rescore(&mut entries, max_n, a.min_inlier_frac);
+        rescore(&mut entries);
         let centres = minima(&entries, max_n, a.min_inlier_frac, a.basins);
         if centres.is_empty() {
             break;
@@ -369,13 +369,8 @@ pub fn run(a: Args) -> Res<()> {
         }
     }
     entries.sort_by(|x, y| x.offset_deg.total_cmp(&y.offset_deg));
-    let use_sky = rescore(&mut entries, max_n, a.min_inlier_frac);
+    rescore(&mut entries);
     if entries.iter().any(|e| e.sky.is_some()) {
-        if !use_sky {
-            eprintln!(
-                "sweep: no skyline fits the candidate with the best DEM fit; the skyline is ignored"
-            );
-        }
         for e in &entries {
             eprintln!(
                 "sweep: offset {:+.3}°: cost {:.3} under the reference noise",
@@ -459,34 +454,15 @@ impl Entry {
 
 /// Re-prices candidates with skyline fits under the sharpest noise any of them measured
 /// (see `sfm_sky::Raw`): each fit's own noise model makes a poor fit look cheap.
-///
-/// The skyline only adjusts the DEM's answer, as in `sfm-register`: when no skyline fits the
-/// eligible candidate with the best DEM-only price, the detection is taken to be failing and
-/// every candidate is priced without its skyline. Otherwise one borderline fit at a worse DEM
-/// candidate wins the sweep (IMG_3112-3113: the skyline fitted at offset -0.750 only, 268 m
-/// from the video solution, against 32 m for the DEM's best). Returns whether the skyline counts.
-fn rescore(entries: &mut [Entry], max_n: usize, frac: f64) -> bool {
+fn rescore(entries: &mut [Entry]) {
     let Some(r) = Noise::reference(entries.iter().filter_map(|e| e.sky.as_ref())) else {
-        return false;
+        return;
     };
     for e in entries.iter_mut() {
         if let Some(fit) = &e.sky {
-            e.cost = fit.raw.dem_score(&r);
+            e.cost = fit.raw.score(&r);
         }
     }
-    let use_sky = entries
-        .iter()
-        .filter(|e| eligible(e, max_n, frac))
-        .min_by(|x, y| x.cost.total_cmp(&y.cost))
-        .is_none_or(|e| e.sky.as_ref().is_none_or(|f| f.fits));
-    if use_sky {
-        for e in entries.iter_mut() {
-            if let Some(fit) = &e.sky {
-                e.cost = fit.raw.score(&r);
-            }
-        }
-    }
-    use_sky
 }
 
 /// Lowest-cost candidate that keeps at least `frac` of the most epipolar inliers of any shape
@@ -641,68 +617,6 @@ mod tests {
             minima(&e, 100, 0.8, 1)[0],
             best_of(&e, 100, 0.8).unwrap().offset_deg
         );
-    }
-
-    /// A candidate whose points miss the DEM by `d` m and whose one frame's skyline misses
-    /// by `miss` px in all 20 columns (`None`: dropped, not used).
-    fn with_sky(off: f64, d: f32, miss: Option<f32>, fits: bool) -> Entry {
-        use crate::sfm_sky::{Raw, RawFrame, SkyFrameStat};
-        let used = miss.is_some();
-        Entry {
-            sky: Some(SkyFit {
-                x: [0.0; 7],
-                fits,
-                csv: Vec::new(),
-                focal_px: 1000.0,
-                dem_cost: 0.0,
-                point_sigma_m: f64::from(d).max(1.0),
-                point_tau: 1.0,
-                sky_cost: 0.0,
-                focal_cost: 0.0,
-                frames: vec![SkyFrameStat {
-                    name: "f001.png".into(),
-                    points: 50,
-                    sigma_px: if used { 2.0 } else { 5.0 },
-                    tau: 1.0,
-                    kept: if used { 20 } else { 0 },
-                    median_abs_px: miss.map(f64::from),
-                    used,
-                }],
-                raw: Raw {
-                    c: 1.0,
-                    w: 1.0,
-                    prior2: 0.0,
-                    d: vec![d; 50],
-                    frames: vec![RawFrame {
-                        miss: vec![miss; 20],
-                        spread: vec![1.0; 20],
-                        kept: vec![used; 20],
-                        used,
-                    }],
-                    focal_cost: 0.0,
-                },
-                log: Vec::new(),
-            }),
-            ..entry(off, 1.0)
-        }
-    }
-
-    #[test]
-    fn rescore_ignores_the_sky_unless_it_fits_the_best_dem_candidate() {
-        // IMG_3112-3113: the skyline fits only at a worse DEM candidate.
-        let mut e = vec![
-            with_sky(0.0, 1.0, None, false),
-            with_sky(-0.75, 3.0, Some(1.0), true),
-        ];
-        assert!(!rescore(&mut e, 100, 0.8));
-        assert_eq!(best_of(&e, 100, 0.8).unwrap().offset_deg, 0.0);
-        // Where the skyline also fits the DEM's best, it counts and can move the choice.
-        let mut e = vec![
-            with_sky(0.0, 1.0, Some(8.0), true),
-            with_sky(-0.75, 1.2, Some(1.0), true),
-        ];
-        assert!(rescore(&mut e, 100, 0.8));
-        assert_eq!(best_of(&e, 100, 0.8).unwrap().offset_deg, -0.75);
     }
 
     #[test]
