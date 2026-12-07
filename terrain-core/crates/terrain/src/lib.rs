@@ -223,6 +223,17 @@ impl Terrain {
 
 const RECENT_TILES: usize = 8;
 
+/// `x.floor() as i64`, without a libm call for the usual non-negative `x` (truncation is
+/// floor there; `floor` is a function call on baseline x86-64).
+#[inline]
+fn floor_i64(x: f64) -> i64 {
+    if x >= 0.0 {
+        x as i64
+    } else {
+        x.floor() as i64
+    }
+}
+
 /// Per-thread sampling handle that keeps a few recently used tiles to avoid
 /// locking the shared cache on every sample.
 pub struct Sampler<'a> {
@@ -320,7 +331,7 @@ impl<'a> Sampler<'a> {
         let world = 1i64 << (sh + z as u32);
         let gx = mx * world as f64 - 0.5;
         let gy = my * world as f64 - 0.5;
-        let (i0, j0) = (gx.floor() as i64, gy.floor() as i64);
+        let (i0, j0) = (floor_i64(gx), floor_i64(gy));
         let (tx, ty) = (gx - i0 as f64, gy - j0 as f64);
         let (ia, ib) = (i0 & (world - 1), (i0 + 1) & (world - 1));
         let (ja, jb) = (j0.clamp(0, world - 1), (j0 + 1).clamp(0, world - 1));

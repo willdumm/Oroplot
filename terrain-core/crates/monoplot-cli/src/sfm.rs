@@ -456,7 +456,14 @@ impl Grid {
         threads: usize,
     ) -> Self {
         let n = (2.0 * half / step) as usize + 1;
-        let zoom = terrain.max_zoom();
+        // The zoom whose pixel is nearest the step (in ratio): a finer one is only point-sampled
+        // (aliased, and costs four times the tile decodes per zoom), a coarser one loses detail.
+        let lat = frame.enu_to_geodetic(&Vector3::zeros()).lat;
+        let px0 = terrain::tile::pixel_size(lat, 0, terrain.tile_size());
+        let zoom = (px0 / step)
+            .log2()
+            .round()
+            .clamp(0.0, terrain.max_zoom() as f64) as u8;
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -490,15 +497,18 @@ impl Grid {
                 .map(|iy| {
                     let mut s = terrain.sampler();
                     let (j, fy) = (iy / LAT, (iy % LAT) as f64 / LAT as f64);
+                    // The lattice interpolated to this row once; then linearly along it.
+                    let (r0, r1) = (&nodes[j * m..][..m], &nodes[(j + 1) * m..][..m]);
+                    let r: Vec<[f64; 3]> = r0
+                        .iter()
+                        .zip(r1)
+                        .map(|(a, b)| [0, 1, 2].map(|c| a[c] * (1.0 - fy) + b[c] * fy))
+                        .collect();
                     (0..n)
                         .map(|ix| {
                             let (i, fx) = (ix / LAT, (ix % LAT) as f64 / LAT as f64);
-                            let at =
-                                |di: usize, dj: usize, c: usize| nodes[(j + dj) * m + i + di][c];
-                            let v = |c: usize| {
-                                (at(0, 0, c) * (1.0 - fx) + at(1, 0, c) * fx) * (1.0 - fy)
-                                    + (at(0, 1, c) * (1.0 - fx) + at(1, 1, c) * fx) * fy
-                            };
+                            let (a, b) = (r[i], r[i + 1]);
+                            let v = |c: usize| a[c] * (1.0 - fx) + b[c] * fx;
                             let h = s.elevation_mercator(v(0), v(1), zoom).unwrap_or(0.0);
                             let base = v(2);
                             (base + h) as f32
@@ -519,60 +529,48 @@ impl Grid {
     pub(crate) fn blurred(&self, sigma: f64) -> Self {
         let n = self.n;
         let s = sigma / self.step;
-        // Box width w with three passes: variance 3 (w² - 1) / 12 = s².
-        let r = (((4.0 * s * s + 1.0).sqrt() - 1.0) / 2.0).round().max(1.0) as usize;
-        let w = (2 * r + 1) as f64;
+        // Three box passes whose variances (w² − 1)/12 sum to s² (Kovesi): odd widths w and
+        // w + 2, so that the blur is close to σ at any step.
+        let wl = ((4.0 * s * s + 1.0).sqrt().floor() as usize).max(1);
+        let wl = if wl % 2 == 0 { wl - 1 } else { wl };
+        let m = ((12.0 * s * s - 3.0 * (wl * wl) as f64 - 12.0 * wl as f64 - 9.0)
+            / (-4.0 * wl as f64 - 4.0))
+            .round()
+            .clamp(0.0, 3.0) as usize;
+        let radii: [usize; 3] = std::array::from_fn(|i| if i < m { wl / 2 } else { wl / 2 + 1 });
         let mut z: Vec<f32> = self.z.clone();
-        for _ in 0..3 {
-            // Along east: a running sum along each (contiguous) row.
-            z.par_chunks_mut(n).for_each(|row| {
-                let get = |i: isize| row[i.clamp(0, n as isize - 1) as usize] as f64;
-                let mut acc: f64 = (-(r as isize)..=r as isize).map(get).sum();
-                let mut out = vec![0f32; n];
-                for (i, o) in out.iter_mut().enumerate() {
-                    *o = (acc / w) as f32;
-                    acc += get(i as isize + r as isize + 1) - get(i as isize - r as isize);
+        // The east and north passes commute, so all three east passes run on each row while it
+        // is in cache, then all three north passes on bands of columns copied into a scratch.
+        z.par_chunks_mut(n).for_each_init(
+            || vec![0f32; n],
+            |tmp, row| {
+                for r in radii {
+                    box_pass(row, tmp, n, 1, r);
+                    row.copy_from_slice(tmp);
                 }
-                row.copy_from_slice(&out);
-            });
-            // Along north: running sums per column, sweeping whole rows (cache friendly),
-            // in bands of columns.
-            let src = z.clone();
-            let band = 256;
-            let row_of = |i: isize| i.clamp(0, n as isize - 1) as usize * n;
-            let out: Vec<Vec<f32>> = (0..n.div_ceil(band))
-                .into_par_iter()
-                .map(|b| {
-                    let (c0, c1) = (b * band, ((b + 1) * band).min(n));
-                    let bw = c1 - c0;
-                    let mut acc = vec![0f64; bw];
-                    for i in -(r as isize)..=(r as isize) {
-                        let o = row_of(i) + c0;
-                        for (a, v) in acc.iter_mut().zip(&src[o..o + bw]) {
-                            *a += *v as f64;
-                        }
-                    }
-                    let mut res = vec![0f32; bw * n];
-                    for i in 0..n {
-                        for (k, a) in acc.iter().enumerate() {
-                            res[i * bw + k] = (*a / w) as f32;
-                        }
-                        let (add, sub) = (
-                            row_of(i as isize + r as isize + 1) + c0,
-                            row_of(i as isize - r as isize) + c0,
-                        );
-                        for k in 0..bw {
-                            acc[k] += src[add + k] as f64 - src[sub + k] as f64;
-                        }
-                    }
-                    res
-                })
-                .collect();
-            for (b, res) in out.iter().enumerate() {
-                let (c0, bw) = (b * band, res.len() / n);
-                for i in 0..n {
-                    z[i * n + c0..i * n + c0 + bw].copy_from_slice(&res[i * bw..(i + 1) * bw]);
+            },
+        );
+        const BAND: usize = 64;
+        let bands: Vec<Vec<f32>> = (0..n.div_ceil(BAND))
+            .into_par_iter()
+            .map(|b| {
+                let (c0, c1) = (b * BAND, ((b + 1) * BAND).min(n));
+                let bw = c1 - c0;
+                let mut a: Vec<f32> = (0..n)
+                    .flat_map(|i| z[i * n + c0..i * n + c1].iter().copied())
+                    .collect();
+                let mut t = vec![0f32; a.len()];
+                for r in radii {
+                    box_pass(&a, &mut t, n, bw, r);
+                    std::mem::swap(&mut a, &mut t);
                 }
+                a
+            })
+            .collect();
+        for (b, a) in bands.iter().enumerate() {
+            let (c0, bw) = (b * BAND, a.len() / n);
+            for i in 0..n {
+                z[i * n + c0..i * n + c0 + bw].copy_from_slice(&a[i * bw..(i + 1) * bw]);
             }
         }
         Self {
@@ -583,20 +581,34 @@ impl Grid {
         }
     }
 
-    /// Every `k`-th node (for a blurred grid, whose detail is far coarser than its step).
-    pub(crate) fn decimated(&self, k: usize) -> Self {
-        let n = (self.n - 1) / k + 1;
-        let mut z = Vec::with_capacity(n * n);
-        for iy in 0..n {
-            for ix in 0..n {
-                z.push(self.z[iy * k * self.n + ix * k]);
-            }
-        }
+    /// The mean over each `k`×`k` box (`k` odd) centred on every `k`-th node (edge values
+    /// repeated): a grid `k` times coarser with the same origin, for a blur far wider than
+    /// `k` steps. The box adds a variance of (k² − 1)/12 steps² per axis.
+    pub(crate) fn downsampled(&self, k: usize) -> Self {
+        assert!(k % 2 == 1);
+        let (n, h) = (self.n, (k / 2) as isize);
+        let m = (n - 1) / k + 1;
+        let clamp = |i: isize| i.clamp(0, n as isize - 1) as usize;
+        let rows: Vec<Vec<f32>> = (0..m)
+            .into_par_iter()
+            .map(|iy| {
+                let mut acc = vec![0f64; m];
+                for d in -h..=h {
+                    let row = &self.z[clamp((iy * k) as isize + d) * n..][..n];
+                    for (ix, a) in acc.iter_mut().enumerate() {
+                        for e in -h..=h {
+                            *a += row[clamp((ix * k) as isize + e)] as f64;
+                        }
+                    }
+                }
+                acc.iter().map(|a| (a / (k * k) as f64) as f32).collect()
+            })
+            .collect();
         Self {
-            half: self.half, // the origin is -half; nodes sit on the original grid
+            half: self.half,
             step: self.step * k as f64,
-            n,
-            z,
+            n: m,
+            z: rows.concat(),
         }
     }
 
@@ -652,6 +664,31 @@ impl Grid {
         let b = z01 * (1.0 - fx) + z11 * fx;
         let de = ((z10 - z00) * (1.0 - fy) + (z11 - z01) * fy) / self.step;
         Some((a * (1.0 - fy) + b * fy, de, (b - a) / self.step))
+    }
+}
+
+/// One box pass of half-width `r` (edge values repeated) along the `n` rows of `src`, each
+/// `b` values wide (`b` independent sequences, interleaved), into `dst`.
+fn box_pass(src: &[f32], dst: &mut [f32], n: usize, b: usize, r: usize) {
+    let w = (2 * r + 1) as f64;
+    let row = |i: isize| &src[i.clamp(0, n as isize - 1) as usize * b..][..b];
+    let mut acc = vec![0f64; b];
+    for i in -(r as isize)..=(r as isize) {
+        for (a, v) in acc.iter_mut().zip(row(i)) {
+            *a += *v as f64;
+        }
+    }
+    for i in 0..n {
+        for (o, a) in dst[i * b..(i + 1) * b].iter_mut().zip(&acc) {
+            *o = (*a / w) as f32;
+        }
+        let (add, sub) = (
+            row(i as isize + r as isize + 1),
+            row(i as isize - r as isize),
+        );
+        for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
+            *a += *p as f64 - *m as f64;
+        }
     }
 }
 
@@ -1287,20 +1324,37 @@ pub fn run(mut a: Args) -> Res<()> {
             l
         }
         None => {
+            let t_sample = Instant::now();
             let base = Grid::sample(&terrain, &frame, half, 10.0, a.threads);
+            let sampled = t_sample.elapsed().as_secs_f64();
             let mut levels: Vec<(f64, Grid)> = rayon::ThreadPoolBuilder::new()
                 .num_threads(a.threads)
                 .build()?
                 .install(|| {
-                    [300.0, 100.0, 30.0]
+                    // The wide blurs have no detail at 10 m: they run on coarser nodes, k
+                    // steps apart, less the variance of the box that made them.
+                    [(300.0, 5), (100.0, 3), (30.0, 1)]
                         .into_iter()
-                        .map(|s| (s, base.blurred(s)))
+                        .map(|(s, k)| {
+                            let g = if k == 1 {
+                                None
+                            } else {
+                                Some(base.downsampled(k))
+                            };
+                            let g = g.as_ref().unwrap_or(&base);
+                            let box_var = (k * k - 1) as f64 / 12.0 * base.step * base.step;
+                            (s, g.blurred((s * s - box_var).sqrt()))
+                        })
                         .collect()
                 });
             levels.push((0.0, base));
             let levels = Arc::new(levels);
             *GRID_CACHE.lock().unwrap() = Some((key, half, levels.clone()));
-            eprintln!("grids ready in {:.1} s", t0.elapsed().as_secs_f64());
+            eprintln!(
+                "grids ready in {:.1} s (sample {sampled:.1} s, blur {:.1} s)",
+                t0.elapsed().as_secs_f64(),
+                t_sample.elapsed().as_secs_f64() - sampled
+            );
             levels
         }
     };
@@ -1319,8 +1373,8 @@ pub fn run(mut a: Args) -> Res<()> {
     let (mut seeds, ranked, evaluated) = if a.search == Search::None {
         (Vec::new(), Vec::new(), 0)
     } else {
-        // The 300 m blur has no detail at 10 m: search on every 5th node, which fits in cache.
-        let coarse = &levels[0].1.decimated(5);
+        // The 300 m level (on 50 m nodes) fits in cache.
+        let coarse = &levels[0].1;
         // Only points the grid covers at every scale and offset: one point off the grid rejects
         // the whole start, and a block with a long depth tail could lose every start.
         let near: Vec<Vector3<f64>> = block
@@ -2079,6 +2133,42 @@ mod tests {
                 .map(|i| (j[(i, k)] - fd[i]).abs() / scale)
                 .fold(0.0, f64::max);
             assert!(worst < 1e-5, "param {k}: worst relative error {worst:.2e}");
+        }
+    }
+
+    #[test]
+    fn blur_on_coarse_nodes_matches_the_full_blur() {
+        // Hills plus 10 m noise (a hash), on a 10 m grid.
+        let (half, step) = (6000.0, 10.0);
+        let n = (2.0 * half / step) as usize + 1;
+        let noise = |k: usize| {
+            let h = (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
+            (h as f64 / (1u64 << 24) as f64 - 0.5) * 40.0
+        };
+        let z = (0..n * n)
+            .map(|k| {
+                let (e, nn) = (-half + (k % n) as f64 * step, -half + (k / n) as f64 * step);
+                (300.0 + 200.0 * (e / 900.0).sin() * (nn / 700.0).cos() + noise(k)) as f32
+            })
+            .collect();
+        let base = Grid { half, step, n, z };
+        for (sigma, k) in [(300.0, 5), (100.0, 3)] {
+            let full = base.blurred(sigma);
+            let box_var = (k * k - 1) as f64 / 12.0 * step * step;
+            let coarse = base
+                .downsampled(k)
+                .blurred((sigma * sigma - box_var).sqrt());
+            assert_eq!(coarse.step, step * k as f64);
+            // Away from the edges (where the clamped boxes differ), at off-node points.
+            let mut worst: f64 = 0.0;
+            for i in 0..400 {
+                let e = -3000.0 + 6000.0 * ((i * 37 % 400) as f64 + 0.31) / 400.0;
+                let nn = -3000.0 + 6000.0 * ((i * 91 % 400) as f64 + 0.67) / 400.0;
+                let d = full.at(e, nn).unwrap() - coarse.at(e, nn).unwrap();
+                worst = worst.max(d.abs());
+            }
+            // The hills' relief is 400 m.
+            assert!(worst < 2.0, "sigma {sigma}: worst {worst:.2} m");
         }
     }
 }
