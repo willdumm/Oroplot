@@ -778,17 +778,28 @@ impl Block<'_> {
         Orientation::new(x[0], x[1], x[2]).enu_from_cam() * self.model.frames[0].r
     }
 
+    pub(crate) fn place(&self, x: &[f64], v: &Vector3<f64>, m: &Matrix3<f64>) -> Vector3<f64> {
+        x[3].exp() * (m * v) + Vector3::new(x[4], x[5], x[6])
+    }
+
+    /// `place` and `weight` at pose `x` with its rotation and exponentials evaluated once,
+    /// for the per-point loops of a fit (same values, bit for bit).
+    fn posed(&self, x: &[f64]) -> Posed {
+        let mid = 0.5 * (self.ln_scale.0 + self.ln_scale.1);
+        Posed {
+            m: self.rotation(x),
+            scale: x[3].exp(),
+            shift: Vector3::new(x[4], x[5], x[6]),
+            weight_scale: (mid - x[3]).exp(),
+        }
+    }
+
     /// Divides a vertical misfit by the point's distance from the cameras (relative to the
     /// median, at the middle of the scale range), so misfits are angles in disguise and
     /// shrinking the block gains nothing.
     #[inline]
-    fn weight(&self, x: &[f64], p: &Vector3<f64>) -> f64 {
-        let mid = 0.5 * (self.ln_scale.0 + self.ln_scale.1);
-        self.median_dist / (p - self.path_centre).norm().max(1e-9) * (mid - x[3]).exp()
-    }
-
-    pub(crate) fn place(&self, x: &[f64], v: &Vector3<f64>, m: &Matrix3<f64>) -> Vector3<f64> {
-        x[3].exp() * (m * v) + Vector3::new(x[4], x[5], x[6])
+    fn posed_weight(&self, p: &Posed, v: &Vector3<f64>) -> f64 {
+        self.median_dist / (v - self.path_centre).norm().max(1e-9) * p.weight_scale
     }
 
     /// Each point's height-misfit σ relative to the median point's, at pose `x` on grid
@@ -824,6 +835,21 @@ impl Block<'_> {
     }
 }
 
+/// A pose prepared by `Block::posed`.
+struct Posed {
+    m: Matrix3<f64>,
+    scale: f64,
+    shift: Vector3<f64>,
+    weight_scale: f64,
+}
+
+impl Posed {
+    #[inline]
+    fn place(&self, v: &Vector3<f64>) -> Vector3<f64> {
+        self.scale * (self.m * v) + self.shift
+    }
+}
+
 /// Cauchy-weighted residual: ½ r'² = ½ c² ln(1 + (r/c)²).
 #[inline]
 pub(crate) fn cauchy(r: f64, c: f64) -> f64 {
@@ -843,12 +869,14 @@ pub(crate) fn misfits(
     pts: &[Pt3],
     phi: &[f64],
 ) -> Vec<(f64, f64, Option<f64>)> {
-    let m = b.rotation(x);
+    let pose = b.posed(x);
     pts.iter()
         .zip(phi)
         .map(|(pt, f)| {
-            let q = b.place(x, &pt.p, &m);
-            let d = g.at(q.x, q.y).map(|h| (q.z - h) * b.weight(x, &pt.p) / f);
+            let q = pose.place(&pt.p);
+            let d = g
+                .at(q.x, q.y)
+                .map(|h| (q.z - h) * b.posed_weight(&pose, &pt.p) / f);
             (q.x, q.y, d)
         })
         .collect()
@@ -864,17 +892,18 @@ pub(crate) fn residuals(
     pts: &[Pt3],
     phi: &[f64],
 ) -> DVector<f64> {
-    let m = b.rotation(x);
+    let pose = b.posed(x);
+    let m = pose.m;
     let mut r = Vec::with_capacity(pts.len() + b.cams.len());
     for (pt, f) in pts.iter().zip(phi) {
-        let q = b.place(x, &pt.p, &m);
+        let q = pose.place(&pt.p);
         let d = g
             .at(q.x, q.y)
-            .map_or(OUTSIDE, |h| (q.z - h) * b.weight(x, &pt.p) / f);
+            .map_or(OUTSIDE, |h| (q.z - h) * b.posed_weight(&pose, &pt.p) / f);
         r.push(cauchy(d, c));
     }
     for p in &b.cams {
-        let q = b.place(x, p, &m);
+        let q = pose.place(p);
         let short = g
             .at(q.x, q.y)
             .map_or(0.0, |h| (CLEARANCE - (q.z - h)).max(0.0));
