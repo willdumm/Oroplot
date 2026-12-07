@@ -53,8 +53,10 @@
 //! far more stiffly than they know it (7300-7301: 27 of 3311 independent). Each point's
 //! relative σ also grows where its depth is poorly known (`Block::inflation`).
 //!
-//! The horizon comes from a panorama rendered at each sky frame's position. Small moves of
-//! the camera use the panorama's first-order parallax (`Panorama::skyline_el_from`), and
+//! The horizon comes from a skyline-only panorama (`skyline_fast::render_skyline`: the same
+//! skyline as `Panorama::render`, skipping march stretches that cannot reach it; nothing here
+//! reads the visible steps below the skyline) rendered at each sky frame's position. Small
+//! moves of the camera use the panorama's first-order parallax (`Panorama::skyline_el_from`), and
 //! the panorama is re-rendered between rounds when the camera has moved far.
 //!
 //! Caveat: the BA structure was built with the model's focal. Changing the focal here moves
@@ -68,6 +70,7 @@ use image::RgbImage;
 use monoplot::camera::az_el;
 use monoplot::horizon::{camera_sector, skyline_row};
 use monoplot::lm::{minimize, LmOptions};
+use monoplot::skyline_fast::render_skyline;
 use monoplot::{
     Camera, CameraParams, Distortion, HorizonOptions, Intrinsics, Orientation, Panorama,
 };
@@ -794,7 +797,7 @@ impl Sky<'_, '_> {
         }
         .reach_for_height(agl);
         View {
-            pano: Panorama::render(self.terrain, params.position, params.refraction_k, &opts),
+            pano: render_skyline(self.terrain, params.position, params.refraction_k, &opts),
             at: pos,
             cam,
             x: x[..8].try_into().unwrap(),
