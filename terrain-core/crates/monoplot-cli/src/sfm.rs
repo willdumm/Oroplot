@@ -96,6 +96,9 @@ pub struct Args {
     /// keeps them all (~1100 for a 3 km, ±180° search).
     #[arg(long, default_value_t = 5000)]
     prescreen: usize,
+    /// Model points scored per pose in the grid search (its cost is linear in this).
+    #[arg(long, default_value_t = 400)]
+    search_points: usize,
     /// Prescreened basins to refine fully.
     #[arg(long, default_value_t = 24)]
     seeds: usize,
@@ -1068,7 +1071,7 @@ pub fn run(mut a: Args) -> Res<()> {
             .map(|p| p.p)
             .filter(|p| p.norm() * smax <= 1.2 * p99)
             .collect();
-        let few = subsample(&near, 400);
+        let few = subsample(&near, a.search_points);
         let mut starts = Vec::new();
         let pos_step = 250.0;
         let k = (a.search_radius / pos_step).ceil() as i32;
