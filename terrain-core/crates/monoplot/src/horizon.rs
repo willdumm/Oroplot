@@ -189,7 +189,9 @@ impl Panorama {
             let t = f - f.floor();
             let el = |i: usize| self.profiles[i].last().map(|s| s.el as f64);
             match (el(i0), el(i1)) {
-                (Some(a), Some(b)) => Some((a * (1.0 - t) + b * t, (b - a) * self.bins as f64 / TAU)),
+                (Some(a), Some(b)) => {
+                    Some((a * (1.0 - t) + b * t, (b - a) * self.bins as f64 / TAU))
+                }
                 (a, b) => a.or(b).map(|v| (v, 0.0)),
             }
         };
@@ -202,7 +204,12 @@ impl Panorama {
         let (s0, c0) = az0.sin_cos();
         let radial = offset.x * s0 + offset.y * c0;
         // d az0 / d (az, ox, oy, oz)
-        let daz0 = [1.0 + (-offset.x * sa - offset.y * ca) / d, ca / d, -sa / d, 0.0];
+        let daz0 = [
+            1.0 + (-offset.x * sa - offset.y * ca) / d,
+            ca / d,
+            -sa / d,
+            0.0,
+        ];
         let dradial_daz0 = offset.x * c0 - offset.y * s0;
         let mut grad = [0.0; 4];
         for k in 0..4 {

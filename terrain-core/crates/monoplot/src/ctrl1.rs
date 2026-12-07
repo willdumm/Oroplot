@@ -28,8 +28,8 @@ use crate::heightpano::{
 };
 use crate::horizon::{self, HorizonOptions};
 use crate::lm::{self, LmOptions};
-use crate::solve::{ControlPoint, PoseSigma, SolveOptions};
 use crate::par::*;
+use crate::solve::{ControlPoint, PoseSigma, SolveOptions};
 use crate::MonoplotError;
 use geo_util::{azimuth_radius, refraction_lift, EnuFrame, LocalSphere, LonLatAlt};
 use nalgebra::{DVector, Matrix3, Vector3};
@@ -159,8 +159,18 @@ const SITE_RADIUS_M: f64 = 2500.0;
 /// `opts` with `sites` and `solves` grown with the search area beyond [`SITE_RADIUS_M`].
 fn scaled_to_radius(opts: &Ctrl1Options) -> Ctrl1Options {
     let k = (opts.radius_m / SITE_RADIUS_M).max(1.0).powi(2);
-    let grow = |n: usize| if n == 0 { 0 } else { ((n - 1) as f64 * k).round() as usize + 1 };
-    Ctrl1Options { sites: grow(opts.sites), solves: grow(opts.solves), ..opts.clone() }
+    let grow = |n: usize| {
+        if n == 0 {
+            0
+        } else {
+            ((n - 1) as f64 * k).round() as usize + 1
+        }
+    };
+    Ctrl1Options {
+        sites: grow(opts.sites),
+        solves: grow(opts.solves),
+        ..opts.clone()
+    }
 }
 
 fn wrap(a: f64) -> f64 {
@@ -219,7 +229,10 @@ struct Ctx<'a> {
 impl Ctx<'_> {
     fn anchor(&self) -> Anchor {
         let p = &self.input.points[0];
-        Anchor { px: p.px, world: p.world }
+        Anchor {
+            px: p.px,
+            world: p.world,
+        }
     }
     /// The second point, which fixes the roll and, with an unknown height, the height.
     fn second(&self) -> Option<&ControlPoint> {
@@ -241,7 +254,13 @@ struct Lv<'a> {
 }
 
 impl<'a> Lv<'a> {
-    fn new(cx: &'a Ctx<'a>, hp: &'a HeightPanorama, obs: &'a Observed, anchor: Anchor, trust_m: f64) -> Self {
+    fn new(
+        cx: &'a Ctx<'a>,
+        hp: &'a HeightPanorama,
+        obs: &'a Observed,
+        anchor: Anchor,
+        trust_m: f64,
+    ) -> Self {
         let p = cx.input.prior.position;
         Self {
             cx,
@@ -255,7 +274,10 @@ impl<'a> Lv<'a> {
         }
     }
     fn ground(&self, en: [f64; 2]) -> f64 {
-        let q = self.hp.frame.enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
+        let q = self
+            .hp
+            .frame
+            .enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
         self.cx
             .input
             .terrain
@@ -289,14 +311,22 @@ impl<'a> Lv<'a> {
         if q.z <= 0.0 {
             return Some(([1e3; 2], v.norm()));
         }
-        let p = self.cx.input.prior.intrinsics.to_pixel(q.x / q.z, q.y / q.z);
+        let p = self
+            .cx
+            .input
+            .prior
+            .intrinsics
+            .to_pixel(q.x / q.z, q.y / q.z);
         Some(([p[0] - c.px[0], p[1] - c.px[1]], v.norm()))
     }
     /// The roll (deg) that best maps both points' bearings at (`en`, `z`): the rotation
     /// that takes the bisector of the two bearings to the bisector of the two directions.
     fn roll_from_second(&self, en: [f64; 2], z: f64) -> Option<f64> {
         let (vw2, c) = (self.vw2.as_ref()?, self.cx.second()?);
-        let w = [self.to_anchor(en, z).normalize(), self.to_world(vw2, en, z).normalize()];
+        let w = [
+            self.to_anchor(en, z).normalize(),
+            self.to_world(vw2, en, z).normalize(),
+        ];
         let b = [self.bearing([0.0; 2]), self.bearing_at(c.px)];
         let triad = |a: &Vector3<f64>, b: &Vector3<f64>| {
             let s = (a + b).normalize();
@@ -322,7 +352,9 @@ impl<'a> Lv<'a> {
             self.to_anchor(en, z).angle(&self.to_world(vw2, en, z)) - a
         };
         let (l0, l1) = (l_of(MIN_AGL_M + 0.1), l_of(TOP_AGL_M));
-        let ls: Vec<f64> = (0..=ANGLE_STEPS).map(|k| l0 + (l1 - l0) * k as f64 / ANGLE_STEPS as f64).collect();
+        let ls: Vec<f64> = (0..=ANGLE_STEPS)
+            .map(|k| l0 + (l1 - l0) * k as f64 / ANGLE_STEPS as f64)
+            .collect();
         let es: Vec<f64> = ls.iter().map(|&l| err(l)).collect();
         let mut out = Vec::new();
         for k in 0..ANGLE_STEPS {
@@ -340,7 +372,9 @@ impl<'a> Lv<'a> {
             }
         }
         if out.is_empty() {
-            let k = (0..=ANGLE_STEPS).min_by(|&i, &j| es[i].abs().total_cmp(&es[j].abs())).expect("steps");
+            let k = (0..=ANGLE_STEPS)
+                .min_by(|&i, &j| es[i].abs().total_cmp(&es[j].abs()))
+                .expect("steps");
             if es[k].abs() < tol {
                 out.push(agl_of(ls[k]));
             }
@@ -355,11 +389,25 @@ impl<'a> Lv<'a> {
         slaved(&self.bearing(s.uv), &w.normalize(), s.roll)
     }
     /// Vertical misfits (px, NaN = none), rendered rows and per-point σ (px).
-    fn misfits(&self, o: &Orientation, en: [f64; 2], z: f64, med: bool) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    fn misfits(
+        &self,
+        o: &Orientation,
+        en: [f64; 2],
+        z: f64,
+        med: bool,
+    ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
         let r = o.enu_from_cam();
-        let b = if med { &self.obs.bearings_med } else { &self.obs.bearings };
+        let b = if med {
+            &self.obs.bearings_med
+        } else {
+            &self.obs.bearings
+        };
         let n = b.len();
-        let (mut e, mut rows, mut sg) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+        let (mut e, mut rows, mut sg) = (
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+        );
         for (b, p) in b.iter().zip(&self.obs.px) {
             let (az, el) = az_el(&(r * b));
             match self.hp.sky(az, z, en) {
@@ -382,7 +430,13 @@ impl<'a> Lv<'a> {
         let (e, rows, sg) = self.misfits(o, en, z, false);
         let xs: Vec<f64> = self.obs.px.iter().map(|p| p[0]).collect();
         let s = slopes(&xs, &rows);
-        (e.iter().zip(&s).map(|(e, s)| e / (1.0 + s * s).sqrt()).collect(), sg)
+        (
+            e.iter()
+                .zip(&s)
+                .map(|(e, s)| e / (1.0 + s * s).sqrt())
+                .collect(),
+            sg,
+        )
     }
 
     /// Seed cost of a node (already gated): one roll step, then the blurred robust misfit.
@@ -404,7 +458,13 @@ impl<'a> Lv<'a> {
             let k = (SCORE_CAP_PX / c * 4.0).powi(2).ln_1p();
             let sky: f64 = eb
                 .iter()
-                .map(|v| if v.is_finite() { (v / c).powi(2).ln_1p() } else { k })
+                .map(|v| {
+                    if v.is_finite() {
+                        (v / c).powi(2).ln_1p()
+                    } else {
+                        k
+                    }
+                })
                 .sum::<f64>()
                 / n;
             let pr = ((o.pitch - o0.pitch) / sg.pitch_deg).powi(2)
@@ -473,7 +533,9 @@ impl<'a> Lv<'a> {
             let h = match opts.height {
                 HeightMode::Unknown => (s.l - 50f64.ln()) / 5.0,
                 HeightMode::Ground => (agl_of(s.l) - opts.eye_height_m) / opts.ground_sigma_m,
-                HeightMode::Prior => z.map_or(0.0, |z| (z - i.prior.position.alt) / opts.alt_sigma_m),
+                HeightMode::Prior => {
+                    z.map_or(0.0, |z| (z - i.prior.position.alt) / opts.alt_sigma_m)
+                }
             };
             [
                 (dn - opts.radius_m).max(0.0) / (0.02 * opts.radius_m),
@@ -527,7 +589,8 @@ impl<'a> Lv<'a> {
         let no_orientation = 0.5 * DVector::from_element(n_out, 100.0).norm_squared();
         let bound = |x: &DVector<f64>| -> f64 {
             let mut v = DVector::zeros(n_out);
-            v.rows_mut(n_out - 4, 4).copy_from_slice(&penalties(&unpack(x), None));
+            v.rows_mut(n_out - 4, 4)
+                .copy_from_slice(&penalties(&unpack(x), None));
             (0.5 * v.norm_squared()).min(no_orientation)
         };
         let x0 = DVector::from_vec(vec![s.uv[0], s.uv[1], s.roll, s.en[0], s.en[1], s.l]);
@@ -536,7 +599,12 @@ impl<'a> Lv<'a> {
             bound,
             x0,
             &[0.02, 0.02, 1e-3, 0.05, 0.05, 1e-3],
-            &LmOptions { max_iters: 20, rel_tol: 1e-5, forward: true, ..LmOptions::default() },
+            &LmOptions {
+                max_iters: 20,
+                rel_tol: 1e-5,
+                forward: true,
+                ..LmOptions::default()
+            },
         );
         unpack(&out.x)
     }
@@ -547,10 +615,19 @@ impl<'a> Lv<'a> {
         let z = self.ground(s.en) + agl;
         let o = self.orientation(&s, z)?;
         let (r, sg) = self.normal(&o, s.en, z);
-        let q = self.hp.frame.enu_to_geodetic(&Vector3::new(s.en[0], s.en[1], 0.0));
+        let q = self
+            .hp
+            .frame
+            .enu_to_geodetic(&Vector3::new(s.en[0], s.en[1], 0.0));
         let pos = LonLatAlt::new(q.lon, q.lat, z);
         let j = joint(self.cx, &pos, agl, &o, &r, &sg, 1.5, 0.5);
-        Some(Cand { st: s, pos, o, agl, cost: j.total() })
+        Some(Cand {
+            st: s,
+            pos,
+            o,
+            agl,
+            cost: j.total(),
+        })
     }
 }
 
@@ -622,7 +699,12 @@ fn joint(
         HeightMode::Ground => ((agl - opts.eye_height_m) / opts.ground_sigma_m).powi(2),
         HeightMode::Prior => ((pos.alt - i.prior.position.alt) / opts.alt_sigma_m).powi(2),
     };
-    let mut j = JointCost { skyline, orientation, height, ..JointCost::default() };
+    let mut j = JointCost {
+        skyline,
+        orientation,
+        height,
+        ..JointCost::default()
+    };
     let cam = i.prior.with_pose(*pos, *o);
     for c in i.points {
         match cam.project(c.world) {
@@ -662,7 +744,11 @@ fn deviance(r: f64, sigma: f64) -> f64 {
 
 /// Robust residual σ (px): 1.4826 × median |r| over finite residuals.
 fn residual_sigma(r: &[f64]) -> f64 {
-    let mut a: Vec<f64> = r.iter().filter(|v| v.is_finite()).map(|v| v.abs()).collect();
+    let mut a: Vec<f64> = r
+        .iter()
+        .filter(|v| v.is_finite())
+        .map(|v| v.abs())
+        .collect();
     if a.is_empty() {
         return 1.0;
     }
@@ -701,23 +787,39 @@ struct Exact {
 }
 
 /// Runs the search.
-pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1Result, MonoplotError> {
+pub fn search_ctrl1(
+    input: &Ctrl1Input<'_>,
+    opts: &Ctrl1Options,
+) -> Result<Ctrl1Result, MonoplotError> {
     if !(1..=2).contains(&input.points.len()) {
         return Err(MonoplotError::ControlPointCount(input.points.len()));
     }
     let opts = &scaled_to_radius(opts);
     let p = input.prior.position;
-    input.terrain.elevation(p.lon, p.lat).ok_or(MonoplotError::NoTerrain(p.lon, p.lat))?;
+    input
+        .terrain
+        .elevation(p.lon, p.lat)
+        .ok_or(MonoplotError::NoTerrain(p.lon, p.lat))?;
     let prior_frame = EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0));
     let obs = Observed::new(input.prior, input.skyline, input.solve.skyline_max_points);
     let obs_seed = Observed::new(input.prior, input.skyline, SEED_POINTS);
-    let cx = Ctx { input, opts, obs: &obs, prior_frame };
+    let cx = Ctx {
+        input,
+        opts,
+        obs: &obs,
+        prior_frame,
+    };
     let o0 = input.prior.orientation;
     let mut renders = 0usize;
     let mut nodes = 0usize;
     let anchor = cx.anchor();
 
-    let site_hp = |q: LonLatAlt, top: f64, stack: Option<Vec<f64>>, coarse: f64, o: &Orientation, margin: f64| {
+    let site_hp = |q: LonLatAlt,
+                   top: f64,
+                   stack: Option<Vec<f64>>,
+                   coarse: f64,
+                   o: &Orientation,
+                   margin: f64| {
         let ground = input.terrain.elevation(q.lon, q.lat)?;
         let origin = LonLatAlt::new(q.lon, q.lat, ground + top);
         let cam = input.prior.with_pose(origin, *o);
@@ -725,12 +827,27 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
         let base = HorizonOptions {
             bins: (input.horizon.bins as f64 / coarse).ceil() as usize,
             rel_step: input.horizon.rel_step * coarse,
-            sector: (search < 180.0).then(|| horizon::camera_sector(&cam, search.to_radians())).flatten(),
+            sector: (search < 180.0)
+                .then(|| horizon::camera_sector(&cam, search.to_radians()))
+                .flatten(),
             ..*input.horizon
         };
         let hp = match stack {
-            Some(a) => HeightPanorama::render_fast(input.terrain, q.lon, q.lat, ground, &a, input.prior.refraction_k, &base),
-            None => HeightPanorama::render(input.terrain, origin, input.prior.refraction_k, &base.reach_for_height(top)),
+            Some(a) => HeightPanorama::render_fast(
+                input.terrain,
+                q.lon,
+                q.lat,
+                ground,
+                &a,
+                input.prior.refraction_k,
+                &base,
+            ),
+            None => HeightPanorama::render(
+                input.terrain,
+                origin,
+                input.prior.refraction_k,
+                &base.reach_for_height(top),
+            ),
         };
         (!hp.is_empty()).then_some(hp)
     };
@@ -745,56 +862,73 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     // Angle misfit (rad) still taken as on the locus of two points: three click σ.
     let angle_tol = 3.0 * std::f64::consts::SQRT_2 * opts.click_px / obs.f;
     // Each site's panorama and kept seeds (in parallel), then merged in site order.
-    let per_site: Vec<Option<(HeightPanorama, Vec<(State, f64)>, usize)>> = sites(opts.sites, opts.radius_m)
-        .into_par_iter()
-        .map(|en| {
-            let q = cx.prior_frame.enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
-            let hp = site_hp(q, TOP_AGL_M, None, SITE_COARSE, &o0, input.solve.yaw_search_deg)?;
-            let mut nodes = 0usize;
-            let mut local: Vec<(State, f64)> = Vec::new();
-            {
-                let sub = opts.sub.max(1);
-                let step = spacing / sub as f64;
-                for a in 0..sub {
-                    for b in 0..sub {
-                        let c = (sub as f64 - 1.0) / 2.0;
-                        let sen = [(a as f64 - c) * step, (b as f64 - c) * step];
-                        let lv = Lv::new(&cx, &hp, &obs_seed, anchor, spacing);
-                        let g = lv.ground(sen);
-                        let heights: Vec<f64> = match opts.height {
-                            // Two points: the heights where they subtend the observed angle.
-                            HeightMode::Unknown if lv.vw2.is_some() => lv.heights_from_second(sen, g, angle_tol, step),
-                            HeightMode::Unknown => HEIGHTS_M.to_vec(),
-                            HeightMode::Ground => vec![opts.eye_height_m],
-                            HeightMode::Prior => vec![(p.alt - g).max(MIN_AGL_M + 0.1)],
-                        };
-                        for &h in &heights {
-                            let roll = lv.roll_from_second(sen, g + h).unwrap_or(o0.roll);
-                            let st = State { uv: [0.0; 2], roll, en: sen, l: l_of(h) };
-                            let z = g + h;
-                            nodes += 1;
-                            local.extend(lv.seed(st, z, &blur, &xs));
+    let per_site: Vec<Option<(HeightPanorama, Vec<(State, f64)>, usize)>> =
+        sites(opts.sites, opts.radius_m)
+            .into_par_iter()
+            .map(|en| {
+                let q = cx
+                    .prior_frame
+                    .enu_to_geodetic(&Vector3::new(en[0], en[1], 0.0));
+                let hp = site_hp(
+                    q,
+                    TOP_AGL_M,
+                    None,
+                    SITE_COARSE,
+                    &o0,
+                    input.solve.yaw_search_deg,
+                )?;
+                let mut nodes = 0usize;
+                let mut local: Vec<(State, f64)> = Vec::new();
+                {
+                    let sub = opts.sub.max(1);
+                    let step = spacing / sub as f64;
+                    for a in 0..sub {
+                        for b in 0..sub {
+                            let c = (sub as f64 - 1.0) / 2.0;
+                            let sen = [(a as f64 - c) * step, (b as f64 - c) * step];
+                            let lv = Lv::new(&cx, &hp, &obs_seed, anchor, spacing);
+                            let g = lv.ground(sen);
+                            let heights: Vec<f64> = match opts.height {
+                                // Two points: the heights where they subtend the observed angle.
+                                HeightMode::Unknown if lv.vw2.is_some() => {
+                                    lv.heights_from_second(sen, g, angle_tol, step)
+                                }
+                                HeightMode::Unknown => HEIGHTS_M.to_vec(),
+                                HeightMode::Ground => vec![opts.eye_height_m],
+                                HeightMode::Prior => vec![(p.alt - g).max(MIN_AGL_M + 0.1)],
+                            };
+                            for &h in &heights {
+                                let roll = lv.roll_from_second(sen, g + h).unwrap_or(o0.roll);
+                                let st = State {
+                                    uv: [0.0; 2],
+                                    roll,
+                                    en: sen,
+                                    l: l_of(h),
+                                };
+                                let z = g + h;
+                                nodes += 1;
+                                local.extend(lv.seed(st, z, &blur, &xs));
+                            }
                         }
                     }
                 }
-            }
-            local.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let mut kept: Vec<(State, f64)> = Vec::new();
-            for s in local {
-                if kept.len() == opts.keep_per_site {
-                    break;
+                local.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let mut kept: Vec<(State, f64)> = Vec::new();
+                for s in local {
+                    if kept.len() == opts.keep_per_site {
+                        break;
+                    }
+                    let dup = kept.iter().any(|k| {
+                        (k.0.l - s.0.l).abs() < 0.3
+                            && (k.0.en[0] - s.0.en[0]).hypot(k.0.en[1] - s.0.en[1]) < 1.0
+                    });
+                    if !dup {
+                        kept.push(s);
+                    }
                 }
-                let dup = kept.iter().any(|k| {
-                    (k.0.l - s.0.l).abs() < 0.3
-                        && (k.0.en[0] - s.0.en[0]).hypot(k.0.en[1] - s.0.en[1]) < 1.0
-                });
-                if !dup {
-                    kept.push(s);
-                }
-            }
-            Some((hp, kept, nodes))
-        })
-        .collect();
+                Some((hp, kept, nodes))
+            })
+            .collect();
     let mut hps: Vec<HeightPanorama> = Vec::new();
     let mut seeds: Vec<(usize, State, f64)> = Vec::new();
     for (hp, kept, n) in per_site.into_iter().flatten() {
@@ -828,7 +962,10 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
             if out.len() == n {
                 break;
             }
-            if out.iter().all(|k| !near(&k.pos, &c.pos, sep) || wrap(k.o.yaw - c.o.yaw).abs() > 2.0) {
+            if out
+                .iter()
+                .all(|k| !near(&k.pos, &c.pos, sep) || wrap(k.o.yaw - c.o.yaw).abs() > 2.0)
+            {
                 out.push(c);
             }
         }
@@ -836,10 +973,18 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
     };
     let mut picked = pick(cands, opts.coarse, 0.1 * spacing.min(400.0));
     for c in &opts.starts {
-        let g = input.terrain.elevation(c.position.lon, c.position.lat).unwrap_or(c.position.alt);
+        let g = input
+            .terrain
+            .elevation(c.position.lon, c.position.lat)
+            .unwrap_or(c.position.alt);
         let agl = (c.position.alt - g).max(MIN_AGL_M + 0.1);
         picked.push(Cand {
-            st: State { uv: [0.0; 2], roll: c.orientation.roll, en: [0.0; 2], l: l_of(agl) },
+            st: State {
+                uv: [0.0; 2],
+                roll: c.orientation.roll,
+                en: [0.0; 2],
+                l: l_of(agl),
+            },
             pos: c.position,
             o: c.orientation,
             agl,
@@ -855,12 +1000,23 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
         let mut c = c;
         for _ in 0..rounds {
             let top = (1.5 * c.agl).max(c.agl + 150.0);
-            let Some(hp) = site_hp(c.pos, top, Some(polish_stack(c.agl, top, 8)), coarse, &c.o, 10.0) else {
+            let Some(hp) = site_hp(
+                c.pos,
+                top,
+                Some(polish_stack(c.agl, top, 8)),
+                coarse,
+                &c.o,
+                10.0,
+            ) else {
                 return (None, renders);
             };
             renders += 1;
             let lv = Lv::new(&cx, &hp, &obs, cx.anchor(), 300.0);
-            let mut s = State { en: [0.0; 2], l: l_of(c.agl), ..c.st };
+            let mut s = State {
+                en: [0.0; 2],
+                l: l_of(c.agl),
+                ..c.st
+            };
             // The score of the pose as it arrived, on this render.
             if let Some(k) = lv.cand(s) {
                 if best.as_ref().is_none_or(|b| k.cost < b.cost) {
@@ -870,7 +1026,9 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
             for &sd in levels {
                 s = lv.solve(s, sd);
             }
-            let Some(n) = lv.cand(s) else { return (None, renders) };
+            let Some(n) = lv.cand(s) else {
+                return (None, renders);
+            };
             let moved = s.en[0].hypot(s.en[1]);
             c = n;
             if best.as_ref().is_none_or(|b| c.cost < b.cost) {
@@ -882,8 +1040,10 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
         }
         (best, renders)
     };
-    let polished: Vec<(Option<Cand>, usize)> =
-        picked.into_par_iter().map(|c| polish(c, POLISH_COARSE, &[0.5, 0.0], 2)).collect();
+    let polished: Vec<(Option<Cand>, usize)> = picked
+        .into_par_iter()
+        .map(|c| polish(c, POLISH_COARSE, &[0.5, 0.0], 2))
+        .collect();
     let mut mids: Vec<Cand> = Vec::new();
     for (c, n) in polished {
         renders += n;
@@ -909,7 +1069,12 @@ pub fn search_ctrl1(input: &Ctrl1Input<'_>, opts: &Ctrl1Options) -> Result<Ctrl1
         return Err(MonoplotError::NoTerrain(p.lon, p.lat));
     }
 
-    Ok(Ctrl1Result { places: rank(&cx, finals), renders, nodes, seeds: n_seeds })
+    Ok(Ctrl1Result {
+        places: rank(&cx, finals),
+        renders,
+        nodes,
+        seeds: n_seeds,
+    })
 }
 
 /// 4. One skyline noise level for all (the best candidate's), then the joint cost.
@@ -917,7 +1082,13 @@ fn rank(cx: &Ctx<'_>, finals: Vec<Exact>) -> Vec<Place> {
     let opts = cx.opts;
     let score = |e: &Exact| {
         e.r.iter()
-            .map(|v| if v.is_finite() { v.abs().min(SCORE_CAP_PX) } else { SCORE_CAP_PX })
+            .map(|v| {
+                if v.is_finite() {
+                    v.abs().min(SCORE_CAP_PX)
+                } else {
+                    SCORE_CAP_PX
+                }
+            })
             .sum::<f64>()
             / e.r.len().max(1) as f64
     };
@@ -932,7 +1103,16 @@ fn rank(cx: &Ctx<'_>, finals: Vec<Exact>) -> Vec<Place> {
         .map(|e| Place {
             camera: e.cam.clone(),
             agl_m: e.agl,
-            cost: joint(cx, &e.cam.position, e.agl, &e.cam.orientation, &e.r, &e.sg, sigma, neff),
+            cost: joint(
+                cx,
+                &e.cam.position,
+                e.agl,
+                &e.cam.orientation,
+                &e.r,
+                &e.sg,
+                sigma,
+                neff,
+            ),
             delta: 0.0,
             weight: 0.0,
             score_px: score(e),
@@ -942,7 +1122,9 @@ fn rank(cx: &Ctx<'_>, finals: Vec<Exact>) -> Vec<Place> {
     let mut out: Vec<Place> = Vec::new();
     for q in places {
         if out.len() < opts.max_places
-            && out.iter().all(|k| !near(&k.camera.position, &q.camera.position, opts.merge_m))
+            && out
+                .iter()
+                .all(|k| !near(&k.camera.position, &q.camera.position, opts.merge_m))
         {
             out.push(q);
         }
@@ -970,7 +1152,9 @@ pub fn horizontal_sigma_m(places: &[Place], covariance: &[[f64; 6]; 6]) -> f64 {
         .iter()
         .map(|q| q.weight * frame.geodetic_to_enu(q.camera.position).xy().norm_squared())
         .sum();
-    (covariance[3][3] + covariance[4][4] + spread).max(0.0).sqrt()
+    (covariance[3][3] + covariance[4][4] + spread)
+        .max(0.0)
+        .sqrt()
 }
 
 fn near(a: &LonLatAlt, b: &LonLatAlt, sep: f64) -> bool {
@@ -980,7 +1164,10 @@ fn near(a: &LonLatAlt, b: &LonLatAlt, sep: f64) -> bool {
 
 /// Residuals of a camera against an exact full-resolution skyline render.
 fn exact(cx: &Ctx<'_>, c: &Cand, _opts: &Ctrl1Options) -> Option<Exact> {
-    let cam = cx.input.prior.with_pose(c.pos, Orientation::new(c.o.yaw.rem_euclid(360.0), c.o.pitch, c.o.roll));
+    let cam = cx.input.prior.with_pose(
+        c.pos,
+        Orientation::new(c.o.yaw.rem_euclid(360.0), c.o.pitch, c.o.roll),
+    );
     exact_camera(cx, cam, c.agl)
 }
 
@@ -990,7 +1177,8 @@ fn exact_camera(cx: &Ctx<'_>, cam: Camera, agl: f64) -> Option<Exact> {
         sector: horizon::camera_sector(&cam, 8f64.to_radians()),
         ..i.horizon.reach_for_height(agl)
     };
-    let pano = crate::skyline_fast::render_skyline(i.terrain, cam.position, i.prior.refraction_k, &h);
+    let pano =
+        crate::skyline_fast::render_skyline(i.terrain, cam.position, i.prior.refraction_k, &h);
     let hp = HeightPanorama::from_skylines(std::slice::from_ref(&pano));
     let lv = Lv::new(cx, &hp, cx.obs, cx.anchor(), 1.0);
     let (r, sg) = lv.normal(&cam.orientation, [0.0; 2], cam.position.alt);
@@ -999,23 +1187,45 @@ fn exact_camera(cx: &Ctx<'_>, cam: Camera, agl: f64) -> Option<Exact> {
 
 /// Polishes each of `cams` to its local optimum of the joint cost and ranks them against
 /// each other (same σ, same resolution), in input order: an audit of estimate against truth.
-pub fn compare_joint(input: &Ctrl1Input<'_>, opts: &Ctrl1Options, cams: &[Camera]) -> Vec<Option<Place>> {
+pub fn compare_joint(
+    input: &Ctrl1Input<'_>,
+    opts: &Ctrl1Options,
+    cams: &[Camera],
+) -> Vec<Option<Place>> {
     let one: Vec<Option<Place>> = cams
         .iter()
         .map(|c| {
-            let o = Ctrl1Options { sites: 0, solves: 0, starts: vec![c.clone()], max_places: 1, ..opts.clone() };
+            let o = Ctrl1Options {
+                sites: 0,
+                solves: 0,
+                starts: vec![c.clone()],
+                max_places: 1,
+                ..opts.clone()
+            };
             search_ctrl1(input, &o).ok()?.places.into_iter().next()
         })
         .collect();
     // Re-rank with one noise level.
     let obs = Observed::new(input.prior, input.skyline, input.solve.skyline_max_points);
     let p = input.prior.position;
-    let cx = Ctx { input, opts, obs: &obs, prior_frame: EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0)) };
+    let cx = Ctx {
+        input,
+        opts,
+        obs: &obs,
+        prior_frame: EnuFrame::new(LonLatAlt::new(p.lon, p.lat, 0.0)),
+    };
     let ex: Vec<Option<Exact>> = one
         .iter()
-        .map(|q| q.as_ref().and_then(|q| exact_camera(&cx, q.camera.clone(), q.agl_m)))
+        .map(|q| {
+            q.as_ref()
+                .and_then(|q| exact_camera(&cx, q.camera.clone(), q.agl_m))
+        })
         .collect();
-    let Some(first) = ex.iter().flatten().min_by(|a, b| residual_sigma(&a.r).total_cmp(&residual_sigma(&b.r))) else {
+    let Some(first) = ex
+        .iter()
+        .flatten()
+        .min_by(|a, b| residual_sigma(&a.r).total_cmp(&residual_sigma(&b.r)))
+    else {
         return one;
     };
     let sigma = residual_sigma(&first.r).max(FLOOR_SIGMA_PX);
@@ -1024,7 +1234,16 @@ pub fn compare_joint(input: &Ctrl1Input<'_>, opts: &Ctrl1Options, cams: &[Camera
         .zip(&ex)
         .map(|(q, e)| {
             let (mut q, e) = (q?, e.as_ref()?);
-            q.cost = joint(&cx, &e.cam.position, e.agl, &e.cam.orientation, &e.r, &e.sg, sigma, neff);
+            q.cost = joint(
+                &cx,
+                &e.cam.position,
+                e.agl,
+                &e.cam.orientation,
+                &e.r,
+                &e.sg,
+                sigma,
+                neff,
+            );
             Some(q)
         })
         .collect()
@@ -1064,7 +1283,12 @@ mod tests {
             1024,
             684,
         );
-        let pano = Panorama::render(&t, cam.position, cam.refraction_k, &HorizonOptions::for_camera(&cam));
+        let pano = Panorama::render(
+            &t,
+            cam.position,
+            cam.refraction_k,
+            &HorizonOptions::for_camera(&cam),
+        );
         let sky = (0..1024)
             .step_by(8)
             .filter_map(|x| Some([x as f64 + 0.5, skyline_row(&cam, &pano, x as f64 + 0.5)?]))
@@ -1075,20 +1299,41 @@ mod tests {
                 let (lon, lat) = cam.sphere().destination(0.75, 100.0 * k as f64);
                 LonLatAlt::new(lon, lat, t.elevation(lon, lat).unwrap())
             })
-            .find(|w| cam.project(*w).is_some_and(|p| cam.in_frame(p)) && occlusion_px(&t, &cam, *w, 0.0) == 0.0)
+            .find(|w| {
+                cam.project(*w).is_some_and(|p| cam.in_frame(p))
+                    && occlusion_px(&t, &cam, *w, 0.0) == 0.0
+            })
             .unwrap();
         let px = cam.project(world).unwrap();
-        (t, cam, sky, ControlPoint { px, world, map_sigma_m: 0.0 })
+        (
+            t,
+            cam,
+            sky,
+            ControlPoint {
+                px,
+                world,
+                map_sigma_m: 0.0,
+            },
+        )
     }
 
     fn quick() -> Ctrl1Options {
-        Ctrl1Options { sites: 13, sub: 3, solves: 40, coarse: 6, full: 2, ..Ctrl1Options::default() }
+        Ctrl1Options {
+            sites: 13,
+            sub: 3,
+            solves: 40,
+            coarse: 6,
+            full: 2,
+            ..Ctrl1Options::default()
+        }
     }
 
     /// `f` on the scene's problem: prior 700 m away at eye height, yaw 15 degrees off.
     fn with_input<T>(f: impl FnOnce(&Ctrl1Input<'_>, &Camera) -> T) -> T {
         let (t, cam, sky, p) = scene();
-        let q = cam.frame().enu_to_geodetic(&Vector3::new(500.0, -500.0, 0.0));
+        let q = cam
+            .frame()
+            .enu_to_geodetic(&Vector3::new(500.0, -500.0, 0.0));
         let prior = cam.with_pose(
             LonLatAlt::new(q.lon, q.lat, t.elevation(q.lon, q.lat).unwrap() + 1.6),
             Orientation::new(55.0, 0.0, 0.0),
@@ -1123,7 +1368,9 @@ mod tests {
         use crate::solve::{Correspondence, PosePrior};
         use geo_util::ZeroGeoid;
         let (t, cam, sky, p) = scene();
-        let q = cam.frame().enu_to_geodetic(&Vector3::new(500.0, -500.0, 0.0));
+        let q = cam
+            .frame()
+            .enu_to_geodetic(&Vector3::new(500.0, -500.0, 0.0));
         let prior = PosePrior {
             lat: q.lat,
             lon: q.lon,
@@ -1146,7 +1393,13 @@ mod tests {
         .unwrap();
         s.set_skyline(sky);
         let w = p.world;
-        s.add_correspondences(&[Correspondence::PixelToLonLatAlt { px: p.px, lon: w.lon, lat: w.lat, alt: w.alt, map_sigma_m: 0.0 }]);
+        s.add_correspondences(&[Correspondence::PixelToLonLatAlt {
+            px: p.px,
+            lon: w.lon,
+            lat: w.lat,
+            alt: w.alt,
+            map_sigma_m: 0.0,
+        }]);
         let r = s.search_ctrl1(&quick()).unwrap();
         let solved = s.solution().unwrap();
         let best = &r.places[0].camera;
@@ -1157,14 +1410,21 @@ mod tests {
         assert!(solved.quality.reprojection_rms_px.unwrap() < 3.0);
         assert!(solved.quality.skyline_points > 0);
         // The position is free in the covariance, bounded by the data and the prior.
-        assert!((3..6).all(|i| solved.covariance[i][i] > 0.0 && solved.covariance[i][i].is_finite()));
+        assert!(
+            (3..6).all(|i| solved.covariance[i][i] > 0.0 && solved.covariance[i][i].is_finite())
+        );
         // The point fits within its σ; the same pixel on a map point 300 m away does not.
         let m = s.point_misfits();
         assert_eq!(m.len(), 1);
         assert!(m[0].0 < 3.0 * m[0].1, "{m:?}");
         let (lon, lat) = cam.sphere().destination(0.0, 300.0);
         s.clear_correspondences();
-        s.add_correspondences(&[Correspondence::PixelToLonLat { px: p.px, lon, lat, map_sigma_m: 0.0 }]);
+        s.add_correspondences(&[Correspondence::PixelToLonLat {
+            px: p.px,
+            lon,
+            lat,
+            map_sigma_m: 0.0,
+        }]);
         let m = s.point_misfits();
         assert!(m[0].0 > 5.0 * m[0].1, "{m:?}");
     }
@@ -1175,18 +1435,38 @@ mod tests {
     #[ignore = "known failure: 66 m off, a flat joint cost"]
     fn skyline_point_recovers_a_camera_700_m_away() {
         with_input(|input, cam| {
-            let pano = Panorama::render(input.terrain, cam.position, cam.refraction_k, &HorizonOptions::for_camera(cam));
+            let pano = Panorama::render(
+                input.terrain,
+                cam.position,
+                cam.refraction_k,
+                &HorizonOptions::for_camera(cam),
+            );
             let r = pano.skyline().into_iter().find(|r| r.az > 0.7).unwrap();
             let (lon, lat) = cam.sphere().destination(r.az, r.d);
             let world = LonLatAlt::new(lon, lat, input.terrain.elevation(lon, lat).unwrap());
-            let point = ControlPoint { px: cam.project(world).unwrap(), world, map_sigma_m: 0.0 };
+            let point = ControlPoint {
+                px: cam.project(world).unwrap(),
+                world,
+                map_sigma_m: 0.0,
+            };
             let points = [point];
-            let input = Ctrl1Input { points: &points, ..*input };
-            let opts = Ctrl1Options { sites: 19, ..Ctrl1Options::default() };
+            let input = Ctrl1Input {
+                points: &points,
+                ..*input
+            };
+            let opts = Ctrl1Options {
+                sites: 19,
+                ..Ctrl1Options::default()
+            };
             let b = search_ctrl1(&input, &opts).unwrap().places.remove(0);
             let q = compare_joint(&input, &opts, &[b.camera.clone(), cam.clone()]);
             for q in q.iter().flatten() {
-                eprintln!("{:.3} {:?} {:?}", q.cost.total(), q.cost, cam.frame().geodetic_to_enu(q.camera.position));
+                eprintln!(
+                    "{:.3} {:?} {:?}",
+                    q.cost.total(),
+                    q.cost,
+                    cam.frame().geodetic_to_enu(q.camera.position)
+                );
             }
             eprintln!("point at {:.0} m", r.d);
             let d = cam.frame().geodetic_to_enu(b.camera.position);
@@ -1203,10 +1483,23 @@ mod tests {
                     let (lon, lat) = cam.sphere().destination(0.45, 120.0 * k as f64);
                     LonLatAlt::new(lon, lat, t.elevation(lon, lat).unwrap())
                 })
-                .find(|w| cam.project(*w).is_some_and(|p| cam.in_frame(p)) && occlusion_px(t, cam, *w, 0.0) == 0.0)
+                .find(|w| {
+                    cam.project(*w).is_some_and(|p| cam.in_frame(p))
+                        && occlusion_px(t, cam, *w, 0.0) == 0.0
+                })
                 .unwrap();
-            let points = [input.points[0], ControlPoint { px: cam.project(second).unwrap(), world: second, map_sigma_m: 0.0 }];
-            let input = Ctrl1Input { points: &points, ..*input };
+            let points = [
+                input.points[0],
+                ControlPoint {
+                    px: cam.project(second).unwrap(),
+                    world: second,
+                    map_sigma_m: 0.0,
+                },
+            ];
+            let input = Ctrl1Input {
+                points: &points,
+                ..*input
+            };
             let r = search_ctrl1(&input, &quick()).unwrap();
             let b = &r.places[0];
             let d = cam.frame().geodetic_to_enu(b.camera.position);
@@ -1222,7 +1515,10 @@ mod tests {
         with_input(|input, _| {
             let r = search_ctrl1(input, &quick()).unwrap();
             assert!(r.places[0].score_px < 1.0, "{}", r.places[0].score_px);
-            assert!(r.places.windows(2).all(|w| w[0].cost.total() <= w[1].cost.total()));
+            assert!(r
+                .places
+                .windows(2)
+                .all(|w| w[0].cost.total() <= w[1].cost.total()));
             assert!((r.places.iter().map(|q| q.weight).sum::<f64>() - 1.0).abs() < 1e-9);
         });
     }
@@ -1230,24 +1526,42 @@ mod tests {
     #[test]
     fn joint_cost_prefers_the_true_place_to_a_distant_fit() {
         with_input(|input, cam| {
-            let far = cam.frame().enu_to_geodetic(&Vector3::new(1500.0, 900.0, 0.0));
+            let far = cam
+                .frame()
+                .enu_to_geodetic(&Vector3::new(1500.0, 900.0, 0.0));
             let g = input.terrain.elevation(far.lon, far.lat).unwrap();
             let far = cam.with_pose(LonLatAlt::new(far.lon, far.lat, g + 60.0), cam.orientation);
             let q = compare_joint(input, &quick(), &[far, cam.clone()]);
             let (a, b) = (q[0].as_ref().unwrap(), q[1].as_ref().unwrap());
-            assert!(b.cost.total() + 10.0 < a.cost.total(), "{:?} {:?}", b.cost, a.cost);
+            assert!(
+                b.cost.total() + 10.0 < a.cost.total(),
+                "{:?} {:?}",
+                b.cost,
+                a.cost
+            );
         });
     }
 
     #[test]
     fn site_and_solve_counts_grow_with_the_area_beyond_2500_m() {
         let d = Ctrl1Options::default();
-        let o = scaled_to_radius(&Ctrl1Options { radius_m: 1500.0, ..d.clone() });
+        let o = scaled_to_radius(&Ctrl1Options {
+            radius_m: 1500.0,
+            ..d.clone()
+        });
         assert_eq!((o.sites, o.solves), (d.sites, d.solves));
-        let o = scaled_to_radius(&Ctrl1Options { radius_m: 5000.0, ..d.clone() });
+        let o = scaled_to_radius(&Ctrl1Options {
+            radius_m: 5000.0,
+            ..d.clone()
+        });
         assert_eq!((o.sites, o.solves), (145, 477));
         // A rerun that only polishes stays one.
-        let o = scaled_to_radius(&Ctrl1Options { radius_m: 5000.0, sites: 0, solves: 0, ..d });
+        let o = scaled_to_radius(&Ctrl1Options {
+            radius_m: 5000.0,
+            sites: 0,
+            solves: 0,
+            ..d
+        });
         assert_eq!((o.sites, o.solves), (0, 0));
     }
 
@@ -1274,7 +1588,9 @@ mod tests {
     fn neff_is_one_for_white_noise_and_small_for_smooth_residuals() {
         let mut x = 1u64;
         let mut rnd = || {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (x >> 11) as f64 / (1u64 << 53) as f64 - 0.5
         };
         let white: Vec<f64> = (0..400).map(|_| rnd()).collect();

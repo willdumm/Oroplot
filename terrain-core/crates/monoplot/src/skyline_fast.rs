@@ -146,8 +146,7 @@ impl Bin<'_> {
     fn may_beat(&self, bound: f64, lo: usize, hi: usize) -> bool {
         let (da, db) = (self.dist.d[lo], self.dist.d[hi]);
         self.views.iter().any(|v| {
-            lo < v.n
-                && (v.best.is_none() || bound + BOUND_SLACK_M >= self.ray_floor(v, da, db))
+            lo < v.n && (v.best.is_none() || bound + BOUND_SLACK_M >= self.ray_floor(v, da, db))
         })
     }
 }
@@ -349,7 +348,12 @@ pub fn render_skylines(
     // Samples within each view's reach (the full renderer marches while d <= max_dist).
     let marched: Vec<(f64, usize)> = views
         .iter()
-        .map(|&(alt, max_dist)| (alt, dist.d[..dist.len()].partition_point(|&d| d <= max_dist)))
+        .map(|&(alt, max_dist)| {
+            (
+                alt,
+                dist.d[..dist.len()].partition_point(|&d| d <= max_dist),
+            )
+        })
         .collect();
     let bins = opts.bins;
     let chunks = bins.div_ceil(CHUNK_BINS);
@@ -472,7 +476,10 @@ mod tests {
         fn tile_size(&self) -> u32 {
             self.0.tile_size()
         }
-        fn fetch(&self, id: terrain::TileId) -> Result<Option<terrain::ElevationTile>, terrain::TerrainError> {
+        fn fetch(
+            &self,
+            id: terrain::TileId,
+        ) -> Result<Option<terrain::ElevationTile>, terrain::TerrainError> {
             if id.z >= 11 && (id.x + 2 * id.y) % 3 == 0 {
                 return Ok(None);
             }
@@ -509,7 +516,8 @@ mod tests {
             }
             // Bounding the holes at the zoom the samples fall back to keeps the work near
             // that of full coverage (without it, about 4.5 times as many samples).
-            let (_, whole) = render_skyline_stats(&range_terrain(), origin, DEFAULT_REFRACTION_K, &opts);
+            let (_, whole) =
+                render_skyline_stats(&range_terrain(), origin, DEFAULT_REFRACTION_K, &opts);
             assert!(
                 stats.samples < whole.samples * 3 / 2,
                 "agl {agl}: {stats:?} with holes, {whole:?} without"
@@ -526,7 +534,12 @@ mod tests {
             sector: Some((1.0, 0.3)),
             ..HorizonOptions::default()
         };
-        let p = render_skyline(&t, LonLatAlt::new(8.0, 46.0, alt), DEFAULT_REFRACTION_K, &opts);
+        let p = render_skyline(
+            &t,
+            LonLatAlt::new(8.0, 46.0, alt),
+            DEFAULT_REFRACTION_K,
+            &opts,
+        );
         assert!(p.skyline_el(1.0).is_some());
         assert!(p.profile(p.bins / 2 + 100).is_empty());
         assert_eq!(p.skyline().len(), p.ridges().len());

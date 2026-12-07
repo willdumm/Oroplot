@@ -79,7 +79,12 @@ fn recover(east: f64, north: f64, agl: f64, search_height: bool) -> (f64, f64, C
     for tr in best.iter().take(8) {
         println!(
             "  ({:6.0},{:6.0}) {:6.1} m -> ({:6.0},{:6.0}) {:6.1} m  {:6.2} px",
-            tr.start_en_m[0], tr.start_en_m[1], tr.start_agl_m, tr.en_m[0], tr.en_m[1], tr.agl_m,
+            tr.start_en_m[0],
+            tr.start_en_m[1],
+            tr.start_agl_m,
+            tr.en_m[0],
+            tr.en_m[1],
+            tr.agl_m,
             tr.score_px
         );
     }
@@ -112,10 +117,18 @@ fn trial_cost() {
     let sector = monoplot::horizon::camera_sector(&cam, 28f64.to_radians());
     let skyline: Vec<[f64; 2]> = {
         let pano = Panorama::render(&t, cam.position, cam.refraction_k, &full);
-        (0..W).step_by(8).filter_map(|x| skyline_row(&cam, &pano, x as f64 + 0.5).map(|y| [x as f64 + 0.5, y])).collect()
+        (0..W)
+            .step_by(8)
+            .filter_map(|x| skyline_row(&cam, &pano, x as f64 + 0.5).map(|y| [x as f64 + 0.5, y]))
+            .collect()
     };
     for coarse in [1.0, 3.0, 6.0, 12.0] {
-        let opts = HorizonOptions { bins: (3600.0 / coarse) as usize, rel_step: full.rel_step * coarse, sector, ..full };
+        let opts = HorizonOptions {
+            bins: (3600.0 / coarse) as usize,
+            rel_step: full.rel_step * coarse,
+            sector,
+            ..full
+        };
         let s = Instant::now();
         let n = 5;
         let mut pano = None;
@@ -124,10 +137,26 @@ fn trial_cost() {
         }
         let render_ms = s.elapsed().as_secs_f64() * 1e3 / n as f64;
         let s = Instant::now();
-        let solve_opts = SolveOptions { pitch_search_deg: 35.0, ..SolveOptions::default() };
+        let solve_opts = SolveOptions {
+            pitch_search_deg: 35.0,
+            ..SolveOptions::default()
+        };
         for _ in 0..n {
-            solve(&SolveInput { prior: &cam, sigma: PoseSigma::default(), control: &[], skyline: &skyline, panorama: pano.as_ref() }, None, &solve_opts);
+            solve(
+                &SolveInput {
+                    prior: &cam,
+                    sigma: PoseSigma::default(),
+                    control: &[],
+                    skyline: &skyline,
+                    panorama: pano.as_ref(),
+                },
+                None,
+                &solve_opts,
+            );
         }
-        println!("coarse {coarse}: render {render_ms:.1} ms, solve {:.1} ms", s.elapsed().as_secs_f64() * 1e3 / n as f64);
+        println!(
+            "coarse {coarse}: render {render_ms:.1} ms, solve {:.1} ms",
+            s.elapsed().as_secs_f64() * 1e3 / n as f64
+        );
     }
 }

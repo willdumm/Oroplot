@@ -68,7 +68,10 @@ pub fn grid(radius: f64) -> Vec<[f64; 2]> {
     for r in -GRID_RINGS..=GRID_RINGS {
         for q in -GRID_RINGS..=GRID_RINGS {
             if (q + r).abs() <= GRID_RINGS {
-                pts.push([s * (q as f64 + 0.5 * r as f64), s * r as f64 * 0.75f64.sqrt()]);
+                pts.push([
+                    s * (q as f64 + 0.5 * r as f64),
+                    s * r as f64 * 0.75f64.sqrt(),
+                ]);
             }
         }
     }
@@ -147,7 +150,12 @@ pub fn search_location(
     // Each candidate is re-rendered where it settled at the polish resolution (so that the
     // candidates' scores compare) and polished there; only the winner goes to full resolution.
     let mut polish = |fit: Fit, coarse: f64| -> Fit {
-        let start = run(fit.solved.camera.position, fit.agl, Some(&fit.solved), coarse);
+        let start = run(
+            fit.solved.camera.position,
+            fit.agl,
+            Some(&fit.solved),
+            coarse,
+        );
         let Some(mut fit) = start else { return fit };
         for _ in 0..POLISH_ROUNDS {
             let (a, b) = (en(fit.solved.camera.position), en(fit.rendered));
@@ -156,7 +164,12 @@ pub fn search_location(
             {
                 break;
             }
-            match run(fit.solved.camera.position, fit.agl, Some(&fit.solved), coarse) {
+            match run(
+                fit.solved.camera.position,
+                fit.agl,
+                Some(&fit.solved),
+                coarse,
+            ) {
                 Some(next) if next.score <= fit.score => fit = next,
                 _ => break,
             }

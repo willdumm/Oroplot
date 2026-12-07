@@ -127,6 +127,8 @@ fn minimize_with(
     let mut converged = false;
     let mut iterations = 0;
     let mut j = jac(&x, &r);
+    // Whether `j` is the Jacobian at `x`: only a step that also ends the loop leaves it stale.
+    let mut fresh = true;
     while iterations < opts.max_iters {
         iterations += 1;
         let jtj = j.transpose() * &j;
@@ -154,6 +156,7 @@ fn minimize_with(
                 c = cn;
                 lambda = (lambda / 3.0).max(1e-12);
                 improved = true;
+                fresh = false;
                 converged = rel < opts.rel_tol;
                 break;
             }
@@ -167,8 +170,9 @@ fn minimize_with(
             break;
         }
         j = jac(&x, &r);
+        fresh = true;
     }
-    let jacobian = jac(&x, &r);
+    let jacobian = if fresh { j } else { jac(&x, &r) };
     LmOutcome {
         x,
         cost: c,
