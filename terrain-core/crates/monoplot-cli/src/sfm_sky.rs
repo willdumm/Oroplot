@@ -327,6 +327,11 @@ impl Raw {
     /// `r.n_points`. Otherwise a pose that sees less skyline, or keeps fewer points, pays
     /// less (IMG_7293-7294: a turn predicting no skyline at all scored best).
     pub(crate) fn score(&self, r: &Noise) -> f64 {
+        self.dem_score(r) + self.sky_score(r) + self.focal_cost
+    }
+
+    /// The point and prior part of `score`: the fit priced as if it had no skyline.
+    pub(crate) fn dem_score(&self, r: &Noise) -> f64 {
         let n = self.d.len().max(1) as f64;
         let (sp, tp) = r.point;
         let c2 = self.c * self.c;
@@ -337,6 +342,10 @@ impl Raw {
             .sum::<f64>()
             * c2
             / (2.0 * tp);
+        (pts + 0.5 * self.prior2) / n
+    }
+
+    fn sky_score(&self, r: &Noise) -> f64 {
         let mut sky = 0.0;
         for ((fr, &(s, t)), &cols) in self.frames.iter().zip(&r.frames).zip(&r.cols) {
             let gate = (5.0 * s).max(GATE_MIN_PX);
@@ -352,7 +361,7 @@ impl Raw {
                     };
             }
         }
-        (pts + 0.5 * self.prior2) / n + sky / r.n_points.max(1) as f64 + self.focal_cost
+        sky / r.n_points.max(1) as f64
     }
 }
 
