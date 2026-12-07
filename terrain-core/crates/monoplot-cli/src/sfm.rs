@@ -16,9 +16,9 @@
 use crate::common::{parse_lonlat, write_json, Res, TerrainArgs};
 use clap::Args as ClapArgs;
 use geo_util::{EnuFrame, LonLatAlt};
-use monoplot::lm::{minimize, LmOptions};
+use monoplot::lm::{minimize_analytic, LmOptions};
 use monoplot::{CameraParams, Distortion, Intrinsics, Orientation};
-use nalgebra::{DVector, Matrix3, Quaternion, UnitQuaternion, Vector3};
+use nalgebra::{DMatrix, DVector, Matrix3, Quaternion, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::fs;
@@ -632,6 +632,27 @@ impl Grid {
         let b = z[i + self.n] as f64 * (1.0 - fx) + z[i + self.n + 1] as f64 * fx;
         Some(a * (1.0 - fy) + b * fy)
     }
+
+    /// [`Self::at`] and its gradient (∂h/∂e, ∂h/∂n) within the same cell.
+    #[inline]
+    pub(crate) fn at_grad(&self, e: f64, nn: f64) -> Option<(f64, f64, f64)> {
+        let x = (e + self.half) / self.step;
+        let y = (nn + self.half) / self.step;
+        let last = (self.n - 1) as f64;
+        if !(x >= 0.0 && y >= 0.0 && x < last && y < last) {
+            return None;
+        }
+        let (ix, iy) = (x as usize, y as usize);
+        let (fx, fy) = (x - ix as f64, y - iy as f64);
+        let i = iy * self.n + ix;
+        let z = &self.z;
+        let (z00, z10) = (z[i] as f64, z[i + 1] as f64);
+        let (z01, z11) = (z[i + self.n] as f64, z[i + self.n + 1] as f64);
+        let a = z00 * (1.0 - fx) + z10 * fx;
+        let b = z01 * (1.0 - fx) + z11 * fx;
+        let de = ((z10 - z00) * (1.0 - fy) + (z11 - z01) * fy) / self.step;
+        Some((a * (1.0 - fy) + b * fy, de, (b - a) / self.step))
+    }
 }
 
 // ---------------------------------------------------------------- the fit
@@ -856,6 +877,16 @@ pub(crate) fn cauchy(r: f64, c: f64) -> f64 {
     r.signum() * c * (1.0 + (r / c).powi(2)).ln().sqrt()
 }
 
+/// d cauchy(r, c) / dr.
+#[inline]
+fn cauchy_slope(r: f64, c: f64) -> f64 {
+    let u = r / c;
+    if u.abs() < 1e-6 {
+        return 1.0;
+    }
+    u.abs() / ((1.0 + u * u) * (u * u).ln_1p().sqrt())
+}
+
 pub(crate) const OUTSIDE: f64 = 500.0;
 /// Cameras must clear the terrain by this much (m).
 const CLEARANCE: f64 = 50.0;
@@ -893,7 +924,6 @@ pub(crate) fn residuals(
     phi: &[f64],
 ) -> DVector<f64> {
     let pose = b.posed(x);
-    let m = pose.m;
     let mut r = Vec::with_capacity(pts.len() + b.cams.len());
     for (pt, f) in pts.iter().zip(phi) {
         let q = pose.place(&pt.p);
@@ -902,6 +932,21 @@ pub(crate) fn residuals(
             .map_or(OUTSIDE, |h| (q.z - h) * b.posed_weight(&pose, &pt.p) / f);
         r.push(cauchy(d, c));
     }
+    other_rows(b, g, x, c, &pose, pts.len(), &mut r);
+    DVector::from_vec(r)
+}
+
+/// The rows of [`residuals`] after the points': camera clearance, priors and barriers.
+fn other_rows(
+    b: &Block,
+    g: &Grid,
+    x: &[f64],
+    c: f64,
+    pose: &Posed,
+    n_pts: usize,
+    r: &mut Vec<f64>,
+) {
+    let m = pose.m;
     for p in &b.cams {
         let q = pose.place(p);
         let short = g
@@ -910,13 +955,13 @@ pub(crate) fn residuals(
         r.push(short / 5.0);
     }
     // Barriers: without them the cost is minimised by shrinking the block onto the surface.
-    let w = (pts.len() as f64).sqrt() * c;
+    let w = (n_pts as f64).sqrt() * c;
     let out_of =
         |v: f64, (lo, hi): (f64, f64), unit: f64| ((lo - v).max(0.0) + (v - hi).max(0.0)) / unit;
     if let Some(gp) = &b.gps {
         // Scaled by √N like the barriers, so each term's share of the per-point cost is
         // ½ w² ln(1 + (misfit/σ)²) whatever the number of points.
-        let k = (pts.len() as f64).sqrt() * gp.weight;
+        let k = (n_pts as f64).sqrt() * gp.weight;
         r.push(k * cauchy(x[4] / gp.sigma, 1.0));
         r.push(k * cauchy(x[5] / gp.sigma, 1.0));
         let tail = |u: f64| {
@@ -938,7 +983,7 @@ pub(crate) fn residuals(
         }
     }
     if let Some(gp) = &b.gravity {
-        let k = (pts.len() as f64).sqrt() * gp.weight;
+        let k = (n_pts as f64).sqrt() * gp.weight;
         for [a1, a2] in gp.misfits(&m) {
             r.push(k * cauchy(a1 / gp.sigma, 1.0));
             r.push(k * cauchy(a2 / gp.sigma, 1.0));
@@ -954,7 +999,57 @@ pub(crate) fn residuals(
             1.0,
         ),
     );
-    DVector::from_vec(r)
+}
+
+/// Jacobian of [`residuals`]: analytic in the point rows (the bilinear terrain gradient of
+/// the cell each point falls in), forward differences with `steps` in the few other rows.
+pub(crate) fn residuals_jacobian(
+    b: &Block,
+    g: &Grid,
+    x: &[f64],
+    c: f64,
+    pts: &[Pt3],
+    phi: &[f64],
+    steps: &[f64],
+) -> DMatrix<f64> {
+    let pose = b.posed(x);
+    let partials = Orientation::new(x[0], x[1], x[2]).enu_from_cam_partials();
+    let deg = std::f64::consts::PI / 180.0;
+    let dm = partials.map(|p| pose.scale * deg * p * b.model.frames[0].r);
+    let mut rest = Vec::new();
+    other_rows(b, g, x, c, &pose, pts.len(), &mut rest);
+    let mut j = DMatrix::zeros(pts.len() + rest.len(), 7);
+    for (i, (pt, f)) in pts.iter().zip(phi).enumerate() {
+        let smv = pose.scale * (pose.m * pt.p);
+        let q = smv + pose.shift;
+        let Some((h, he, hn)) = g.at_grad(q.x, q.y) else {
+            continue;
+        };
+        let wf = b.posed_weight(&pose, &pt.p) / f;
+        let d = (q.z - h) * wf;
+        let k = cauchy_slope(d, c) * wf;
+        let slope = |u: Vector3<f64>| u.z - he * u.x - hn * u.y;
+        for a in 0..3 {
+            j[(i, a)] = k * slope(dm[a] * pt.p);
+        }
+        // The distance weight scales as 1/scale.
+        j[(i, 3)] = k * slope(smv) - cauchy_slope(d, c) * d;
+        j[(i, 4)] = -k * he;
+        j[(i, 5)] = -k * hn;
+        j[(i, 6)] = k;
+    }
+    let n = pts.len();
+    let mut xp = x.to_vec();
+    for (a, step) in steps.iter().enumerate() {
+        xp[a] = x[a] + step;
+        let mut moved = Vec::with_capacity(rest.len());
+        other_rows(b, g, &xp, c, &b.posed(&xp), n, &mut moved);
+        for (row, (p, r0)) in moved.iter().zip(&rest).enumerate() {
+            j[(n + row, a)] = (p - r0) / step;
+        }
+        xp[a] = x[a];
+    }
+    j
 }
 
 #[derive(Serialize, Clone)]
@@ -1403,12 +1498,23 @@ pub fn run(mut a: Args) -> Res<()> {
                     let mut cost = f64::INFINITY;
                     for (sigma, g) in &levels[..2] {
                         let phi = block.inflation(g, &x, &quick_pts);
-                        let out = minimize(
+                        let c = sigma / 2.0;
+                        let out = minimize_analytic(
                             |v: &DVector<f64>| {
-                                residuals(&block, g, v.as_slice(), sigma / 2.0, &quick_pts, &phi)
+                                residuals(&block, g, v.as_slice(), c, &quick_pts, &phi)
+                            },
+                            |v: &DVector<f64>| {
+                                residuals_jacobian(
+                                    &block,
+                                    g,
+                                    v.as_slice(),
+                                    c,
+                                    &quick_pts,
+                                    &phi,
+                                    &steps,
+                                )
                             },
                             DVector::from_column_slice(&x),
-                            &steps,
                             &quick_opts,
                         );
                         x.copy_from_slice(out.x.as_slice());
@@ -1507,12 +1613,22 @@ pub fn run(mut a: Args) -> Res<()> {
                     for (sigma, g) in lvls {
                         let c = (sigma / 2.0).max(8.0);
                         let phi = block.inflation(g, &x, &fit_pts);
-                        let out = minimize(
+                        let out = minimize_analytic(
                             |v: &DVector<f64>| {
                                 residuals(&block, g, v.as_slice(), c, &fit_pts, &phi)
                             },
+                            |v: &DVector<f64>| {
+                                residuals_jacobian(
+                                    &block,
+                                    g,
+                                    v.as_slice(),
+                                    c,
+                                    &fit_pts,
+                                    &phi,
+                                    &steps,
+                                )
+                            },
                             DVector::from_column_slice(&x),
-                            &steps,
                             &opts,
                         );
                         x.copy_from_slice(out.x.as_slice());
@@ -1883,5 +1999,86 @@ mod tests {
         assert!(gp.worst_deg(&Orientation::new(200.0, -15.0, 3.0).enu_from_cam()) < 1e-9);
         let off = gp.worst_deg(&Orientation::new(30.0, -20.0, 3.0).enu_from_cam());
         assert!((off - 5.0).abs() < 1e-3, "{off}");
+    }
+
+    #[test]
+    fn residuals_jacobian_matches_central_differences() {
+        // Smooth hills on a 10 m grid.
+        let (half, step) = (5000.0, 10.0);
+        let n = (2.0 * half / step) as usize + 1;
+        let hill = |e: f64, nn: f64| 300.0 + 120.0 * (e / 700.0).sin() * (nn / 500.0).cos();
+        let z = (0..n * n)
+            .map(|k| hill(-half + (k % n) as f64 * step, -half + (k / n) as f64 * step) as f32)
+            .collect();
+        let g = Grid { half, step, n, z };
+        let camera = ColmapCamera {
+            width: 100,
+            height: 100,
+            f: 100.0,
+            cx: 50.0,
+            cy: 50.0,
+            k1: 0.0,
+        };
+        let r0 = UnitQuaternion::from_euler_angles(0.3, -0.2, 0.1)
+            .to_rotation_matrix()
+            .into_inner();
+        let model = Model {
+            camera: camera.clone(),
+            frames: vec![Frame {
+                name: "f".into(),
+                camera,
+                r: r0,
+                centre: Vector3::zeros(),
+            }],
+            extras: Vec::new(),
+            points: Vec::new(),
+            point_info: Vec::new(),
+        };
+        let x = [40.0, -20.0, 5.0, 0.3, 120.0, -80.0, 900.0];
+        let mut b = Block {
+            model: &model,
+            ln_scale: (-1.0, 1.0),
+            yaw: (-180.0, 180.0),
+            path_centre: Vector3::zeros(),
+            median_dist: 1500.0,
+            pts: Vec::new(),
+            cams: vec![Vector3::zeros(), Vector3::new(30.0, 0.0, 0.0)],
+            gps: None,
+            gravity: None,
+            hold_pitch: None,
+        };
+        // Ground points a few metres off the hills, expressed in the model frame at pose x.
+        let pose = b.posed(&x);
+        b.pts = (0..60)
+            .map(|i| {
+                // Off the grid lines, where the slope jumps between cells.
+                let (e, nn) = (-2496.7 + 83.0 * i as f64, 1903.4 - 61.0 * i as f64);
+                let q = Vector3::new(e, nn, hill(e, nn) + (i as f64 * 1.7).sin() * 25.0);
+                let p = pose.m.transpose() * (q - pose.shift) / pose.scale;
+                Pt3 {
+                    p,
+                    o: Vector3::zeros(),
+                    along: 1.0,
+                }
+            })
+            .collect();
+        let phi = vec![1.0; b.pts.len()];
+        let c = 15.0;
+        let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
+        let j = residuals_jacobian(&b, &g, &x, c, &b.pts, &phi, &steps);
+        let tiny = [1e-6, 1e-6, 1e-6, 1e-8, 1e-4, 1e-4, 1e-4];
+        for (k, h) in tiny.iter().enumerate() {
+            let (mut xp, mut xm) = (x, x);
+            xp[k] += h;
+            xm[k] -= h;
+            let fd = (residuals(&b, &g, &xp, c, &b.pts, &phi)
+                - residuals(&b, &g, &xm, c, &b.pts, &phi))
+                / (2.0 * h);
+            let scale = fd.amax().max(1e-9);
+            let worst = (0..b.pts.len())
+                .map(|i| (j[(i, k)] - fd[i]).abs() / scale)
+                .fold(0.0, f64::max);
+            assert!(worst < 1e-5, "param {k}: worst relative error {worst:.2e}");
+        }
     }
 }
