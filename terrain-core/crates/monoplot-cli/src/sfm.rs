@@ -50,6 +50,11 @@ pub struct Args {
     /// σ of the first frame's horizontal offset from --prior (m).
     #[arg(long, default_value_t = 500.0)]
     gps_sigma: f64,
+    /// Age of the GPS fix at the first frame (s): capture time minus the EXIF GPS time stamp.
+    /// The camera may have moved up to age × the --speed maximum since the fix, so --gps-sigma
+    /// grows to hypot(σ, that distance) and --search-radius by it.
+    #[arg(long, default_value_t = 0.0)]
+    gps_age: f64,
     /// σ of the first frame's altitude from --prior-alt (m).
     #[arg(long, default_value_t = 150.0)]
     alt_sigma: f64,
@@ -881,7 +886,7 @@ fn subsample<T: Copy>(v: &[T], n: usize) -> Vec<T> {
     v.iter().step_by(k).copied().collect()
 }
 
-pub fn run(a: Args) -> Res<()> {
+pub fn run(mut a: Args) -> Res<()> {
     let t0 = Instant::now();
     fs::create_dir_all(&a.out)?;
     let model = read_model(&a.model)?;
@@ -893,6 +898,16 @@ pub fn run(a: Args) -> Res<()> {
         let (lo, hi) = a.speed.split_once(',').ok_or("--speed MIN,MAX")?;
         (lo.parse::<f64>()?, hi.parse::<f64>()?)
     };
+    // A fix `age` seconds old: the camera has since moved up to age · vmax from it.
+    if a.gps_age > 0.0 {
+        let drift = a.gps_age * vmax;
+        a.gps_sigma = a.gps_sigma.hypot(drift);
+        a.search_radius += drift;
+        eprintln!(
+            "gps fix {:.0} s old: σ {:.0} m, search radius {:.0} m",
+            a.gps_age, a.gps_sigma, a.search_radius
+        );
+    }
     let (smin, smax) = (vmin * a.duration / chord, vmax * a.duration / chord);
 
     let path_centre = model
@@ -952,7 +967,10 @@ pub fn run(a: Args) -> Res<()> {
                 let (lo, la) = parse_lonlat(s)?;
                 let v = frame.geodetic_to_enu(LonLatAlt::new(lo, la, 0.0));
                 let h = Vector3::new(v.x, v.y, 0.0);
-                (h.norm() >= 30.0).then(|| (h / h.norm(), a.track_sigma.to_radians()))
+                // A stale first fix bends the track by up to atan(drift / track length).
+                let drift = a.gps_age * vmax;
+                let sigma = a.track_sigma.to_radians().hypot(drift.atan2(h.norm()));
+                (h.norm() >= 30.0).then(|| (h / h.norm(), sigma))
             }
             None => None,
         };
@@ -965,10 +983,10 @@ pub fn run(a: Args) -> Res<()> {
                 ", alt {h:.0} ± {} m",
                 a.alt_sigma
             )),
-            track.map_or(String::new(), |(d, _)| format!(
-                ", track {:.0}° ± {}°",
+            track.map_or(String::new(), |(d, s)| format!(
+                ", track {:.0}° ± {:.0}°",
                 d.x.atan2(d.y).to_degrees().rem_euclid(360.0),
-                a.track_sigma
+                s.to_degrees()
             ))
         );
         block.gps = Some(GpsPrior {

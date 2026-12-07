@@ -68,9 +68,12 @@ pub struct Args {
     out: PathBuf,
     /// Pose initialisation: `velocity` (rotations from bearings at infinity, constant-velocity
     /// path; video), `essential` (chained pairwise essential matrices; sparse frames or
-    /// stills), or `auto` (whichever starts with the lower robust cost).
+    /// stills), or `auto` (both, each for --race-iters LM iterations; the lower cost goes on).
     #[arg(long, default_value = "auto")]
     init: String,
+    /// LM iterations per round of the `auto` init race (see RACE_MARGIN).
+    #[arg(long, default_value_t = 15)]
+    race_iters: usize,
     /// Start from this COLMAP TXT model's poses (by frame name) instead of the closed-form init.
     #[arg(long)]
     init_model: Option<PathBuf>,
@@ -1112,34 +1115,23 @@ pub fn run(a: Args) -> Res<()> {
     let mut fixed = vec![false; nf];
     fixed[0] = true;
     let scale = Some((nf - 1, 1.0, 1e4));
-    let init_cost = |poses: &[Pose]| {
-        let st: Vec<State> = pts.iter().map(|p| triangulate(p, poses, &cam).0).collect();
-        problem(cam, &pts, a.loss, &fixed, scale).cost(poses, &st)
-    };
-    let mut init_kind = "velocity".to_string();
-    if a.init != "velocity" {
-        let ess = essential_init(&t, &candidates, &cam, &rots);
-        let cv = init_cost(&poses);
-        match ess {
-            Some(e) => {
-                let ce = init_cost(&e);
-                eprintln!("init cost: velocity {cv:.1}, essential {ce:.1}");
-                if a.init == "essential" || ce < cv {
-                    poses = e;
-                    init_kind = "essential".into();
-                }
-            }
-            None if a.init == "essential" => return Err("essential init failed".into()),
-            None => eprintln!("init: essential failed, using velocity"),
-        }
-    }
+    let mut inits: Vec<(String, Vec<Pose>)> = Vec::new();
     if let Some(dir) = &a.init_model {
-        poses = poses_from_colmap(dir, &t.frames)?;
-        init_kind = "model".into();
+        inits.push(("model".into(), poses_from_colmap(dir, &t.frames)?));
+    } else {
+        if a.init != "essential" {
+            inits.push(("velocity".into(), poses.clone()));
+        }
+        if a.init != "velocity" {
+            match essential_init(&t, &candidates, &cam, &rots) {
+                Some(e) => inits.push(("essential".into(), e)),
+                None if a.init == "essential" => return Err("essential init failed".into()),
+                None => eprintln!("init: essential failed, using velocity"),
+            }
+        }
     }
 
     // ---- triangulate, solve; drop outliers and solve again
-    let mut st: Vec<State> = pts.iter().map(|p| triangulate(p, &poses, &cam).0).collect();
     fn problem<'p>(
         cam: Pinhole,
         pts: &'p [Point],
@@ -1156,11 +1148,82 @@ pub fn run(a: Args) -> Res<()> {
             dem: None,
         }
     }
-    let init_rms = {
-        let e = problem(cam, &pts, a.loss, &fixed, scale).errors(&poses, &st);
-        (e.iter().map(|v| v * v).sum::<f64>() / e.len() as f64).sqrt()
+    // Race: with more than one init, run LM from each in rounds of --race-iters; after each
+    // round an init whose robust cost is more than RACE_MARGIN above the best one's is
+    // dropped (the initial cost does not predict the converged one, and two inits can be
+    // level for a while before one stalls in a worse basin). The race ends when one init is
+    // left, when every init has converged (the cheapest goes on), or at --max-iters.
+    const RACE_MARGIN: f64 = 0.05;
+    struct Run {
+        kind: String,
+        poses: Vec<Pose>,
+        st: Vec<State>,
+        init_rms: f64,
+        cost: f64,
+        iters: usize,
+        converged: bool,
+    }
+    let rms_of = |e: Vec<f64>| (e.iter().map(|v| v * v).sum::<f64>() / e.len() as f64).sqrt();
+    let pr = problem(cam, &pts, a.loss, &fixed, scale);
+    let mut runs: Vec<Run> = inits
+        .into_iter()
+        .map(|(kind, p)| {
+            let st: Vec<State> = pts.iter().map(|q| triangulate(q, &p, &cam).0).collect();
+            Run {
+                init_rms: rms_of(pr.errors(&p, &st)),
+                cost: pr.cost(&p, &st),
+                kind,
+                poses: p,
+                st,
+                iters: 0,
+                converged: false,
+            }
+        })
+        .collect();
+    while runs.len() > 1 && runs.iter().any(|r| !r.converged && r.iters < a.max_iters) {
+        for r in runs.iter_mut().filter(|r| !r.converged && r.iters < a.max_iters) {
+            let n = a.race_iters.max(1).min(a.max_iters - r.iters);
+            let s = pr.solve(&mut r.poses, &mut r.st, n);
+            r.converged = s.iterations < n;
+            r.iters += s.iterations;
+            r.cost = s.cost;
+        }
+        let best = runs.iter().map(|r| r.cost).fold(f64::INFINITY, f64::min);
+        eprintln!(
+            "race: {}",
+            runs.iter()
+                .map(|r| format!(
+                    "{} cost {:.1} after {}{}",
+                    r.kind,
+                    r.cost,
+                    r.iters,
+                    if r.converged { " (converged)" } else { "" }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        runs.retain(|r| r.cost <= best * (1.0 + RACE_MARGIN));
+    }
+    let win = runs
+        .into_iter()
+        .min_by(|x, y| x.cost.total_cmp(&y.cost))
+        .unwrap();
+    let (init_kind, init_rms, raced) = (win.kind, win.init_rms, win.iters);
+    poses = win.poses;
+    let mut st = win.st;
+    let mut s1 = if win.converged {
+        let mut e = pr.errors(&poses, &st);
+        Stats {
+            cost: win.cost,
+            rms_px: rms_of(e.clone()),
+            median_px: median(&mut e),
+            iterations: 0,
+        }
+    } else {
+        pr.solve(&mut poses, &mut st, a.max_iters - raced)
     };
-    let s1 = problem(cam, &pts, a.loss, &fixed, scale).solve(&mut poses, &mut st, a.max_iters);
+    s1.iterations += raced;
+    drop(pr);
     eprintln!(
         "pass 1: {} tracks, cost {:.1}, rms {:.2} px (init {:.1}), median {:.2} px, {} iterations, {:.1} s",
         pts.len(),
