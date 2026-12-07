@@ -207,7 +207,10 @@ impl HeightPanorama {
         let i0 = f.floor() as usize % self.bins;
         let t = f - f.floor();
         match (self.bin(i0, z), self.bin(i0 + 1, z)) {
-            (Some(a), Some(b)) => Some((a.0 * (1.0 - t) + b.0 * t, (1.0 - t) / a.1 + t / b.1)),
+            (Some(a), Some(b)) => Some((
+                a.0 * (1.0 - t) + b.0 * t,
+                (1.0 - t) / a.1 + t / b.1,
+            )),
             (Some(a), None) | (None, Some(a)) => Some((a.0, 1.0 / a.1)),
             (None, None) => None,
         }
@@ -333,16 +336,8 @@ pub(crate) fn slopes(xs: &[f64], rows: &[f64]) -> Vec<f64> {
     let n = xs.len();
     (0..n)
         .map(|i| {
-            let a = if i > 0 && rows[i - 1].is_finite() {
-                i - 1
-            } else {
-                i
-            };
-            let b = if i + 1 < n && rows[i + 1].is_finite() {
-                i + 1
-            } else {
-                i
-            };
+            let a = if i > 0 && rows[i - 1].is_finite() { i - 1 } else { i };
+            let b = if i + 1 < n && rows[i + 1].is_finite() { i + 1 } else { i };
             if a == b || !rows[a].is_finite() || !rows[b].is_finite() {
                 0.0
             } else {
@@ -406,11 +401,7 @@ pub(crate) fn polish_stack(agl: f64, top: f64, n: usize) -> Vec<f64> {
     let agl = agl.clamp(MIN_AGL_M, top);
     let below = (n / 2).max(2);
     let mut h = geometric((agl / 3.0).max(MIN_AGL_M), agl, below);
-    h.extend(
-        geometric(agl, top, (n + 1 - below).max(2))
-            .into_iter()
-            .skip(1),
-    );
+    h.extend(geometric(agl, top, (n + 1 - below).max(2)).into_iter().skip(1));
     h.dedup_by(|a, b| (*a - *b).abs() < 0.01);
     h
 }
@@ -423,9 +414,7 @@ mod tests {
     fn hull_matches_brute_force() {
         let mut s = 12345u64;
         let mut rnd = || {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (s >> 11) as f64 / (1u64 << 53) as f64
         };
         for _ in 0..20 {
@@ -470,10 +459,6 @@ mod tests {
         let v = vec![2.5; 50];
         assert!(blurred(&b, &v).iter().all(|x| (x - 2.5).abs() < 1e-12));
         // About 2√π σ / spacing ≈ 8.9 points share a kernel.
-        assert!(
-            (1.0 / b.scale[25].powi(2) - 8.86).abs() < 0.2,
-            "{}",
-            b.scale[25]
-        );
+        assert!((1.0 / b.scale[25].powi(2) - 8.86).abs() < 0.2, "{}", b.scale[25]);
     }
 }

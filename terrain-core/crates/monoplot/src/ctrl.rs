@@ -246,11 +246,7 @@ fn wrap_deg(a: f64) -> f64 {
 pub fn p3p(f: &[Vector3<f64>; 3], p: &[Vector3<f64>; 3]) -> Vec<(Matrix3<f64>, Vector3<f64>)> {
     const N: usize = 4000;
     let (c12, c13, c23) = (f[0].dot(&f[1]), f[0].dot(&f[2]), f[1].dot(&f[2]));
-    let (d12, d13, d23) = (
-        (p[0] - p[1]).norm(),
-        (p[0] - p[2]).norm(),
-        (p[1] - p[2]).norm(),
-    );
+    let (d12, d13, d23) = ((p[0] - p[1]).norm(), (p[0] - p[2]).norm(), (p[1] - p[2]).norm());
     let (q12, q13) = (1.0 - c12 * c12, 1.0 - c13 * c13);
     if q12 < 1e-14 || q13 < 1e-14 || d12 <= 0.0 || d13 <= 0.0 || d23 <= 0.0 {
         return Vec::new();
@@ -348,7 +344,10 @@ pub fn p2p_vertical(
     let r0 = Orientation::new(0.0, pitch, roll).enu_from_cam();
     let v = [r0 * b[0], r0 * b[1]];
     let az = [v[0].x.atan2(v[0].y), v[1].x.atan2(v[1].y)];
-    let tan_el = [v[0].z / v[0].x.hypot(v[0].y), v[1].z / v[1].x.hypot(v[1].y)];
+    let tan_el = [
+        v[0].z / v[0].x.hypot(v[0].y),
+        v[1].z / v[1].x.hypot(v[1].y),
+    ];
     let dp = Vector2::new(p[0].x - p[1].x, p[0].y - p[1].y);
     // Plan distances to the points and the centre for yaw `psi` (rad), if both are ahead.
     let plan = |psi: f64| -> Option<(f64, f64, Vector2<f64>)> {
@@ -551,10 +550,7 @@ fn extra_map_sigma(
         .filter(|(_, &k)| k)
         .filter_map(|(c, _)| c.residual(cam).map(|(d, j)| (c, d, j)))
         .collect();
-    let Some(dof) = (2 * res.len())
-        .checked_sub(params)
-        .filter(|&d| d >= MIN_MAP_REDUNDANCY)
-    else {
+    let Some(dof) = (2 * res.len()).checked_sub(params).filter(|&d| d >= MIN_MAP_REDUNDANCY) else {
         return 0.0;
     };
     let chi2 = |s: f64| -> f64 {
@@ -743,8 +739,7 @@ impl Model<'_> {
     /// 5 km), and the refraction lift of a point as fixed.
     fn jacobian(&self, x: &[f64], pr: &Priors) -> DMatrix<f64> {
         let n = self.n;
-        let mut rows: Vec<[f64; 7]> =
-            Vec::with_capacity(2 * self.control.len() + self.skyline.len() + 12);
+        let mut rows: Vec<[f64; 7]> = Vec::with_capacity(2 * self.control.len() + self.skyline.len() + 12);
         let cam = self.camera(x);
         let intr = &cam.intrinsics;
         let m = cam.orientation.enu_from_cam();
@@ -766,8 +761,10 @@ impl Model<'_> {
             let v = m * cv;
             let (xn, yn) = (cv.x / cv.z, cv.y / cv.z);
             let dd = intr.distortion.distort_jacobian(xn, yn);
-            let proj =
-                nalgebra::Matrix2x3::new(1.0 / cv.z, 0.0, -xn / cv.z, 0.0, 1.0 / cv.z, -yn / cv.z);
+            let proj = nalgebra::Matrix2x3::new(
+                1.0 / cv.z, 0.0, -xn / cv.z,
+                0.0, 1.0 / cv.z, -yn / cv.z,
+            );
             let a = w * Matrix2::new(intr.fx, 0.0, 0.0, intr.fy) * dd * proj;
             let mut cols = [Vector2::zeros(); 7];
             for k in 0..3 {
@@ -966,11 +963,7 @@ fn weakest(cov: &DMatrix<f64>) -> WeakDirection {
         .max_by(|a, b| a.1.total_cmp(b.1))
         .unwrap();
     let v = eig.eigenvectors.column(i);
-    let v = if v.z < 0.0 || (v.z == 0.0 && v.y < 0.0) {
-        -v
-    } else {
-        v.into_owned()
-    };
+    let v = if v.z < 0.0 || (v.z == 0.0 && v.y < 0.0) { -v } else { v.into_owned() };
     WeakDirection {
         enu: [v.x, v.y, v.z],
         sigma_m: l.max(0.0).sqrt(),
@@ -1090,12 +1083,7 @@ impl<'a> Solver<'a> {
     fn scalar_priors(&self, factor: f64) -> [Option<ScalarPrior>; 4] {
         let o = self.input.prior.orientation;
         let s = self.input.sigma;
-        let p = |c: f64, sg: f64| {
-            Some(ScalarPrior {
-                center: c,
-                sigma: sg * factor,
-            })
-        };
+        let p = |c: f64, sg: f64| Some(ScalarPrior { center: c, sigma: sg * factor });
         [
             p(o.yaw, s.yaw_deg),
             p(o.pitch, s.pitch_deg),
@@ -1145,8 +1133,9 @@ impl<'a> Solver<'a> {
         cov_p: &DMatrix<f64>,
     ) -> (Priors, bool) {
         let k = self.opts.conflict_sigma;
-        let keep =
-            |delta: f64, sd: f64, sp: f64, spts: f64| spts > sp && delta.abs() <= k * sd.hypot(sp);
+        let keep = |delta: f64, sd: f64, sp: f64, spts: f64| {
+            spts > sp && delta.abs() <= k * sd.hypot(sp)
+        };
         let mut scalar = self.scalar_priors(1.0);
         for (i, p) in scalar.iter_mut().enumerate() {
             let idx = if i == 3 { 6 } else { i };
@@ -1189,9 +1178,7 @@ impl<'a> Solver<'a> {
                     .sqrt();
                 let pos = Vector3::new(x[3], x[4], x[5]);
                 let delta = dir.dot(&(pos - c));
-                let spts = (dir.transpose() * cov_p.fixed_view::<3, 3>(3, 3) * dir)[(0, 0)]
-                    .max(0.0)
-                    .sqrt();
+                let spts = (dir.transpose() * cov_p.fixed_view::<3, 3>(3, 3) * dir)[(0, 0)].max(0.0).sqrt();
                 if keep(delta, sd, sp, spts) {
                     position.push((dir, dir.dot(&c), sp));
                 } else {
@@ -1199,14 +1186,7 @@ impl<'a> Solver<'a> {
                 }
             }
         }
-        (
-            Priors {
-                scalar,
-                position,
-                bound: Some(self.bound(reference)),
-            },
-            conflict,
-        )
+        (Priors { scalar, position, bound: Some(self.bound(reference)) }, conflict)
     }
 
     fn x0(&self, reference: &Camera, cam: &Camera) -> DVector<f64> {
@@ -1260,13 +1240,7 @@ impl<'a> Solver<'a> {
     }
 
     /// The two-pass solve of one model from `cam`: weak priors, then the tested priors.
-    fn solve_model(
-        &self,
-        model: &Model<'_>,
-        cam: &Camera,
-        inliers: &[bool],
-        source: Source,
-    ) -> Fit {
+    fn solve_model(&self, model: &Model<'_>, cam: &Camera, inliers: &[bool], source: Source) -> Fit {
         // Forward differences: half the residual evaluations, as accurate here (a skyline
         // and point solve at the 1e-4° and mm steps).
         let lm_opts = LmOptions {
@@ -1309,9 +1283,7 @@ impl<'a> Solver<'a> {
         let sector = horizon::camera_sector(cam, 10f64.to_radians());
         let frame = EnuFrame::new(cam.position);
         if let Some((_, _, p)) = self.panoramas.borrow().iter().find(|(c, k, p)| {
-            *k == coarse
-                && p.covers(sector)
-                && frame.geodetic_to_enu(*c).norm() <= self.opts.rerender_m
+            *k == coarse && p.covers(sector) && frame.geodetic_to_enu(*c).norm() <= self.opts.rerender_m
         }) {
             return Rc::clone(p);
         }
@@ -1335,9 +1307,7 @@ impl<'a> Solver<'a> {
             cam.refraction_k,
             &opts,
         ));
-        self.panoramas
-            .borrow_mut()
-            .push((cam.position, coarse, Rc::clone(&pano)));
+        self.panoramas.borrow_mut().push((cam.position, coarse, Rc::clone(&pano)));
         pano
     }
 
@@ -1419,9 +1389,7 @@ impl<'a> Solver<'a> {
         loop {
             let model = self.model(&cam, &inliers, Some(&pano));
             let mut fit = self.solve_model(&model, &cam, &inliers, h.source);
-            let moved = EnuFrame::new(pano.origin())
-                .geodetic_to_enu(fit.camera.position)
-                .norm();
+            let moved = EnuFrame::new(pano.origin()).geodetic_to_enu(fit.camera.position).norm();
             let inl = self.reclassify(&fit.camera, &inliers);
             let stop = (moved <= self.opts.rerender_m && inl == inliers)
                 || round >= self.opts.polish_rounds;
@@ -1445,9 +1413,7 @@ impl<'a> Solver<'a> {
 }
 
 /// Focal scales tried by the P3P RANSAC when the focal length is free (±25%).
-const FOCAL_SCALES: [f64; 11] = [
-    0.8, 0.84, 0.88, 0.92, 0.96, 1.0, 1.04, 1.09, 1.14, 1.19, 1.25,
-];
+const FOCAL_SCALES: [f64; 11] = [0.8, 0.84, 0.88, 0.92, 0.96, 1.0, 1.04, 1.09, 1.14, 1.19, 1.25];
 /// P3P hypotheses kept for refinement.
 const MAX_P3P_HYPOTHESES: usize = 16;
 
@@ -1559,11 +1525,7 @@ fn p2p_hypotheses(
     let ground_fn = move |e: f64, n: f64| -> Option<f64> {
         let q = frame.enu_to_geodetic(&Vector3::new(e, n, 0.0));
         let g = terrain.elevation(q.lon, q.lat)?;
-        Some(
-            frame
-                .geodetic_to_enu(LonLatAlt::new(q.lon, q.lat, g + eye))
-                .z,
-        )
+        Some(frame.geodetic_to_enu(LonLatAlt::new(q.lon, q.lat, g + eye)).z)
     };
     let ground: Option<&dyn Fn(f64, f64) -> Option<f64>> =
         (opts.height == HeightMode::Ground).then_some(&ground_fn);
@@ -1616,11 +1578,7 @@ const LOCUS_MIN_SPAN: f64 = 0.05;
 /// found along rays from the points' midpoint, each place is scored against a panorama
 /// rendered at the prior (first-order parallax), and the best few distinct places are
 /// returned. Needs no pitch or roll.
-fn locus_hypotheses(
-    solver: &Solver<'_>,
-    input: &CtrlInput<'_>,
-    opts: &CtrlOptions,
-) -> Vec<Hypothesis> {
+fn locus_hypotheses(solver: &Solver<'_>, input: &CtrlInput<'_>, opts: &CtrlOptions) -> Vec<Hypothesis> {
     let prior = input.prior;
     let frame = prior.frame();
     let ctl = input.control;
@@ -1703,9 +1661,7 @@ fn locus_hypotheses(
                     let (mut lo, mut hi, mut glo) = (s0, s, glo);
                     for _ in 0..30 {
                         let m = 0.5 * (lo + hi);
-                        let Some((_, gm)) = place(m, dir, z) else {
-                            break;
-                        };
+                        let Some((_, gm)) = place(m, dir, z) else { break };
                         if gm.signum() == glo.signum() {
                             (lo, glo) = (m, gm);
                         } else {
@@ -1716,10 +1672,8 @@ fn locus_hypotheses(
                         let tw = triad(&(w[0] - c).normalize(), &(w[1] - c).normalize());
                         let rot = tw * tb.transpose();
                         let pos = frame.enu_to_geodetic(&c);
-                        let to_local =
-                            enu_from_ecef_rotation(pos.lon, pos.lat) * frame.rot.transpose();
-                        let cam =
-                            prior.with_pose(pos, Orientation::from_enu_from_cam(&(to_local * rot)));
+                        let to_local = enu_from_ecef_rotation(pos.lon, pos.lat) * frame.rot.transpose();
+                        let cam = prior.with_pose(pos, Orientation::from_enu_from_cam(&(to_local * rot)));
                         // Both points in front of the camera.
                         if ctl.iter().all(|p| cam.project(p.world).is_some()) {
                             cands.push((solver.score(&cam, Some(&pano)), cam));
@@ -1815,10 +1769,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
     let mut fits: Vec<(Hypothesis, Fit)> = hyps
         .into_iter()
         .map(|h| {
-            let fit = if matches!(h.source, Source::Start | Source::Locus)
-                || h.orient_from_sky
-                || n_ctl == 0
-            {
+            let fit = if matches!(h.source, Source::Start | Source::Locus) || h.orient_from_sky || n_ctl == 0 {
                 Fit {
                     camera: h.camera.clone(),
                     inliers: h.inliers.clone(),
@@ -1922,13 +1873,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
                 let inl: Vec<bool> = (0..n_ctl).map(|i| i != j).collect();
                 let model = solver.model(&best.camera, &inl, None);
                 let at = solver.solve_model(&model, &best.camera, &inl, best.source);
-                extra_map_sigma(
-                    &solver.control,
-                    &inl,
-                    &at.camera,
-                    input.solve.pixel_sigma,
-                    solver.n(),
-                )
+                extra_map_sigma(&solver.control, &inl, &at.camera, input.solve.pixel_sigma, solver.n())
             })
             .fold(f64::INFINITY, f64::min);
         if extra > 0.0 {
@@ -1936,11 +1881,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
                 .control
                 .iter()
                 .map(|c| {
-                    let own = if c.map_sigma_m > 0.0 {
-                        c.map_sigma_m
-                    } else {
-                        opts.map_sigma_m
-                    };
+                    let own = if c.map_sigma_m > 0.0 { c.map_sigma_m } else { opts.map_sigma_m };
                     ControlPoint {
                         map_sigma_m: own.hypot(extra),
                         ..*c
@@ -2046,8 +1987,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
             .iter()
             .filter_map(|&px| {
                 let (az, el) = az_el(&cam.pixel_to_enu_dir(px));
-                p.skyline_el_from(&off, az)
-                    .map(|s| (el - s) * cam.intrinsics.fy)
+                p.skyline_el_from(&off, az).map(|s| (el - s) * cam.intrinsics.fy)
             })
             .collect()
     });
@@ -2127,22 +2067,12 @@ pub fn information_at(
         pano,
         terrain,
         height,
-        eye: cam.position.alt
-            - terrain
-                .elevation(cam.position.lon, cam.position.lat)
-                .unwrap_or(0.0),
+        eye: cam.position.alt - terrain.elevation(cam.position.lon, cam.position.lat).unwrap_or(0.0),
         ground_sigma: CtrlOptions::default().ground_sigma_m,
         skyline_sigma: solve.skyline_sigma_px,
         huber_k: solve.huber_k,
     };
-    let mut x = vec![
-        cam.orientation.yaw,
-        cam.orientation.pitch,
-        cam.orientation.roll,
-        0.0,
-        0.0,
-        0.0,
-    ];
+    let mut x = vec![cam.orientation.yaw, cam.orientation.pitch, cam.orientation.roll, 0.0, 0.0, 0.0];
     if focal {
         x.push(0.0);
     }
@@ -2250,9 +2180,7 @@ mod tests {
             DEFAULT_REFRACTION_K,
         );
         // Rendered 25 m from the reference, as a reused panorama can be.
-        let at = reference
-            .frame()
-            .enu_to_geodetic(&Vector3::new(15.0, -20.0, 0.0));
+        let at = reference.frame().enu_to_geodetic(&Vector3::new(15.0, -20.0, 0.0));
         let pano = Panorama::render(
             &t,
             at,
@@ -2262,26 +2190,20 @@ mod tests {
                 ..HorizonOptions::default()
             },
         );
-        let control: Vec<(ControlPoint, Matrix2<f64>)> =
-            [[300.0, 500.0], [700.0, 450.0], [520.0, 600.0]]
-                .iter()
-                .filter_map(|&px| {
-                    project::unproject(&reference, &t, px, &RayCastOptions::default())
-                })
-                .enumerate()
-                .map(|(i, world)| {
-                    let px = [200.0 + 250.0 * i as f64, 480.0];
-                    let point = ControlPoint {
-                        px,
-                        world,
-                        map_sigma_m: 20.0,
-                    };
-                    (
-                        point,
-                        MapPoint::new(&t, point, 0.0).whitener(&reference, 2.0),
-                    )
-                })
-                .collect();
+        let control: Vec<(ControlPoint, Matrix2<f64>)> = [[300.0, 500.0], [700.0, 450.0], [520.0, 600.0]]
+            .iter()
+            .filter_map(|&px| project::unproject(&reference, &t, px, &RayCastOptions::default()))
+            .enumerate()
+            .map(|(i, world)| {
+                let px = [200.0 + 250.0 * i as f64, 480.0];
+                let point = ControlPoint {
+                    px,
+                    world,
+                    map_sigma_m: 20.0,
+                };
+                (point, MapPoint::new(&t, point, 0.0).whitener(&reference, 2.0))
+            })
+            .collect();
         assert_eq!(control.len(), 3);
         let skyline: Vec<[f64; 2]> = (0..40).map(|i| [10.0 + 25.0 * i as f64, 200.0]).collect();
         for height in [HeightMode::Ground, HeightMode::Unknown] {
@@ -2301,19 +2223,10 @@ mod tests {
             };
             let pr = Priors {
                 scalar: [
-                    Some(ScalarPrior {
-                        center: 41.0,
-                        sigma: 3.0,
-                    }),
+                    Some(ScalarPrior { center: 41.0, sigma: 3.0 }),
                     None,
-                    Some(ScalarPrior {
-                        center: 0.0,
-                        sigma: 1.0,
-                    }),
-                    Some(ScalarPrior {
-                        center: 0.0,
-                        sigma: 0.05,
-                    }),
+                    Some(ScalarPrior { center: 0.0, sigma: 1.0 }),
+                    Some(ScalarPrior { center: 0.0, sigma: 0.05 }),
                 ],
                 position: vec![(Vector3::new(0.6, 0.8, 0.0), 5.0, 15.0)],
                 bound: Some((Vector2::new(-30.0, 0.0), 10.0)),
@@ -2327,10 +2240,7 @@ mod tests {
             let sky_rows = (2 * control.len()..2 * control.len() + skyline.len())
                 .filter(|&i| ana.row(i).norm() > 0.0)
                 .count();
-            assert!(
-                sky_rows > 20,
-                "only {sky_rows} skyline rows have a derivative"
-            );
+            assert!(sky_rows > 20, "only {sky_rows} skyline rows have a derivative");
             for k in 0..7 {
                 let (a, b) = (ana.column(k), num.column(k));
                 let err = (a - b).norm() / b.norm().max(1e-9);
@@ -2361,8 +2271,7 @@ mod tests {
         let mut moved = Vec::new();
         for (i, py) in [420.0, 520.0, 640.0].into_iter().enumerate() {
             for (k, px) in [150.0, 400.0, 650.0, 900.0].into_iter().enumerate() {
-                let Some(world) =
-                    project::unproject(&cam, &t, [px, py], &RayCastOptions::default())
+                let Some(world) = project::unproject(&cam, &t, [px, py], &RayCastOptions::default())
                 else {
                     continue;
                 };
@@ -2373,11 +2282,7 @@ mod tests {
                 };
                 exact.push(MapPoint::new(&t, point, 0.0));
                 let a = (4 * i + k) as f64 * 2.4;
-                let q = EnuFrame::new(world).enu_to_geodetic(&Vector3::new(
-                    20.0 * a.cos(),
-                    20.0 * a.sin(),
-                    0.0,
-                ));
+                let q = EnuFrame::new(world).enu_to_geodetic(&Vector3::new(20.0 * a.cos(), 20.0 * a.sin(), 0.0));
                 let world = LonLatAlt::new(q.lon, q.lat, t.elevation(q.lon, q.lat).unwrap());
                 moved.push(MapPoint::new(&t, ControlPoint { world, ..point }, 0.0));
             }
@@ -2421,21 +2326,12 @@ mod tests {
             let d = truth.frame().geodetic_to_enu(c.world).norm();
             assert!(d < 10.0, "a control point {d:.1} m away");
         }
-        let pano = Panorama::render(
-            &t,
-            truth.position,
-            DEFAULT_REFRACTION_K,
-            &HorizonOptions::default(),
-        );
+        let pano = Panorama::render(&t, truth.position, DEFAULT_REFRACTION_K, &HorizonOptions::default());
         let skyline: Vec<[f64; 2]> = (0..1024)
             .step_by(8)
-            .filter_map(|x| {
-                horizon::skyline_row(&truth, &pano, x as f64 + 0.5).map(|y| [x as f64 + 0.5, y])
-            })
+            .filter_map(|x| horizon::skyline_row(&truth, &pano, x as f64 + 0.5).map(|y| [x as f64 + 0.5, y]))
             .collect();
-        let at = truth
-            .frame()
-            .enu_to_geodetic(&Vector3::new(240.0, 180.0, 0.0));
+        let at = truth.frame().enu_to_geodetic(&Vector3::new(240.0, 180.0, 0.0));
         let prior = truth.with_pose(
             LonLatAlt::new(at.lon, at.lat, t.elevation(at.lon, at.lat).unwrap() + 1.6),
             Orientation::new(23.0, 2.0, 1.0),
@@ -2460,17 +2356,10 @@ mod tests {
             .iter()
             .map(|h| {
                 let d = truth.frame().geodetic_to_enu(h.camera.position).xy().norm();
-                (
-                    d,
-                    wrap_deg(h.camera.orientation.yaw - truth.orientation.yaw).abs(),
-                )
+                (d, wrap_deg(h.camera.orientation.yaw - truth.orientation.yaw).abs())
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .expect("a locus hypothesis");
-        assert!(
-            nearest.0 < 1.0 && nearest.1 < 2.0,
-            "nearest {nearest:?} of {}",
-            hyps.len()
-        );
+        assert!(nearest.0 < 1.0 && nearest.1 < 2.0, "nearest {nearest:?} of {}", hyps.len());
     }
 }

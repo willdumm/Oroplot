@@ -5,15 +5,15 @@ mod common;
 use common::*;
 use geo_util::ZeroGeoid;
 use monoplot::ctrl::{
-    information_at, observability, options_for, p2p_vertical, p3p, solve_ctrl, CtrlInput,
-    CtrlOptions, HeightMode, Source,
+    information_at, observability, options_for, p2p_vertical, p3p, solve_ctrl, CtrlInput, CtrlOptions,
+    HeightMode, Source,
 };
 use monoplot::horizon::{skyline_row, HorizonOptions, Panorama};
 use monoplot::project::unproject;
 use monoplot::solve::{solve, SolveInput};
 use monoplot::{
-    Camera, ControlPoint, Orientation, PosePrior, PoseSigma, PositionMode, Session, SessionOptions,
-    SolveOptions,
+    Camera, ControlPoint, Orientation, PosePrior, PoseSigma, PositionMode, Session,
+    SessionOptions, SolveOptions,
 };
 use nalgebra::{Matrix3, Vector3};
 use std::sync::OnceLock;
@@ -29,12 +29,7 @@ fn true_panorama() -> &'static Panorama {
     static P: OnceLock<Panorama> = OnceLock::new();
     P.get_or_init(|| {
         let cam = truth();
-        Panorama::render(
-            &range(),
-            cam.position,
-            cam.refraction_k,
-            &HorizonOptions::default(),
-        )
+        Panorama::render(&range(), cam.position, cam.refraction_k, &HorizonOptions::default())
     })
 }
 
@@ -42,9 +37,7 @@ fn skyline() -> Vec<[f64; 2]> {
     let cam = truth();
     (0..W)
         .step_by(8)
-        .filter_map(|x| {
-            skyline_row(&cam, true_panorama(), x as f64 + 0.5).map(|y| [x as f64 + 0.5, y])
-        })
+        .filter_map(|x| skyline_row(&cam, true_panorama(), x as f64 + 0.5).map(|y| [x as f64 + 0.5, y]))
         .collect()
 }
 
@@ -73,10 +66,7 @@ fn prior_at(enu: [f64; 3], d: [f64; 3]) -> Camera {
     let t = truth();
     let pos = t.frame().enu_to_geodetic(&Vector3::from(enu));
     let o = t.orientation;
-    t.with_pose(
-        pos,
-        Orientation::new(o.yaw + d[0], o.pitch + d[1], o.roll + d[2]),
-    )
+    t.with_pose(pos, Orientation::new(o.yaw + d[0], o.pitch + d[1], o.roll + d[2]))
 }
 
 fn errors(a: &Camera, b: &Camera) -> (f64, f64, f64) {
@@ -118,11 +108,7 @@ fn p3p_recovers_a_random_pose() {
     ];
     let f = world.map(|p| (r.transpose() * (p - c)).normalize());
     let sols = p3p(&f, &world);
-    assert!(
-        !sols.is_empty() && sols.len() <= 4,
-        "{} solutions",
-        sols.len()
-    );
+    assert!(!sols.is_empty() && sols.len() <= 4, "{} solutions", sols.len());
     let best = sols
         .iter()
         .map(|(rr, cc)| ((cc - c).norm(), (rr - r).norm()))
@@ -143,10 +129,7 @@ fn p2p_with_known_vertical_recovers_yaw_and_position() {
     let (yaw, pitch, roll) = (213.0, 3.0, -1.5);
     let r: Matrix3<f64> = Orientation::new(yaw, pitch, roll).enu_from_cam();
     let c = Vector3::new(-400.0, 250.0, 1210.0);
-    let world = [
-        Vector3::new(-2500.0, -6000.0, 2100.0),
-        Vector3::new(1500.0, -4000.0, 1100.0),
-    ];
+    let world = [Vector3::new(-2500.0, -6000.0, 2100.0), Vector3::new(1500.0, -4000.0, 1100.0)];
     let b = world.map(|p| (r.transpose() * (p - c)).normalize());
     let sols = p2p_vertical(&b, &world, pitch, roll, None);
     let best = sols
@@ -172,12 +155,7 @@ fn three_points_recover_the_pose_from_a_2km_prior() {
     };
     let r = solve_ctrl(&input(&prior, &control, &[], &h, &so, &t), &opts).unwrap();
     let (dh, dz, dor) = errors(&r.solved.camera, &truth());
-    println!(
-        "{:?} source {:?} sigma {:?}",
-        (dh, dz, dor),
-        r.source,
-        r.data_sigma
-    );
+    println!("{:?} source {:?} sigma {:?}", (dh, dz, dor), r.source, r.data_sigma);
     assert_eq!(r.source, Source::P3p);
     assert!(dh < 0.5 && dz < 0.5 && dor < 0.01, "{dh} m, {dz} m, {dor}°");
     // The position prior (15 m, 2 km away) conflicts with the points and is dropped.
@@ -250,13 +228,7 @@ fn two_points_skyline_and_ground_recover_the_position() {
     };
     let r = solve_ctrl(&input(&prior, &control, &sky, &h, &so, &t), &opts).unwrap();
     let (dh, dz, dor) = errors(&r.solved.camera, &truth());
-    println!(
-        "{:?} source {:?} renders {} sigma {:?}",
-        (dh, dz, dor),
-        r.source,
-        r.renders,
-        r.sigma
-    );
+    println!("{:?} source {:?} renders {} sigma {:?}", (dh, dz, dor), r.source, r.renders, r.sigma);
     assert!(dh < 5.0 && dz < 3.0 && dor < 0.05, "{dh} m, {dz} m, {dor}°");
 }
 
@@ -292,12 +264,7 @@ fn two_points_next_to_the_camera_recover_the_position() {
     };
     let r = solve_ctrl(&input(&prior, &control, &sky, &h, &so, &t), &opts).unwrap();
     let (dh, dz, dor) = errors(&r.solved.camera, &truth());
-    println!(
-        "{:?} source {:?} renders {}",
-        (dh, dz, dor),
-        r.source,
-        r.renders
-    );
+    println!("{:?} source {:?} renders {}", (dh, dz, dor), r.source, r.renders);
     assert!(dh < 1.0 && dz < 1.0 && dor < 0.2, "{dh} m, {dz} m, {dor}°");
 }
 
@@ -309,29 +276,15 @@ fn one_point_and_skyline_fix_the_orientation() {
     let control = points(&[(900.0, 70.0)]);
     let sky = skyline();
     let prior = prior_at([0.0, 0.0, 0.0], [30.0, -3.0, 2.0]);
-    let (h, so) = (
-        HorizonOptions::default(),
-        SolveOptions {
-            yaw_search_deg: 40.0,
-            ..SolveOptions::default()
-        },
-    );
+    let (h, so) = (HorizonOptions::default(), SolveOptions { yaw_search_deg: 40.0, ..SolveOptions::default() });
     let opts = CtrlOptions {
         height: HeightMode::Ground,
         ..CtrlOptions::default()
     };
     let r = solve_ctrl(&input(&prior, &control, &sky, &h, &so, &t), &opts).unwrap();
     let (dh, dz, dor) = errors(&r.solved.camera, &truth());
-    println!(
-        "{:?} data sigma {:?} sigma {:?}",
-        (dh, dz, dor),
-        r.data_sigma,
-        r.sigma
-    );
-    assert!(
-        dor < 0.05 && dh < 15.0 && dz < 3.0,
-        "{dh} m, {dz} m, {dor}°"
-    );
+    println!("{:?} data sigma {:?} sigma {:?}", (dh, dz, dor), r.data_sigma, r.sigma);
+    assert!(dor < 0.05 && dh < 15.0 && dz < 3.0, "{dh} m, {dz} m, {dor}°");
     // Pitch and roll are well determined by the data, the position along the view is not;
     // the yaw marginal is wider (0.25°) because it trades against that position.
     assert!(r.data_sigma[0] < 0.5 && r.data_sigma[1] < 0.05 && r.data_sigma[2] < 0.1);
@@ -366,12 +319,7 @@ fn observability_counts_the_constraints() {
 #[test]
 fn session_keeps_the_old_solve_by_default() {
     let t = range();
-    let control = points(&[
-        (250.0, 40.0),
-        (800.0, 200.0),
-        (1350.0, 90.0),
-        (600.0, 100.0),
-    ]);
+    let control = points(&[(250.0, 40.0), (800.0, 200.0), (1350.0, 90.0), (600.0, 100.0)]);
     let prior = prior_at([40.0, -30.0, 5.0], [15.0, 2.0, 1.0]);
     let p = PosePrior {
         lat: prior.position.lat,
@@ -401,10 +349,7 @@ fn session_keeps_the_old_solve_by_default() {
             H,
             p,
             &ZeroGeoid,
-            SessionOptions {
-                ctrl,
-                ..SessionOptions::default()
-            },
+            SessionOptions { ctrl, ..SessionOptions::default() },
         )
         .unwrap();
         s.add_correspondences(&corr);
@@ -422,10 +367,7 @@ fn session_keeps_the_old_solve_by_default() {
             panorama: None,
         },
         None,
-        &SolveOptions {
-            position: PositionMode::Auto,
-            ..SolveOptions::default()
-        },
+        &SolveOptions { position: PositionMode::Auto, ..SolveOptions::default() },
     );
     assert_eq!(a.camera.position, direct.camera.position);
     assert_eq!(a.camera.orientation, direct.camera.orientation);
@@ -444,30 +386,13 @@ fn session_keeps_the_old_solve_by_default() {
 #[test]
 fn over_determined_noise_free_points_are_exact() {
     let t = range();
-    let control = points(&[
-        (250.0, 40.0),
-        (800.0, 200.0),
-        (1350.0, 90.0),
-        (600.0, 100.0),
-    ]);
+    let control = points(&[(250.0, 40.0), (800.0, 200.0), (1350.0, 90.0), (600.0, 100.0)]);
     let prior = prior_at([12.0, -16.0, 5.0], [2.0, 1.0, -0.5]);
     let (h, so) = (HorizonOptions::default(), SolveOptions::default());
-    let r = solve_ctrl(
-        &input(&prior, &control, &[], &h, &so, &t),
-        &CtrlOptions::default(),
-    )
-    .unwrap();
+    let r = solve_ctrl(&input(&prior, &control, &[], &h, &so, &t), &CtrlOptions::default()).unwrap();
     let (dh, dz, dor) = errors(&r.solved.camera, &truth());
-    println!(
-        "{:?} kept {:?} + {}",
-        (dh, dz, dor),
-        r.priors_kept,
-        r.position_priors_kept
-    );
-    assert!(
-        dh < 1e-3 && dz < 1e-3 && dor < 1e-5,
-        "{dh} m, {dz} m, {dor}°"
-    );
+    println!("{:?} kept {:?} + {}", (dh, dz, dor), r.priors_kept, r.position_priors_kept);
+    assert!(dh < 1e-3 && dz < 1e-3 && dor < 1e-5, "{dh} m, {dz} m, {dor}°");
     assert_eq!(r.position_priors_kept, 0);
     assert_eq!(r.priors_kept, [false; 4]);
 }
@@ -482,15 +407,9 @@ fn options_follow_the_number_of_points() {
         assert_eq!(height(2, true, h), Some(HeightMode::Ground));
     }
     assert_eq!(height(2, true, Some(HeightMode::Unknown)), None);
-    assert_eq!(
-        height(2, true, Some(HeightMode::Prior)),
-        Some(HeightMode::Prior)
-    );
+    assert_eq!(height(2, true, Some(HeightMode::Prior)), Some(HeightMode::Prior));
     assert_eq!(height(3, false, None), Some(HeightMode::Unknown));
-    assert_eq!(
-        height(3, true, Some(HeightMode::Ground)),
-        Some(HeightMode::Ground)
-    );
+    assert_eq!(height(3, true, Some(HeightMode::Ground)), Some(HeightMode::Ground));
 }
 
 /// Seven points each moved 20 m on the map, plus one pixel blunder: the leave-one-out
@@ -517,11 +436,7 @@ fn map_sigma_estimate_leaves_a_blunder_out() {
         .enumerate()
         .map(|(i, c)| {
             let a = i as f64 * 2.4;
-            let q = geo_util::EnuFrame::new(c.world).enu_to_geodetic(&Vector3::new(
-                20.0 * a.cos(),
-                20.0 * a.sin(),
-                0.0,
-            ));
+            let q = geo_util::EnuFrame::new(c.world).enu_to_geodetic(&Vector3::new(20.0 * a.cos(), 20.0 * a.sin(), 0.0));
             let world = geo_util::LonLatAlt::new(q.lon, q.lat, t.elevation(q.lon, q.lat).unwrap());
             ControlPoint { world, ..*c }
         })
@@ -535,17 +450,8 @@ fn map_sigma_estimate_leaves_a_blunder_out() {
     };
     let r = solve_ctrl(&input(&prior, &control, &[], &h, &so, &t), &opts).unwrap();
     let (dh, dz, dor) = errors(&r.solved.camera, &truth());
-    println!(
-        "extra {:.1} m, {:?}, inliers {:?}",
-        r.extra_map_sigma_m,
-        (dh, dz, dor),
-        r.solved.quality.inliers
-    );
-    assert!(
-        (8.0..60.0).contains(&r.extra_map_sigma_m),
-        "{}",
-        r.extra_map_sigma_m
-    );
+    println!("extra {:.1} m, {:?}, inliers {:?}", r.extra_map_sigma_m, (dh, dz, dor), r.solved.quality.inliers);
+    assert!((8.0..60.0).contains(&r.extra_map_sigma_m), "{}", r.extra_map_sigma_m);
     assert!(!r.solved.quality.inliers[0]);
     assert!(dh < 60.0, "{dh} m");
 }
