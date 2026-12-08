@@ -711,6 +711,9 @@ impl Grid {
 /// One box pass of half-width `r` (edge values repeated) along the `n` rows of `src`, each
 /// `b` values wide (`b` independent sequences, interleaved), into `dst`.
 fn box_pass(src: &[f32], dst: &mut [f32], n: usize, b: usize, r: usize) {
+    if b == 1 {
+        return box_pass_1(&src[..n], &mut dst[..n], r);
+    }
     let w = (2 * r + 1) as f64;
     let row = |i: isize| &src[i.clamp(0, n as isize - 1) as usize * b..][..b];
     let mut acc = vec![0f64; b];
@@ -730,6 +733,24 @@ fn box_pass(src: &[f32], dst: &mut [f32], n: usize, b: usize, r: usize) {
         for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
             *a += *p as f64 - *m as f64;
         }
+    }
+}
+
+/// [`box_pass`] along one sequence (`b` = 1), with the same arithmetic in the same order: the
+/// general loop's per-element slices cost several times the sums themselves.
+fn box_pass_1(src: &[f32], dst: &mut [f32], r: usize) {
+    let n = src.len();
+    let w = (2 * r + 1) as f64;
+    let at = |i: isize| src[i.clamp(0, n as isize - 1) as usize] as f64;
+    let mut acc = 0f64;
+    for i in -(r as isize)..=(r as isize) {
+        acc += at(i);
+    }
+    let r = r as isize;
+    for (i, o) in dst.iter_mut().enumerate() {
+        *o = (acc / w) as f32;
+        let i = i as isize;
+        acc += at(i + r + 1) - at(i - r);
     }
 }
 
