@@ -99,6 +99,10 @@ pub struct Args {
     /// Model points scored per pose in the grid search (its cost is linear in this).
     #[arg(long, default_value_t = 200)]
     search_points: usize,
+    /// Grid search: score every start (~250 m apart) instead of the ~500 m starts and then the
+    /// ~250 m ones around each distinct pose of those (about 3x the time).
+    #[arg(long)]
+    dense_search: bool,
     /// Prescreened basins to refine fully.
     #[arg(long, default_value_t = 24)]
     seeds: usize,
@@ -253,6 +257,15 @@ impl TiltBasis {
 
 /// Best `max` candidates (sorted by cost) with no better one within `dist` m and `dyaw` degrees.
 fn distinct(sorted: Vec<Candidate>, dist: f64, dyaw: f64, max: usize) -> Vec<Candidate> {
+    let keep = distinct_idx(&sorted, dist, dyaw, max);
+    let mut sorted: Vec<Option<Candidate>> = sorted.into_iter().map(Some).collect();
+    keep.into_iter()
+        .map(|i| sorted[i].take().unwrap())
+        .collect()
+}
+
+/// Indices into `sorted` of the candidates [`distinct`] keeps.
+fn distinct_idx(sorted: &[Candidate], dist: f64, dyaw: f64, max: usize) -> Vec<usize> {
     // Kept candidates hashed by `dist`-sized cells: only the 3x3 cells around one can be near.
     let mut cells: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
     let cell = |c: &Candidate| {
@@ -261,14 +274,14 @@ fn distinct(sorted: Vec<Candidate>, dist: f64, dyaw: f64, max: usize) -> Vec<Can
             (c.north / dist).floor() as i64,
         )
     };
-    let mut kept: Vec<Candidate> = Vec::new();
-    for c in sorted {
-        let (ce, cn) = cell(&c);
+    let mut kept: Vec<usize> = Vec::new();
+    for (k, c) in sorted.iter().enumerate() {
+        let (ce, cn) = cell(c);
         let near = (-1..=1).any(|de| {
             (-1..=1).any(|dn| {
                 cells.get(&(ce + de, cn + dn)).is_some_and(|ix| {
                     ix.iter().any(|&i| {
-                        let s = &kept[i];
+                        let s = &sorted[kept[i]];
                         let dy = (s.yaw - c.yaw).rem_euclid(360.0);
                         (s.east - c.east).hypot(s.north - c.north) < dist
                             && dy.min(360.0 - dy) < dyaw
@@ -278,7 +291,7 @@ fn distinct(sorted: Vec<Candidate>, dist: f64, dyaw: f64, max: usize) -> Vec<Can
         });
         if !near {
             cells.entry((ce, cn)).or_default().push(kept.len());
-            kept.push(c);
+            kept.push(k);
         }
         if kept.len() >= max {
             break;
@@ -1531,7 +1544,12 @@ pub fn run(mut a: Args) -> Res<()> {
             .filter(|p| p.norm() * smax <= 1.2 * p99)
             .collect();
         let few = subsample(&near, a.search_points);
-        // Starts ~250 m apart, a whole number of grid steps (`LatticeLookup`).
+        // Starts on a lattice ~250 m apart, a whole number of grid steps (`LatticeLookup`). Unless
+        // --dense-search, only its even nodes (~500 m apart) are scored at first, then the other
+        // nodes around each coarse pose with no better one within 300 m and 6°. The basins kept
+        // are 600 m apart, so most nodes hold no pose worth having. Even nodes alone moved two
+        // stills pairs to worse basins; filling only around the 600 m basins lost a 3074 video
+        // solution 370 m from a better-scoring one (12 clips, 20 stills pairs).
         let nodes = (250.0 / coarse.step).round().max(1.0) as i64;
         let pos_step = nodes as f64 * coarse.step;
         let mut starts = Vec::new();
@@ -1542,7 +1560,9 @@ pub fn run(mut a: Args) -> Res<()> {
                 if e.hypot(n) > a.search_radius {
                     continue;
                 }
-                starts.push((ix, iy));
+                if a.dense_search || (ix % 2 == 0 && iy % 2 == 0) {
+                    starts.push((ix, iy));
+                }
             }
         }
         let yaw_step = 5.0;
@@ -1587,98 +1607,137 @@ pub fn run(mut a: Args) -> Res<()> {
             .map(|p| block.median_dist / (p - block.path_centre).norm().max(1e-9))
             .collect();
         let mid_ls = 0.5 * (block.ln_scale.0 + block.ln_scale.1);
-        let mut found: Vec<Candidate> = pool.install(|| {
-            orients
-                .par_iter()
-                .flat_map_iter(|&[yaw, pitch, roll, ls]| {
-                    let x0 = [yaw, pitch, roll, ls, 0.0, 0.0, 0.0];
-                    let m = block.rotation(&x0);
-                    let pts: Vec<Vector3<f64>> =
-                        few.iter().map(|p| block.place(&x0, p, &m)).collect();
-                    let cams: Vec<Vector3<f64>> =
-                        block.cams.iter().map(|p| block.place(&x0, p, &m)).collect();
-                    let w: Vec<f64> = inv_dist.iter().map(|d| d * (mid_ls - ls).exp()).collect();
-                    let xy: Vec<[f64; 2]> = pts.iter().map(|q| [q.x, q.y]).collect();
-                    let tilt = a.search == Search::Tilt;
-                    let basis = TiltBasis::new(&xy, &w);
-                    let pts_at = LatticeLookup::new(coarse, nodes, xy.iter().copied());
-                    let cams_at =
-                        LatticeLookup::new(coarse, nodes, cams.iter().map(|q| [q.x, q.y]));
-                    let mut d = Vec::with_capacity(pts.len());
-                    let mut sel = Vec::with_capacity(pts.len());
-                    let mut out = Vec::new();
-                    for &(i, j) in &starts {
-                        // One point off the grid rejects the start.
-                        if !pts_at.covers(i, j) {
-                            continue;
-                        }
-                        let (e, n) = (i as f64 * pos_step, j as f64 * pos_step);
-                        d.clear();
-                        d.extend(
-                            pts.iter()
-                                .enumerate()
-                                .map(|(p, q)| q.z - pts_at.at(p, i, j)),
-                        );
-                        sel.clear();
-                        sel.extend_from_slice(&d);
-                        let mid = sel.len() / 2;
-                        let med = *sel.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
-                        if tilt {
-                            let p = fit_tilt(&d, &basis, med, tau);
-                            let fit = |x: f64, y: f64| p[0] + p[1] * y + p[2] * x;
-                            let mut cost = d
-                                .iter()
-                                .zip(&xy)
-                                .zip(&w)
-                                .map(|((r, &[x, y]), w)| ((r - fit(x, y)) * w).abs().min(tau))
-                                .sum::<f64>()
-                                / d.len() as f64;
-                            for (c, q) in cams.iter().enumerate() {
-                                if let Some(h) = cams_at.at_checked(c, i, j) {
-                                    if q.z - fit(q.x, q.y) - h < CLEARANCE {
-                                        cost += tau;
-                                    }
-                                }
-                            }
-                            // The tilt lowers a point at (x, y) by p1·y + p2·x: a rotation by
-                            // (-p1, p2, 0) about the first camera.
-                            let rot =
-                                UnitQuaternion::from_scaled_axis(Vector3::new(-p[1], p[2], 0.0));
-                            let o = Orientation::from_enu_from_cam(
-                                &(rot.to_rotation_matrix().into_inner()
-                                    * Orientation::new(yaw, pitch, roll).enu_from_cam()),
-                            );
-                            let x = [o.yaw, o.pitch, o.roll, ls, e, n, -p[0]];
-                            if let Some(gp) = &block.gravity {
-                                if gp.worst_deg(&block.rotation(&x)) > a.gravity_gate {
-                                    continue;
-                                }
-                            }
-                            out.push(Candidate::new(&x, cost));
-                            continue;
-                        }
-                        let mut cost = d
-                            .iter()
-                            .zip(&w)
-                            .map(|(r, w)| ((r - med) * w).abs().min(tau))
-                            .sum::<f64>()
-                            / d.len() as f64;
-                        // Underground cameras are not a solution.
-                        for (c, q) in cams.iter().enumerate() {
-                            if let Some(h) = cams_at.at_checked(c, i, j) {
-                                if q.z - med - h < CLEARANCE {
-                                    cost += tau;
-                                }
+        let in_radius = |i: i64, j: i64| {
+            let (e, n) = (i as f64 * pos_step, j as f64 * pos_step);
+            e.hypot(n) <= a.search_radius
+        };
+        // Scores orientation `oi` at each start; the poses kept, each with its start.
+        let score = |oi: usize, starts: &[(i64, i64)]| -> Vec<(Candidate, usize, i64, i64)> {
+            let [yaw, pitch, roll, ls] = orients[oi];
+            let x0 = [yaw, pitch, roll, ls, 0.0, 0.0, 0.0];
+            let m = block.rotation(&x0);
+            let pts: Vec<Vector3<f64>> = few.iter().map(|p| block.place(&x0, p, &m)).collect();
+            let cams: Vec<Vector3<f64>> =
+                block.cams.iter().map(|p| block.place(&x0, p, &m)).collect();
+            let w: Vec<f64> = inv_dist.iter().map(|d| d * (mid_ls - ls).exp()).collect();
+            let xy: Vec<[f64; 2]> = pts.iter().map(|q| [q.x, q.y]).collect();
+            let tilt = a.search == Search::Tilt;
+            let basis = TiltBasis::new(&xy, &w);
+            let pts_at = LatticeLookup::new(coarse, nodes, xy.iter().copied());
+            let cams_at = LatticeLookup::new(coarse, nodes, cams.iter().map(|q| [q.x, q.y]));
+            let mut d = Vec::with_capacity(pts.len());
+            let mut sel = Vec::with_capacity(pts.len());
+            let mut out = Vec::new();
+            for &(i, j) in starts {
+                // One point off the grid rejects the start.
+                if !pts_at.covers(i, j) {
+                    continue;
+                }
+                let (e, n) = (i as f64 * pos_step, j as f64 * pos_step);
+                d.clear();
+                d.extend(
+                    pts.iter()
+                        .enumerate()
+                        .map(|(p, q)| q.z - pts_at.at(p, i, j)),
+                );
+                sel.clear();
+                sel.extend_from_slice(&d);
+                let mid = sel.len() / 2;
+                let med = *sel.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
+                if tilt {
+                    let p = fit_tilt(&d, &basis, med, tau);
+                    let fit = |x: f64, y: f64| p[0] + p[1] * y + p[2] * x;
+                    let mut cost = d
+                        .iter()
+                        .zip(&xy)
+                        .zip(&w)
+                        .map(|((r, &[x, y]), w)| ((r - fit(x, y)) * w).abs().min(tau))
+                        .sum::<f64>()
+                        / d.len() as f64;
+                    for (c, q) in cams.iter().enumerate() {
+                        if let Some(h) = cams_at.at_checked(c, i, j) {
+                            if q.z - fit(q.x, q.y) - h < CLEARANCE {
+                                cost += tau;
                             }
                         }
-                        out.push(Candidate::new(&[yaw, pitch, roll, ls, e, n, -med], cost));
                     }
-                    out
-                })
+                    // The tilt lowers a point at (x, y) by p1·y + p2·x: a rotation by
+                    // (-p1, p2, 0) about the first camera.
+                    let rot = UnitQuaternion::from_scaled_axis(Vector3::new(-p[1], p[2], 0.0));
+                    let o = Orientation::from_enu_from_cam(
+                        &(rot.to_rotation_matrix().into_inner()
+                            * Orientation::new(yaw, pitch, roll).enu_from_cam()),
+                    );
+                    let x = [o.yaw, o.pitch, o.roll, ls, e, n, -p[0]];
+                    if let Some(gp) = &block.gravity {
+                        if gp.worst_deg(&block.rotation(&x)) > a.gravity_gate {
+                            continue;
+                        }
+                    }
+                    out.push((Candidate::new(&x, cost), oi, i, j));
+                    continue;
+                }
+                let mut cost = d
+                    .iter()
+                    .zip(&w)
+                    .map(|(r, w)| ((r - med) * w).abs().min(tau))
+                    .sum::<f64>()
+                    / d.len() as f64;
+                // Underground cameras are not a solution.
+                for (c, q) in cams.iter().enumerate() {
+                    if let Some(h) = cams_at.at_checked(c, i, j) {
+                        if q.z - med - h < CLEARANCE {
+                            cost += tau;
+                        }
+                    }
+                }
+                out.push((
+                    Candidate::new(&[yaw, pitch, roll, ls, e, n, -med], cost),
+                    oi,
+                    i,
+                    j,
+                ));
+            }
+            out
+        };
+        let mut found: Vec<(Candidate, usize, i64, i64)> = pool.install(|| {
+            (0..orients.len())
+                .into_par_iter()
+                .flat_map_iter(|o| score(o, &starts))
                 .collect()
         });
+        found.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
+        if !a.dense_search {
+            // The odd nodes next to each distinct coarse pose, per orientation.
+            let cands: Vec<Candidate> = found.iter().map(|f| f.0.clone()).collect();
+            let mut fill: Vec<Vec<(i64, i64)>> = vec![Vec::new(); orients.len()];
+            for k in distinct_idx(&cands, 300.0, 6.0, 4 * a.prescreen) {
+                let (_, o, i, j) = found[k];
+                for dj in -1..=1 {
+                    for di in -1..=1 {
+                        let (ii, jj) = (i + di, j + dj);
+                        if (ii % 2 != 0 || jj % 2 != 0) && in_radius(ii, jj) {
+                            fill[o].push((ii, jj));
+                        }
+                    }
+                }
+            }
+            for f in &mut fill {
+                f.sort_unstable();
+                f.dedup();
+            }
+            let more: Vec<(Candidate, usize, i64, i64)> = pool.install(|| {
+                fill.par_iter()
+                    .enumerate()
+                    .filter(|(_, f)| !f.is_empty())
+                    .flat_map_iter(|(o, f)| score(o, f))
+                    .collect()
+            });
+            found.extend(more);
+            found.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
+        }
         let evaluated = found.len();
-        found.sort_by(|p, q| p.cost.total_cmp(&q.cost));
+        let found: Vec<Candidate> = found.into_iter().map(|f| f.0).collect();
         let basins = distinct(found, 600.0, 12.0, a.prescreen);
         if basins.is_empty() {
             return Err("grid search: no pose kept the points on the DEM grid".into());
