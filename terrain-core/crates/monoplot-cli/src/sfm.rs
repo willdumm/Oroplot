@@ -1271,6 +1271,10 @@ struct LevelStat {
     median_abs_residual: f64,
     within_10m: f64,
     within_30m: f64,
+    /// LM iterations at this level, and whether LM stopped by converging rather than at
+    /// its iteration cap.
+    lm_iters: usize,
+    lm_converged: bool,
 }
 
 #[derive(Serialize)]
@@ -1312,6 +1316,8 @@ fn stats(b: &Block, g: &Grid, x: &[f64], sigma: f64, c: f64, pts: &[Pt3]) -> Lev
         median_abs_residual: med,
         within_10m: w10,
         within_30m: w30,
+        lm_iters: 0,
+        lm_converged: false,
     }
 }
 
@@ -1840,7 +1846,9 @@ pub fn run(mut a: Args) -> Res<()> {
                         );
                         x.copy_from_slice(out.x.as_slice());
                         cost = out.cost / fit_pts.len() as f64;
-                        lv.push(stats(&block, g, &x, *sigma, c, &fit_pts));
+                        let mut st = stats(&block, g, &x, *sigma, c, &fit_pts);
+                        (st.lm_iters, st.lm_converged) = (out.iterations, out.converged);
+                        lv.push(st);
                     }
                     (x, cost, lv)
                 };
