@@ -196,22 +196,28 @@ const MAX_TILT: f64 = 0.15;
 /// Fits d ≈ p0 + p1·y + p2·x (point height misfit vs the point's ENU offset from the first
 /// camera) by trimmed weighted least squares: residuals beyond `tau` after weighting are
 /// left out. Starts from the median offset; returns [p0, p1, p2] with the tilts clamped.
-fn fit_tilt(d: &[f64], xy: &[[f64; 2]], w: &[f64], med: f64, tau: f64) -> [f64; 3] {
+fn fit_tilt(d: &[f64], b: &TiltBasis, med: f64, tau: f64) -> [f64; 3] {
     let mut p = [med, 0.0, 0.0];
     for _ in 0..3 {
-        let mut ata = Matrix3::<f64>::zeros();
-        let mut atb = Vector3::<f64>::zeros();
-        for i in 0..d.len() {
-            let [x, y] = xy[i];
-            let r = (d[i] - p[0] - p[1] * y - p[2] * x) * w[i];
+        // Sums of w²·v·vᵀ (v = [1, y, x]) and w²·d·v over the points within `tau`.
+        let mut s = [0.0; 6];
+        let mut t = [0.0; 3];
+        for (i, &di) in d.iter().enumerate() {
+            let [x, y, w] = b.xyw[i];
+            let r = (di - p[0] - p[1] * y - p[2] * x) * w;
             if r.abs() >= tau {
                 continue;
             }
-            let v = Vector3::new(1.0, y, x);
-            let ww = w[i] * w[i];
-            ata += ww * v * v.transpose();
-            atb += ww * d[i] * v;
+            let m = &b.vv[i];
+            for (s, m) in s.iter_mut().zip(m) {
+                *s += m;
+            }
+            t[0] += m[0] * di;
+            t[1] += m[1] * di;
+            t[2] += m[2] * di;
         }
+        let ata = Matrix3::new(s[0], s[1], s[2], s[1], s[3], s[4], s[2], s[4], s[5]);
+        let atb = Vector3::from(t);
         let Some(inv) = ata.try_inverse() else { break };
         let q = inv * atb;
         p = [
@@ -221,6 +227,28 @@ fn fit_tilt(d: &[f64], xy: &[[f64; 2]], w: &[f64], med: f64, tau: f64) -> [f64; 
         ];
     }
     p
+}
+
+/// What [`fit_tilt`] needs of the points besides their misfits, fixed for one orientation of
+/// the grid search: each point's (x, y, w) and the distinct entries of w²·v·vᵀ, v = [1, y, x].
+struct TiltBasis {
+    xyw: Vec<[f64; 3]>,
+    vv: Vec<[f64; 6]>,
+}
+
+impl TiltBasis {
+    fn new(xy: &[[f64; 2]], w: &[f64]) -> Self {
+        let xyw = xy.iter().zip(w).map(|(&[x, y], &w)| [x, y, w]).collect();
+        let vv = xy
+            .iter()
+            .zip(w)
+            .map(|(&[x, y], &w)| {
+                let ww = w * w;
+                [ww, ww * y, ww * x, ww * y * y, ww * y * x, ww * x * x]
+            })
+            .collect();
+        Self { xyw, vv }
+    }
 }
 
 /// Best `max` candidates (sorted by cost) with no better one within `dist` m and `dyaw` degrees.
@@ -689,6 +717,79 @@ fn box_pass(src: &[f32], dst: &mut [f32], n: usize, b: usize, r: usize) {
         for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
             *a += *p as f64 - *m as f64;
         }
+    }
+}
+
+/// [`Grid::at`] for fixed points shifted by every offset of a lattice whose step is `k`
+/// grid steps: a point's cell fractions are the same at every offset, so its cell and
+/// weights are found once and an offset only shifts the index.
+struct LatticeLookup<'g> {
+    grid: &'g Grid,
+    k: i64,
+    /// Each point's position in grid steps at offset (0, 0).
+    g: Vec<[f64; 2]>,
+    /// Its cell's first node index and its fractions within the cell.
+    cell: Vec<(i64, [f64; 2])>,
+    /// The bounds of `g`.
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl<'g> LatticeLookup<'g> {
+    fn new(grid: &'g Grid, k: i64, pts: impl IntoIterator<Item = [f64; 2]>) -> Self {
+        let g: Vec<[f64; 2]> = pts
+            .into_iter()
+            .map(|[e, n]| [(e + grid.half) / grid.step, (n + grid.half) / grid.step])
+            .collect();
+        let cell = g
+            .iter()
+            .map(|&[x, y]| {
+                let (ix, iy) = (x.floor(), y.floor());
+                (iy as i64 * grid.n as i64 + ix as i64, [x - ix, y - iy])
+            })
+            .collect();
+        let bound = |pick: fn(f64, f64) -> f64, init: f64| {
+            g.iter()
+                .fold([init; 2], |b, p| [pick(b[0], p[0]), pick(b[1], p[1])])
+        };
+        Self {
+            grid,
+            k,
+            lo: bound(f64::min, f64::INFINITY),
+            hi: bound(f64::max, f64::NEG_INFINITY),
+            g,
+            cell,
+        }
+    }
+
+    /// Whether `Grid::at` finds a height for every point at lattice offset (i, j).
+    fn covers(&self, i: i64, j: i64) -> bool {
+        let last = (self.grid.n - 1) as f64;
+        let (di, dj) = ((self.k * i) as f64, (self.k * j) as f64);
+        self.lo[0] + di >= 0.0
+            && self.lo[1] + dj >= 0.0
+            && self.hi[0] + di < last
+            && self.hi[1] + dj < last
+    }
+
+    /// Point `p`'s height at offset (i, j), which `covers` must have accepted.
+    #[inline]
+    fn at(&self, p: usize, i: i64, j: i64) -> f64 {
+        let n = self.grid.n;
+        let (c, [fx, fy]) = self.cell[p];
+        let idx = (c + self.k * (j * n as i64 + i)) as usize;
+        let z = &self.grid.z;
+        let a = z[idx] as f64 * (1.0 - fx) + z[idx + 1] as f64 * fx;
+        let b = z[idx + n] as f64 * (1.0 - fx) + z[idx + n + 1] as f64 * fx;
+        a * (1.0 - fy) + b * fy
+    }
+
+    /// Point `p`'s height at offset (i, j); `None` off the grid.
+    fn at_checked(&self, p: usize, i: i64, j: i64) -> Option<f64> {
+        let last = (self.grid.n - 1) as f64;
+        let [x, y] = self.g[p];
+        let (x, y) = (x + (self.k * i) as f64, y + (self.k * j) as f64);
+        (x >= 0.0 && y >= 0.0 && x < last && y < last).then(|| self.at(p, i, j))
     }
 }
 
@@ -1384,16 +1485,18 @@ pub fn run(mut a: Args) -> Res<()> {
             .filter(|p| p.norm() * smax <= 1.2 * p99)
             .collect();
         let few = subsample(&near, a.search_points);
+        // Starts ~250 m apart, a whole number of grid steps (`LatticeLookup`).
+        let nodes = (250.0 / coarse.step).round().max(1.0) as i64;
+        let pos_step = nodes as f64 * coarse.step;
         let mut starts = Vec::new();
-        let pos_step = 250.0;
-        let k = (a.search_radius / pos_step).ceil() as i32;
+        let k = (a.search_radius / pos_step).ceil() as i64;
         for iy in -k..=k {
             for ix in -k..=k {
                 let (e, n) = (ix as f64 * pos_step, iy as f64 * pos_step);
                 if e.hypot(n) > a.search_radius {
                     continue;
                 }
-                starts.push((e, n));
+                starts.push((ix, iy));
             }
         }
         let yaw_step = 5.0;
@@ -1451,23 +1554,31 @@ pub fn run(mut a: Args) -> Res<()> {
                     let w: Vec<f64> = inv_dist.iter().map(|d| d * (mid_ls - ls).exp()).collect();
                     let xy: Vec<[f64; 2]> = pts.iter().map(|q| [q.x, q.y]).collect();
                     let tilt = a.search == Search::Tilt;
+                    let basis = TiltBasis::new(&xy, &w);
+                    let pts_at = LatticeLookup::new(coarse, nodes, xy.iter().copied());
+                    let cams_at =
+                        LatticeLookup::new(coarse, nodes, cams.iter().map(|q| [q.x, q.y]));
                     let mut d = Vec::with_capacity(pts.len());
                     let mut sel = Vec::with_capacity(pts.len());
                     let mut out = Vec::new();
-                    'start: for &(e, n) in &starts {
-                        d.clear();
-                        for q in &pts {
-                            match coarse.at(q.x + e, q.y + n) {
-                                Some(h) => d.push(q.z - h),
-                                None => continue 'start,
-                            }
+                    for &(i, j) in &starts {
+                        // One point off the grid rejects the start.
+                        if !pts_at.covers(i, j) {
+                            continue;
                         }
+                        let (e, n) = (i as f64 * pos_step, j as f64 * pos_step);
+                        d.clear();
+                        d.extend(
+                            pts.iter()
+                                .enumerate()
+                                .map(|(p, q)| q.z - pts_at.at(p, i, j)),
+                        );
                         sel.clear();
                         sel.extend_from_slice(&d);
                         let mid = sel.len() / 2;
                         let med = *sel.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
                         if tilt {
-                            let p = fit_tilt(&d, &xy, &w, med, tau);
+                            let p = fit_tilt(&d, &basis, med, tau);
                             let fit = |x: f64, y: f64| p[0] + p[1] * y + p[2] * x;
                             let mut cost = d
                                 .iter()
@@ -1476,8 +1587,8 @@ pub fn run(mut a: Args) -> Res<()> {
                                 .map(|((r, &[x, y]), w)| ((r - fit(x, y)) * w).abs().min(tau))
                                 .sum::<f64>()
                                 / d.len() as f64;
-                            for q in &cams {
-                                if let Some(h) = coarse.at(q.x + e, q.y + n) {
+                            for (c, q) in cams.iter().enumerate() {
+                                if let Some(h) = cams_at.at_checked(c, i, j) {
                                     if q.z - fit(q.x, q.y) - h < CLEARANCE {
                                         cost += tau;
                                     }
@@ -1507,8 +1618,8 @@ pub fn run(mut a: Args) -> Res<()> {
                             .sum::<f64>()
                             / d.len() as f64;
                         // Underground cameras are not a solution.
-                        for q in &cams {
-                            if let Some(h) = coarse.at(q.x + e, q.y + n) {
+                        for (c, q) in cams.iter().enumerate() {
+                            if let Some(h) = cams_at.at_checked(c, i, j) {
                                 if q.z - med - h < CLEARANCE {
                                     cost += tau;
                                 }
@@ -2053,6 +2164,40 @@ mod tests {
         assert!(gp.worst_deg(&Orientation::new(200.0, -15.0, 3.0).enu_from_cam()) < 1e-9);
         let off = gp.worst_deg(&Orientation::new(30.0, -20.0, 3.0).enu_from_cam());
         assert!((off - 5.0).abs() < 1e-3, "{off}");
+    }
+
+    #[test]
+    fn lattice_lookup_matches_the_grid() {
+        let (half, step) = (2000.0, 50.0);
+        let n = (2.0 * half / step) as usize + 1;
+        let z = (0..n * n).map(|k| ((k * 7919) % 1000) as f32).collect();
+        let g = Grid { half, step, n, z };
+        let pts = [
+            [-1234.5, 377.25],
+            [10.0, -20.0],
+            [999.9, 1500.1],
+            [-1890.0, -1.0],
+        ];
+        let look = LatticeLookup::new(&g, 5, pts);
+        for i in -8..=8 {
+            for j in -8..=8 {
+                let (de, dn) = (250.0 * i as f64, 250.0 * j as f64);
+                let want: Vec<Option<f64>> =
+                    pts.iter().map(|p| g.at(p[0] + de, p[1] + dn)).collect();
+                assert_eq!(
+                    look.covers(i, j),
+                    want.iter().all(Option::is_some),
+                    "{i} {j}"
+                );
+                for (p, w) in want.iter().enumerate() {
+                    let got = look.at_checked(p, i, j);
+                    assert_eq!(got.is_some(), w.is_some(), "{i} {j} {p}");
+                    if let (Some(a), Some(b)) = (got, w) {
+                        assert!((a - b).abs() < 1e-9, "{i} {j} {p}: {a} {b}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
