@@ -78,6 +78,7 @@ use nalgebra::{DVector, Matrix3, Vector3};
 use serde::{Deserialize, Serialize};
 use skyline::{detect_skyline_in_band, DetectOptions, ImageRef, PixelFormat};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -569,12 +570,20 @@ fn shape_test(v: &View, pts: &[Pt], max_shift: f64, floor: f64, alpha: f64) -> O
     let mut r0: Vec<f64> = xy.iter().map(|(x, y)| (y - a0 - b0 * x).abs()).collect();
     let null = (1.4826 * median(&mut r0)).max(floor);
     let k = max_shift.ceil() as i64;
+    // The shifted columns overlap (points every few columns, shifts of one): find each
+    // column's horizon row once (`skyline_row` searches the whole column).
+    let mut rows: HashMap<u64, Option<f64>> = HashMap::new();
     let mut best: Option<(f64, f64, Vec<Option<f64>>)> = None;
     for s in -k..=k {
         let s = s as f64;
         let d: Vec<Option<(f64, f64)>> = pts
             .iter()
-            .map(|p| skyline_row(&v.cam, &v.pano, p[0] + s).map(|h| (p[0], h - p[1])))
+            .map(|p| {
+                let x = p[0] + s;
+                rows.entry(x.to_bits())
+                    .or_insert_with(|| skyline_row(&v.cam, &v.pano, x))
+                    .map(|h| (p[0], h - p[1]))
+            })
             .collect();
         let dd: Vec<(f64, f64)> = d.iter().flatten().copied().collect();
         if dd.len() < pts.len() / 2 || dd.len() < 8 {
