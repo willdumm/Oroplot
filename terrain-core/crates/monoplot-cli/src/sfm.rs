@@ -91,7 +91,7 @@ pub struct Args {
     /// Also write a shaded-relief map of the DEM grid (lakes in blue, 1 km grid, prior in red).
     #[arg(long)]
     map: bool,
-    /// Distinct grid-search basins to prescreen with a short LM on the blurred levels. The grid
+    /// Distinct grid-search basins to prescreen with a short LM on the 100 m level. The grid
     /// score ranks the true basin of a low pass poorly (IMG_3098 video: #450), so the default
     /// keeps them all (~1100 for a 3 km, ±180° search).
     #[arg(long, default_value_t = 5000)]
@@ -1690,9 +1690,11 @@ pub fn run(mut a: Args) -> Res<()> {
             basins[0].cost
         );
 
-        // ---- prescreen: a short LM on the two blurred levels with few points.
+        // ---- prescreen: a short LM on the 100 m level with few points.
         // The grid score on the 300 m blur alone ranks the true basin of a real block
-        // behind dozens of false ones; a few LM steps separate them.
+        // behind dozens of false ones; a few LM steps separate them. An LM pass on the
+        // 300 m level first cost half the prescreen and moved the final poses only along
+        // their near-flat valleys (12 video clips, 20 stills pairs: none worse vs video).
         let quick_pts = subsample(&block.pts, 250);
         let quick_opts = LmOptions {
             max_iters: 15,
@@ -1701,38 +1703,25 @@ pub fn run(mut a: Args) -> Res<()> {
             jacobian: false,
             ..LmOptions::default()
         };
+        let (sigma, g) = &levels[1];
+        let c = sigma / 2.0;
         let screened: Vec<(Candidate, usize)> = pool.install(|| {
             basins
                 .par_iter()
                 .enumerate()
                 .map(|(rank, seed)| {
-                    let mut x = seed.x();
-                    let mut cost = f64::INFINITY;
-                    for (sigma, g) in &levels[..2] {
-                        let phi = block.inflation(g, &x, &quick_pts);
-                        let c = sigma / 2.0;
-                        let out = minimize_analytic(
-                            |v: &DVector<f64>| {
-                                residuals(&block, g, v.as_slice(), c, &quick_pts, &phi)
-                            },
-                            |v: &DVector<f64>| {
-                                residuals_jacobian(
-                                    &block,
-                                    g,
-                                    v.as_slice(),
-                                    c,
-                                    &quick_pts,
-                                    &phi,
-                                    &steps,
-                                )
-                            },
-                            DVector::from_column_slice(&x),
-                            &quick_opts,
-                        );
-                        x.copy_from_slice(out.x.as_slice());
-                        cost = out.cost / quick_pts.len() as f64;
-                    }
-                    (Candidate::new(&x, cost), rank)
+                    let x = seed.x();
+                    let phi = block.inflation(g, &x, &quick_pts);
+                    let out = minimize_analytic(
+                        |v: &DVector<f64>| residuals(&block, g, v.as_slice(), c, &quick_pts, &phi),
+                        |v: &DVector<f64>| {
+                            residuals_jacobian(&block, g, v.as_slice(), c, &quick_pts, &phi, &steps)
+                        },
+                        DVector::from_column_slice(&x),
+                        &quick_opts,
+                    );
+                    let cost = out.cost / quick_pts.len() as f64;
+                    (Candidate::new(out.x.as_slice(), cost), rank)
                 })
                 .collect()
         });
