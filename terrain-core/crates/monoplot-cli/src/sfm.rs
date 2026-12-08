@@ -23,7 +23,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 #[derive(ClapArgs, Clone)]
@@ -485,10 +485,104 @@ pub(crate) struct Grid {
     half: f64,
     step: f64,
     n: usize,
-    z: Vec<f32>,
+    z: Cells,
+}
+
+/// A grid's heights: all of them, or a blur of another grid's computed a chunk at a time on
+/// first use (refinement reads only the parts of the fine levels near its candidates).
+enum Cells {
+    Dense(Arc<Vec<f32>>),
+    Lazy(Box<LazyBlur>),
+}
+
+/// [`Grid::blurred`] of `src` in square chunks of `CHUNK` cells, each with one more row and
+/// column (shared with the next chunk) so that a cell's four corners are in one chunk.
+struct LazyBlur {
+    src: Arc<Vec<f32>>,
+    radii: [usize; 3],
+    /// Chunks per side.
+    nc: usize,
+    chunks: Vec<OnceLock<Vec<f32>>>,
+}
+
+const CHUNK: usize = 256;
+
+impl LazyBlur {
+    /// The first node of chunk `c` along an axis and its width in nodes.
+    fn span(c: usize, n: usize) -> (usize, usize) {
+        let c0 = c * CHUNK;
+        (c0, (n - 1 - c0).min(CHUNK) + 1)
+    }
+
+    /// Chunk (cx, cy) of the `n`×`n` grid, row-major with its own width: the blur of a copy
+    /// reaching the boxes' total radius further each way (or to the grid's edge, where the
+    /// edge values repeat as in the whole grid's blur), cut back to the chunk.
+    fn chunk(&self, n: usize, cx: usize, cy: usize) -> &[f32] {
+        self.chunks[cy * self.nc + cx].get_or_init(|| {
+            let halo: usize = self.radii.iter().sum();
+            let ((x0, w), (y0, h)) = (Self::span(cx, n), Self::span(cy, n));
+            let (ex0, ey0) = (x0.saturating_sub(halo), y0.saturating_sub(halo));
+            let (ex1, ey1) = ((x0 + w + halo).min(n), (y0 + h + halo).min(n));
+            let (ew, eh) = (ex1 - ex0, ey1 - ey0);
+            let mut a: Vec<f32> = (ey0..ey1)
+                .flat_map(|i| self.src[i * n + ex0..i * n + ex1].iter().copied())
+                .collect();
+            let mut t = vec![0f32; ew];
+            for row in a.chunks_mut(ew) {
+                for r in self.radii {
+                    box_pass_1(row, &mut t, r);
+                    row.copy_from_slice(&t);
+                }
+            }
+            let mut t = vec![0f32; a.len()];
+            for r in self.radii {
+                box_pass(&a, &mut t, eh, ew, r);
+                std::mem::swap(&mut a, &mut t);
+            }
+            let (dx, dy) = (x0 - ex0, y0 - ey0);
+            (0..h)
+                .flat_map(|i| a[(dy + i) * ew + dx..][..w].iter().copied())
+                .collect()
+        })
+    }
 }
 
 impl Grid {
+    pub(crate) fn new(half: f64, step: f64, n: usize, z: Vec<f32>) -> Self {
+        Self {
+            half,
+            step,
+            n,
+            z: Cells::Dense(Arc::new(z)),
+        }
+    }
+
+    /// All the heights, row-major; panics for a lazy grid.
+    fn dense(&self) -> &[f32] {
+        match &self.z {
+            Cells::Dense(z) => z,
+            Cells::Lazy(_) => panic!("a lazily blurred grid has no dense heights"),
+        }
+    }
+
+    /// The heights holding node (ix, iy), which must not be on the last row or column: the
+    /// slice, the node's index in it and its row stride.
+    #[inline]
+    fn cell(&self, ix: usize, iy: usize) -> (&[f32], usize, usize) {
+        match &self.z {
+            Cells::Dense(z) => (z, iy * self.n + ix, self.n),
+            Cells::Lazy(l) => {
+                let (cx, cy) = (ix / CHUNK, iy / CHUNK);
+                let w = LazyBlur::span(cx, self.n).1;
+                (
+                    l.chunk(self.n, cx, cy),
+                    (iy - cy * CHUNK) * w + ix - cx * CHUNK,
+                    w,
+                )
+            }
+        }
+    }
+
     pub(crate) fn sample(
         terrain: &terrain::Terrain,
         frame: &EnuFrame,
@@ -558,17 +652,11 @@ impl Grid {
                 })
                 .collect()
         });
-        Self {
-            half,
-            step,
-            n,
-            z: rows.concat(),
-        }
+        Self::new(half, step, n, rows.concat())
     }
 
-    /// Gaussian blur with standard deviation `sigma` (m), as three box passes per axis.
-    pub(crate) fn blurred(&self, sigma: f64) -> Self {
-        let n = self.n;
+    /// The half-widths of the three box passes of [`Self::blurred`].
+    fn box_radii(&self, sigma: f64) -> [usize; 3] {
         let s = sigma / self.step;
         // Three box passes whose variances (w² − 1)/12 sum to s² (Kovesi): odd widths w and
         // w + 2, so that the blur is close to σ at any step.
@@ -578,8 +666,33 @@ impl Grid {
             / (-4.0 * wl as f64 - 4.0))
             .round()
             .clamp(0.0, 3.0) as usize;
-        let radii: [usize; 3] = std::array::from_fn(|i| if i < m { wl / 2 } else { wl / 2 + 1 });
-        let mut z: Vec<f32> = self.z.clone();
+        std::array::from_fn(|i| if i < m { wl / 2 } else { wl / 2 + 1 })
+    }
+
+    /// [`Self::blurred`], computed in chunks on first use (see [`LazyBlur`]).
+    pub(crate) fn lazily_blurred(&self, sigma: f64) -> Self {
+        let Cells::Dense(src) = &self.z else {
+            panic!("blur of a lazy grid");
+        };
+        let nc = (self.n - 1).div_ceil(CHUNK);
+        Self {
+            half: self.half,
+            step: self.step,
+            n: self.n,
+            z: Cells::Lazy(Box::new(LazyBlur {
+                src: src.clone(),
+                radii: self.box_radii(sigma),
+                nc,
+                chunks: (0..nc * nc).map(|_| OnceLock::new()).collect(),
+            })),
+        }
+    }
+
+    /// Gaussian blur with standard deviation `sigma` (m), as three box passes per axis.
+    pub(crate) fn blurred(&self, sigma: f64) -> Self {
+        let n = self.n;
+        let radii = self.box_radii(sigma);
+        let mut z: Vec<f32> = self.dense().to_vec();
         // The east and north passes commute, so all three east passes run on each row while it
         // is in cache, then all three north passes on bands of columns copied into a scratch.
         z.par_chunks_mut(n).for_each_init(
@@ -614,12 +727,7 @@ impl Grid {
                 z[i * n + c0..i * n + c0 + bw].copy_from_slice(&a[i * bw..(i + 1) * bw]);
             }
         }
-        Self {
-            half: self.half,
-            step: self.step,
-            n,
-            z,
-        }
+        Self::new(self.half, self.step, n, z)
     }
 
     /// The mean over each `k`×`k` box (`k` odd) centred on every `k`-th node (edge values
@@ -630,12 +738,13 @@ impl Grid {
         let (n, h) = (self.n, (k / 2) as isize);
         let m = (n - 1) / k + 1;
         let clamp = |i: isize| i.clamp(0, n as isize - 1) as usize;
+        let z = self.dense();
         let rows: Vec<Vec<f32>> = (0..m)
             .into_par_iter()
             .map(|iy| {
                 let mut acc = vec![0f64; m];
                 for d in -h..=h {
-                    let row = &self.z[clamp((iy * k) as isize + d) * n..][..n];
+                    let row = &z[clamp((iy * k) as isize + d) * n..][..n];
                     for (ix, a) in acc.iter_mut().enumerate() {
                         for e in -h..=h {
                             *a += row[clamp((ix * k) as isize + e)] as f64;
@@ -645,12 +754,7 @@ impl Grid {
                 acc.iter().map(|a| (a / (k * k) as f64) as f32).collect()
             })
             .collect();
-        Self {
-            half: self.half,
-            step: self.step * k as f64,
-            n: m,
-            z: rows.concat(),
-        }
+        Self::new(self.half, self.step * k as f64, m, rows.concat())
     }
 
     /// Bilinear height at (east, north); `None` outside the grid.
@@ -679,10 +783,9 @@ impl Grid {
         }
         let (ix, iy) = (x as usize, y as usize);
         let (fx, fy) = (x - ix as f64, y - iy as f64);
-        let i = iy * self.n + ix;
-        let z = &self.z;
+        let (z, i, w) = self.cell(ix, iy);
         let a = z[i] as f64 * (1.0 - fx) + z[i + 1] as f64 * fx;
-        let b = z[i + self.n] as f64 * (1.0 - fx) + z[i + self.n + 1] as f64 * fx;
+        let b = z[i + w] as f64 * (1.0 - fx) + z[i + w + 1] as f64 * fx;
         Some(a * (1.0 - fy) + b * fy)
     }
 
@@ -697,10 +800,9 @@ impl Grid {
         }
         let (ix, iy) = (x as usize, y as usize);
         let (fx, fy) = (x - ix as f64, y - iy as f64);
-        let i = iy * self.n + ix;
-        let z = &self.z;
+        let (z, i, w) = self.cell(ix, iy);
         let (z00, z10) = (z[i] as f64, z[i + 1] as f64);
-        let (z01, z11) = (z[i + self.n] as f64, z[i + self.n + 1] as f64);
+        let (z01, z11) = (z[i + w] as f64, z[i + w + 1] as f64);
         let a = z00 * (1.0 - fx) + z10 * fx;
         let b = z01 * (1.0 - fx) + z11 * fx;
         let de = ((z10 - z00) * (1.0 - fy) + (z11 - z01) * fy) / self.step;
@@ -812,7 +914,7 @@ impl<'g> LatticeLookup<'g> {
         let n = self.grid.n;
         let (c, [fx, fy]) = self.cell[p];
         let idx = (c + self.k * (j * n as i64 + i)) as usize;
-        let z = &self.grid.z;
+        let z = self.grid.dense();
         let a = z[idx] as f64 * (1.0 - fx) + z[idx + 1] as f64 * fx;
         let b = z[idx + n] as f64 * (1.0 - fx) + z[idx + n + 1] as f64 * fx;
         a * (1.0 - fy) + b * fy
@@ -1513,18 +1615,16 @@ pub fn run(mut a: Args) -> Res<()> {
                 .build()?
                 .install(|| {
                     // The wide blurs have no detail at 10 m: they run on coarser nodes, k
-                    // steps apart, less the variance of the box that made them.
+                    // steps apart, less the variance of the box that made them. The finest
+                    // runs on the base nodes, a chunk at a time as refinement reaches it.
                     [(300.0, 5), (100.0, 3), (30.0, 1)]
                         .into_iter()
                         .map(|(s, k)| {
-                            let g = if k == 1 {
-                                None
-                            } else {
-                                Some(base.downsampled(k))
-                            };
-                            let g = g.as_ref().unwrap_or(&base);
+                            if k == 1 {
+                                return (s, base.lazily_blurred(s));
+                            }
                             let box_var = (k * k - 1) as f64 / 12.0 * base.step * base.step;
-                            (s, g.blurred((s * s - box_var).sqrt()))
+                            (s, base.downsampled(k).blurred((s * s - box_var).sqrt()))
                         })
                         .collect()
                 });
@@ -2252,7 +2352,8 @@ pub fn run(mut a: Args) -> Res<()> {
 fn write_map(g: &Grid, path: &Path) -> Res<()> {
     let n = g.n;
     let mut img = image::RgbImage::new(n as u32 - 2, n as u32 - 2);
-    let z = |ix: usize, iy: usize| g.z[iy * n + ix] as f64;
+    let gz = g.dense();
+    let z = |ix: usize, iy: usize| gz[iy * n + ix] as f64;
     let km = (1000.0 / g.step).round() as usize;
     let centre = n / 2;
     for iy in 1..n - 1 {
@@ -2321,11 +2422,35 @@ mod tests {
     }
 
     #[test]
+    fn lazy_blur_matches_the_whole_blur() {
+        // Three chunks per side, the last only 4 nodes wide; rough, positive heights.
+        let (step, n) = (10.0, 2 * CHUNK + 4);
+        let half = (n - 1) as f64 * step / 2.0;
+        let z = (0..n * n)
+            .map(|k| ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54) as f32 + 0.37)
+            .collect();
+        let base = Grid::new(half, step, n, z);
+        let (full, lazy) = (base.blurred(30.0), base.lazily_blurred(30.0));
+        let mut worst: f64 = 0.0;
+        for iy in 0..n - 1 {
+            for ix in 0..n - 1 {
+                // Each node, and the far corner of its cell, through the chunk holding the cell.
+                let (e, nn) = (ix as f64 * step - half, iy as f64 * step - half);
+                for (de, dn) in [(0.0, 0.0), (0.999, 0.999)] {
+                    let (e, nn) = (e + de * step, nn + dn * step);
+                    worst = worst.max((full.at(e, nn).unwrap() - lazy.at(e, nn).unwrap()).abs());
+                }
+            }
+        }
+        assert!(worst < 1e-3, "{worst}");
+    }
+
+    #[test]
     fn lattice_lookup_matches_the_grid() {
         let (half, step) = (2000.0, 50.0);
         let n = (2.0 * half / step) as usize + 1;
         let z = (0..n * n).map(|k| ((k * 7919) % 1000) as f32).collect();
-        let g = Grid { half, step, n, z };
+        let g = Grid::new(half, step, n, z);
         let pts = [
             [-1234.5, 377.25],
             [10.0, -20.0],
@@ -2363,7 +2488,7 @@ mod tests {
         let z = (0..n * n)
             .map(|k| hill(-half + (k % n) as f64 * step, -half + (k / n) as f64 * step) as f32)
             .collect();
-        let g = Grid { half, step, n, z };
+        let g = Grid::new(half, step, n, z);
         let camera = ColmapCamera {
             width: 100,
             height: 100,
@@ -2457,7 +2582,7 @@ mod tests {
                 (300.0 + 200.0 * (e / 900.0).sin() * (nn / 700.0).cos() + noise(k)) as f32
             })
             .collect();
-        let base = Grid { half, step, n, z };
+        let base = Grid::new(half, step, n, z);
         for (sigma, k) in [(300.0, 5), (100.0, 3)] {
             let full = base.blurred(sigma);
             let box_var = (k * k - 1) as f64 / 12.0 * step * step;
