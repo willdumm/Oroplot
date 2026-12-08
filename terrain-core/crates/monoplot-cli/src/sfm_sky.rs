@@ -1074,6 +1074,7 @@ impl Sky<'_, '_> {
                 &LmOptions {
                     max_iters: 30,
                     rel_tol: 1e-7,
+                    jacobian: false,
                     ..LmOptions::default()
                 },
             );

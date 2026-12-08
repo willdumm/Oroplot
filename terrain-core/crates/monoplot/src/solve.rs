@@ -479,13 +479,21 @@ fn refine(
 
     let x0 = DVector::from_iterator(free.len(), free.iter().map(|&i| full0[i]));
     let steps: Vec<f64> = free.iter().map(|&i| STEPS[i]).collect();
-    let out = lm::minimize(residuals, x0, &steps, &opts.lm);
+    // The covariance needs the Jacobian at the solution.
+    let lm_opts = LmOptions {
+        jacobian: true,
+        ..opts.lm
+    };
+    let out = lm::minimize(residuals, x0, &steps, &lm_opts);
     let x = expand(&out.x);
     let mut camera = camera_at(prior, &x);
     camera.orientation.yaw = camera.orientation.yaw.rem_euclid(360.0);
     let camera = camera.with_pose(camera.position, camera.orientation);
 
-    let covariance = covariance(&out.jacobian, &free);
+    let covariance = covariance(
+        out.jacobian.as_ref().expect("asked for the Jacobian"),
+        &free,
+    );
     let quality = quality(
         &camera,
         input,

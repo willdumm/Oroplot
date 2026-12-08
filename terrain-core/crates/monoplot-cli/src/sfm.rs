@@ -915,6 +915,26 @@ pub(crate) struct Pt3 {
     o: Vector3<f64>,
     /// σ along the ray over σ across it: √2 / sin(parallax), capped.
     along: f64,
+    /// The misfit's weight for the point's distance: the median distance over its own, from
+    /// the path's centre in the model (`Posed::weight`).
+    dist_w: f64,
+}
+
+impl Pt3 {
+    fn new(
+        p: Vector3<f64>,
+        o: Vector3<f64>,
+        along: f64,
+        path_centre: &Vector3<f64>,
+        median_dist: f64,
+    ) -> Self {
+        Self {
+            p,
+            o,
+            along,
+            dist_w: median_dist / (p - path_centre).norm().max(1e-9),
+        }
+    }
 }
 
 /// Cap of a point's along-ray σ over its across-ray σ (a parallax of about 0.08°).
@@ -951,14 +971,6 @@ impl Block<'_> {
             shift: Vector3::new(x[4], x[5], x[6]),
             weight_scale: (mid - x[3]).exp(),
         }
-    }
-
-    /// Divides a vertical misfit by the point's distance from the cameras (relative to the
-    /// median, at the middle of the scale range), so misfits are angles in disguise and
-    /// shrinking the block gains nothing.
-    #[inline]
-    fn posed_weight(&self, p: &Posed, v: &Vector3<f64>) -> f64 {
-        self.median_dist / (v - self.path_centre).norm().max(1e-9) * p.weight_scale
     }
 
     /// Each point's height-misfit σ relative to the median point's, at pose `x` on grid
@@ -1007,6 +1019,14 @@ impl Posed {
     fn place(&self, v: &Vector3<f64>) -> Vector3<f64> {
         self.scale * (self.m * v) + self.shift
     }
+
+    /// Divides a vertical misfit by the point's distance from the cameras (relative to the
+    /// median, at the middle of the scale range), so misfits are angles in disguise and
+    /// shrinking the block gains nothing.
+    #[inline]
+    fn weight(&self, pt: &Pt3) -> f64 {
+        pt.dist_w * self.weight_scale
+    }
 }
 
 /// Cauchy-weighted residual: ½ r'² = ½ c² ln(1 + (r/c)²).
@@ -1043,9 +1063,7 @@ pub(crate) fn misfits(
         .zip(phi)
         .map(|(pt, f)| {
             let q = pose.place(&pt.p);
-            let d = g
-                .at(q.x, q.y)
-                .map(|h| (q.z - h) * b.posed_weight(&pose, &pt.p) / f);
+            let d = g.at(q.x, q.y).map(|h| (q.z - h) * pose.weight(pt) / f);
             (q.x, q.y, d)
         })
         .collect()
@@ -1067,31 +1085,27 @@ pub(crate) fn residuals(
         let q = pose.place(&pt.p);
         let d = g
             .at(q.x, q.y)
-            .map_or(OUTSIDE, |h| (q.z - h) * b.posed_weight(&pose, &pt.p) / f);
+            .map_or(OUTSIDE, |h| (q.z - h) * pose.weight(pt) / f);
         r.push(cauchy(d, c));
     }
-    other_rows(b, g, x, c, &pose, pts.len(), &mut r);
-    DVector::from_vec(r)
-}
-
-/// The rows of [`residuals`] after the points': camera clearance, priors and barriers.
-fn other_rows(
-    b: &Block,
-    g: &Grid,
-    x: &[f64],
-    c: f64,
-    pose: &Posed,
-    n_pts: usize,
-    r: &mut Vec<f64>,
-) {
-    let m = pose.m;
     for p in &b.cams {
         let q = pose.place(p);
         let short = g
             .at(q.x, q.y)
             .map_or(0.0, |h| (CLEARANCE - (q.z - h)).max(0.0));
-        r.push(short / 5.0);
+        r.push(short / CLEARANCE_UNIT);
     }
+    prior_rows(b, x, c, &pose, pts.len(), &mut r);
+    DVector::from_vec(r)
+}
+
+/// Metres of missing camera clearance per unit of residual.
+const CLEARANCE_UNIT: f64 = 5.0;
+
+/// The rows of [`residuals`] after the points' and the cameras' clearance: priors and
+/// barriers. They do not depend on the terrain.
+fn prior_rows(b: &Block, x: &[f64], c: f64, pose: &Posed, n_pts: usize, r: &mut Vec<f64>) {
+    let m = pose.m;
     // Barriers: without them the cost is minimised by shrinking the block onto the surface.
     let w = (n_pts as f64).sqrt() * c;
     let out_of =
@@ -1139,8 +1153,9 @@ fn other_rows(
     );
 }
 
-/// Jacobian of [`residuals`]: analytic in the point rows (the bilinear terrain gradient of
-/// the cell each point falls in), forward differences with `steps` in the few other rows.
+/// Jacobian of [`residuals`]: analytic in the point and camera-clearance rows (the bilinear
+/// terrain gradient of the cell each point or camera falls in), forward differences with
+/// `steps` in the few prior rows.
 pub(crate) fn residuals_jacobian(
     b: &Block,
     g: &Grid,
@@ -1155,15 +1170,36 @@ pub(crate) fn residuals_jacobian(
     let deg = std::f64::consts::PI / 180.0;
     let dm = partials.map(|p| pose.scale * deg * p * b.model.frames[0].r);
     let mut rest = Vec::new();
-    other_rows(b, g, x, c, &pose, pts.len(), &mut rest);
-    let mut j = DMatrix::zeros(pts.len() + rest.len(), 7);
+    prior_rows(b, x, c, &pose, pts.len(), &mut rest);
+    let n_cams = b.cams.len();
+    let mut j = DMatrix::zeros(pts.len() + n_cams + rest.len(), 7);
+    for (k, p) in b.cams.iter().enumerate() {
+        let smv = pose.scale * (pose.m * p);
+        let q = smv + pose.shift;
+        let Some((h, he, hn)) = g.at_grad(q.x, q.y) else {
+            continue;
+        };
+        if CLEARANCE - (q.z - h) <= 0.0 {
+            continue;
+        }
+        // The row is (CLEARANCE − (q_z − h)) / unit: its slope is minus that of the height.
+        let slope = |u: Vector3<f64>| -(u.z - he * u.x - hn * u.y) / CLEARANCE_UNIT;
+        let i = pts.len() + k;
+        for a in 0..3 {
+            j[(i, a)] = slope(dm[a] * p);
+        }
+        j[(i, 3)] = slope(smv);
+        j[(i, 4)] = he / CLEARANCE_UNIT;
+        j[(i, 5)] = hn / CLEARANCE_UNIT;
+        j[(i, 6)] = -1.0 / CLEARANCE_UNIT;
+    }
     for (i, (pt, f)) in pts.iter().zip(phi).enumerate() {
         let smv = pose.scale * (pose.m * pt.p);
         let q = smv + pose.shift;
         let Some((h, he, hn)) = g.at_grad(q.x, q.y) else {
             continue;
         };
-        let wf = b.posed_weight(&pose, &pt.p) / f;
+        let wf = pose.weight(pt) / f;
         let d = (q.z - h) * wf;
         let k = cauchy_slope(d, c) * wf;
         let slope = |u: Vector3<f64>| u.z - he * u.x - hn * u.y;
@@ -1181,9 +1217,9 @@ pub(crate) fn residuals_jacobian(
     for (a, step) in steps.iter().enumerate() {
         xp[a] = x[a] + step;
         let mut moved = Vec::with_capacity(rest.len());
-        other_rows(b, g, &xp, c, &b.posed(&xp), n, &mut moved);
+        prior_rows(b, &xp, c, &b.posed(&xp), n, &mut moved);
         for (row, (p, r0)) in moved.iter().zip(&rest).enumerate() {
-            j[(n + row, a)] = (p - r0) / step;
+            j[(n + n_cams + row, a)] = (p - r0) / step;
         }
         xp[a] = x[a];
     }
@@ -1336,10 +1372,14 @@ pub fn run(mut a: Args) -> Res<()> {
             .points
             .iter()
             .zip(&model.point_info)
-            .map(|(p, i)| Pt3 {
-                p: p - c0,
-                o: i.origin - c0,
-                along: (std::f64::consts::SQRT_2 / i.sin_parallax.max(1e-12)).min(MAX_ALONG),
+            .map(|(p, i)| {
+                Pt3::new(
+                    p - c0,
+                    i.origin - c0,
+                    (std::f64::consts::SQRT_2 / i.sin_parallax.max(1e-12)).min(MAX_ALONG),
+                    &path_centre,
+                    median_dist,
+                )
             })
             .collect(),
         cams: model.frames.iter().map(|f| f.centre - c0).collect(),
@@ -1652,6 +1692,7 @@ pub fn run(mut a: Args) -> Res<()> {
             max_iters: 15,
             rel_tol: 1e-5,
             forward: true,
+            jacobian: false,
             ..LmOptions::default()
         };
         let screened: Vec<(Candidate, usize)> = pool.install(|| {
@@ -1764,6 +1805,7 @@ pub fn run(mut a: Args) -> Res<()> {
     let opts = LmOptions {
         max_iters: 40,
         rel_tol: 1e-7,
+        jacobian: false,
         ..LmOptions::default()
     };
     let solutions: Vec<Solution> = pool.install(|| {
@@ -2254,13 +2296,14 @@ mod tests {
                 let (e, nn) = (-2496.7 + 83.0 * i as f64, 1903.4 - 61.0 * i as f64);
                 let q = Vector3::new(e, nn, hill(e, nn) + (i as f64 * 1.7).sin() * 25.0);
                 let p = pose.m.transpose() * (q - pose.shift) / pose.scale;
-                Pt3 {
-                    p,
-                    o: Vector3::zeros(),
-                    along: 1.0,
-                }
+                Pt3::new(p, Vector3::zeros(), 1.0, &b.path_centre, b.median_dist)
             })
             .collect();
+        // A third camera 20 m above the hills, short of the clearance.
+        let (e, nn) = (731.3, -412.9);
+        let low = Vector3::new(e, nn, hill(e, nn) + 20.0);
+        b.cams
+            .push(pose.m.transpose() * (low - pose.shift) / pose.scale);
         let phi = vec![1.0; b.pts.len()];
         let c = 15.0;
         let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
@@ -2278,6 +2321,12 @@ mod tests {
                 .map(|i| (j[(i, k)] - fd[i]).abs() / scale)
                 .fold(0.0, f64::max);
             assert!(worst < 1e-5, "param {k}: worst relative error {worst:.2e}");
+            // The cameras' clearance rows: the low one's is active, the others' zero.
+            for i in b.pts.len()..b.pts.len() + b.cams.len() {
+                let err = (j[(i, k)] - fd[i]).abs() / fd[i].abs().max(1e-3);
+                assert!(err < 1e-5, "param {k} row {i}: {} vs {}", j[(i, k)], fd[i]);
+            }
+            assert!(fd[b.pts.len() + 2] != 0.0);
         }
     }
 

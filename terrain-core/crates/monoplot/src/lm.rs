@@ -12,6 +12,9 @@ pub struct LmOptions {
     /// Forward instead of central differences: half the residual evaluations per Jacobian,
     /// for residuals that are smooth at the step scale.
     pub forward: bool,
+    /// Return the Jacobian at the solution (`LmOutcome::jacobian`). Without it, no
+    /// Jacobian is computed that no step uses.
+    pub jacobian: bool,
 }
 
 impl Default for LmOptions {
@@ -21,6 +24,7 @@ impl Default for LmOptions {
             rel_tol: 1e-10,
             lambda0: 1e-3,
             forward: false,
+            jacobian: true,
         }
     }
 }
@@ -31,8 +35,8 @@ pub struct LmOutcome {
     pub cost: f64,
     pub iterations: usize,
     pub converged: bool,
-    /// Jacobian at `x`.
-    pub jacobian: DMatrix<f64>,
+    /// Jacobian at `x`, if `LmOptions::jacobian`.
+    pub jacobian: Option<DMatrix<f64>>,
 }
 
 fn cost(r: &DVector<f64>) -> f64 {
@@ -166,13 +170,17 @@ fn minimize_with(
             // No step reduces the cost: we are at a (local) minimum.
             converged = true;
         }
-        if converged {
+        if converged || (iterations == opts.max_iters && !opts.jacobian) {
             break;
         }
         j = jac(&x, &r);
         fresh = true;
     }
-    let jacobian = if fresh { j } else { jac(&x, &r) };
+    let jacobian = match (opts.jacobian, fresh) {
+        (false, _) => None,
+        (true, true) => Some(j),
+        (true, false) => Some(jac(&x, &r)),
+    };
     LmOutcome {
         x,
         cost: c,
