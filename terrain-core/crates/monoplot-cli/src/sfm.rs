@@ -2126,6 +2126,14 @@ pub fn run(mut a: Args) -> Res<()> {
         jacobian: false,
         ..LmOptions::default()
     };
+    // The coarser levels only carry a seed near the finest level's minimum, so a few loose
+    // steps do there: the 12 video clips' final poses moved <= 18 m and the stills pairs'
+    // <= 14 m (none to another basin) for ~12% less refine time.
+    let mid_opts = LmOptions {
+        max_iters: 6,
+        rel_tol: 1e-3,
+        ..opts
+    };
     let solutions: Vec<Solution> = pool.install(|| {
         seeds
             .par_iter()
@@ -2135,7 +2143,12 @@ pub fn run(mut a: Args) -> Res<()> {
                     let mut x = seed.x();
                     let mut lv = Vec::new();
                     let mut cost = 0.0;
-                    for (sigma, g) in lvls {
+                    for (li, (sigma, g)) in lvls.iter().enumerate() {
+                        let opts = if li + 1 < lvls.len() {
+                            &mid_opts
+                        } else {
+                            &opts
+                        };
                         let c = (sigma / 2.0).max(8.0);
                         let phi = block.inflation(g, &x, &fit_pts);
                         let out = minimize_analytic(
@@ -2154,7 +2167,7 @@ pub fn run(mut a: Args) -> Res<()> {
                                 )
                             },
                             DVector::from_column_slice(&x),
-                            &opts,
+                            opts,
                         );
                         x.copy_from_slice(out.x.as_slice());
                         cost = out.cost / fit_pts.len() as f64;
