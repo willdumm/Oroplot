@@ -1764,26 +1764,61 @@ pub fn run(mut a: Args) -> Res<()> {
         };
         let (sigma, g) = &levels[1];
         let c = sigma / 2.0;
-        let screened: Vec<(Candidate, usize)> = pool.install(|| {
+        // Two stages: every basin gets a few LM iterations, and only the best quarter of them
+        // (at least --seeds) the rest. The basins that end as the solution rank deep in the
+        // grid score (#515 of 952 for one stills pair) but not after 5 iterations: on 12 video
+        // clips and 20 stills pairs it kept every basin and halved the prescreen.
+        const FIRST_ITERS: usize = 5;
+        const KEEP: f64 = 0.25;
+        let lm = |x: &[f64], phi: &[f64], iters: usize| {
+            let opts = LmOptions {
+                max_iters: iters,
+                ..quick_opts.clone()
+            };
+            minimize_analytic(
+                |v: &DVector<f64>| residuals(&block, g, v.as_slice(), c, &quick_pts, phi),
+                |v: &DVector<f64>| {
+                    residuals_jacobian(&block, g, v.as_slice(), c, &quick_pts, phi, &steps)
+                },
+                DVector::from_column_slice(x),
+                &opts,
+            )
+        };
+        // (pose, cost, converged, phi, search rank)
+        let mut runs: Vec<(Vec<f64>, f64, bool, Vec<f64>, usize)> = pool.install(|| {
             basins
                 .par_iter()
                 .enumerate()
                 .map(|(rank, seed)| {
                     let x = seed.x();
                     let phi = block.inflation(g, &x, &quick_pts);
-                    let out = minimize_analytic(
-                        |v: &DVector<f64>| residuals(&block, g, v.as_slice(), c, &quick_pts, &phi),
-                        |v: &DVector<f64>| {
-                            residuals_jacobian(&block, g, v.as_slice(), c, &quick_pts, &phi, &steps)
-                        },
-                        DVector::from_column_slice(&x),
-                        &quick_opts,
-                    );
-                    let cost = out.cost / quick_pts.len() as f64;
-                    (Candidate::new(out.x.as_slice(), cost), rank)
+                    let out = lm(&x, &phi, FIRST_ITERS);
+                    (
+                        out.x.as_slice().to_vec(),
+                        out.cost,
+                        out.converged,
+                        phi,
+                        rank,
+                    )
                 })
                 .collect()
         });
+        // The basins left out end behind every kept one: LM only lowers a cost.
+        runs.sort_by(|p, q| p.1.total_cmp(&q.1));
+        let keep = ((runs.len() as f64 * KEEP).ceil() as usize)
+            .max(a.seeds)
+            .min(runs.len());
+        pool.install(|| {
+            runs[..keep].par_iter_mut().filter(|r| !r.2).for_each(|r| {
+                let out = lm(&r.0, &r.3, quick_opts.max_iters - FIRST_ITERS);
+                r.0 = out.x.as_slice().to_vec();
+                r.1 = out.cost;
+            });
+        });
+        let screened: Vec<(Candidate, usize)> = runs
+            .into_iter()
+            .map(|(x, cost, _, _, rank)| (Candidate::new(&x, cost / quick_pts.len() as f64), rank))
+            .collect();
         let mut screened = screened;
         screened.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
         let ranked = screened.clone();
