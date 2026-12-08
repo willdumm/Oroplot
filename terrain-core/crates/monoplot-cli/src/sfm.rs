@@ -2072,7 +2072,7 @@ pub fn run(mut a: Args) -> Res<()> {
                             s.result.cost,
                             r.point.0,
                             r.point.1,
-                            r.frames.iter().map(|(s, t)| format!("σ {s:.1} τ {t:.1}")).collect::<Vec<_>>().join(", ")
+                            r.frames.iter().map(|f| f.map_or("unused".into(), |(s, t)| format!("σ {s:.1} τ {t:.1}"))).collect::<Vec<_>>().join(", ")
                         );
                     }
                 }

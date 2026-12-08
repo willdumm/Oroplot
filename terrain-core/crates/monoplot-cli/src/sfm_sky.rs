@@ -259,21 +259,27 @@ pub(crate) struct RawFrame {
     pub used: bool,
 }
 
-/// A noise model: the points' σ (m) and τ, and each frame's σ (px) and τ (columns); and
-/// the extent of the data the fits are compared on: the most points and, per frame, the
-/// most skyline columns any fit had.
+/// A noise model: the points' σ (m) and τ, and each frame's σ (px) and τ (columns), `None`
+/// for a frame left out of the comparison; and the extent of the data the fits are compared
+/// on: the most points and, per frame, the most skyline columns any fit had.
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct Noise {
     pub point: (f64, f64),
-    pub frames: Vec<(f64, f64)>,
+    pub frames: Vec<Option<(f64, f64)>>,
     pub n_points: usize,
     pub cols: Vec<usize>,
 }
 
 impl Noise {
     /// The sharpest noise any of `fits` measured: the points' from the fit whose points
-    /// scatter least, each frame's from the fit where it scatters least while used (any
-    /// fit when none uses it). The best explanation's noise bounds the data's.
+    /// scatter least, each frame's from the fit where it scatters least while used. The best
+    /// explanation's noise bounds the data's.
+    ///
+    /// A frame that no fit uses is left out: its detection failed at every pose compared, so
+    /// it says nothing about which is right, and pricing its columns at the gate under a σ
+    /// measured on a rejected line adds a large constant set by whichever fragment scattered
+    /// least (IMG_3106-3107: 299 of a cost of 303, from 8 columns at σ 0.9 px; IMG_3112: 43
+    /// in one run and 321 in another at the same pose).
     pub(crate) fn reference<'a>(fits: impl IntoIterator<Item = &'a SkyFit>) -> Option<Noise> {
         let fits: Vec<&SkyFit> = fits.into_iter().collect();
         let first = fits.first()?;
@@ -283,16 +289,11 @@ impl Noise {
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
         let frames = (0..first.frames.len())
             .map(|i| {
-                let pick = |used_only: bool| {
-                    fits.iter()
-                        .filter_map(|f| f.frames.get(i))
-                        .filter(|s| s.used || !used_only)
-                        .map(|s| (s.sigma_px, s.tau))
-                        .min_by(|a, b| a.0.total_cmp(&b.0))
-                };
-                pick(true)
-                    .or_else(|| pick(false))
-                    .unwrap_or((GATE_MIN_PX, 1.0))
+                fits.iter()
+                    .filter_map(|f| f.frames.get(i))
+                    .filter(|s| s.used)
+                    .map(|s| (s.sigma_px, s.tau))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
             })
             .collect();
         let n_points = fits.iter().map(|f| f.raw.d.len()).max()?;
@@ -319,6 +320,7 @@ impl Raw {
     /// a Cauchy likelihood with the points counted as n/τ independent (with the normalizer
     /// ln σ), and a Gaussian one over each used frame's columns, 1/τ each (`col_cost`), the
     /// miss capped at the reference gate; dropped frames and missing columns count at the gate.
+    /// Frames the reference leaves out count nothing.
     ///
     /// Columns the fit itself gated are scored like the rest: each fit gates relative to its
     /// own median miss, so a sharper fit gates more, and charging the gate for those would
@@ -341,7 +343,8 @@ impl Raw {
             * c2
             / (2.0 * tp);
         let mut sky = 0.0;
-        for ((fr, &(s, t)), &cols) in self.frames.iter().zip(&r.frames).zip(&r.cols) {
+        for ((fr, rf), &cols) in self.frames.iter().zip(&r.frames).zip(&r.cols) {
+            let Some((s, t)) = *rf else { continue };
             let gate = (5.0 * s).max(GATE_MIN_PX);
             let k2 = (self.w * self.c).powi(2) / t;
             sky += k2 * gate_cost(gate, s) * cols.saturating_sub(fr.miss.len()) as f64;
