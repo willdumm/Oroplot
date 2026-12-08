@@ -97,7 +97,7 @@ pub struct Args {
     #[arg(long, default_value_t = 5000)]
     prescreen: usize,
     /// Model points scored per pose in the grid search (its cost is linear in this).
-    #[arg(long, default_value_t = 400)]
+    #[arg(long, default_value_t = 200)]
     search_points: usize,
     /// Prescreened basins to refine fully.
     #[arg(long, default_value_t = 24)]
