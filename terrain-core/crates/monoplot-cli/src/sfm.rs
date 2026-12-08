@@ -22,6 +22,7 @@ use nalgebra::{DMatrix, DVector, Matrix3, Quaternion, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -488,62 +489,209 @@ pub(crate) struct Grid {
     z: Cells,
 }
 
-/// A grid's heights: all of them, or a blur of another grid's computed a chunk at a time on
-/// first use (refinement reads only the parts of the fine levels near its candidates).
+/// A grid's heights: all of them, or computed a chunk at a time on first use (refinement reads
+/// only the parts of the fine levels near its candidates).
+#[derive(Clone)]
 enum Cells {
     Dense(Arc<Vec<f32>>),
-    Lazy(Box<LazyBlur>),
+    Lazy(Arc<Lazy>),
 }
 
-/// [`Grid::blurred`] of `src` in square chunks of `CHUNK` cells, each with one more row and
-/// column (shared with the next chunk) so that a cell's four corners are in one chunk.
-struct LazyBlur {
-    src: Arc<Vec<f32>>,
-    radii: [usize; 3],
+/// The heights of an `n`×`n` grid in square chunks of `CHUNK` cells, each with one more row
+/// and column (shared with the next chunk) so that a cell's four corners are in one chunk.
+struct Lazy {
+    n: usize,
     /// Chunks per side.
     nc: usize,
     chunks: Vec<OnceLock<Vec<f32>>>,
+    fill: Fill,
+}
+
+/// What a lazy grid's chunks hold.
+enum Fill {
+    /// The DEM.
+    Dem(DemNodes),
+    /// [`Grid::blurred`] of another grid of the same nodes, with these box half-widths.
+    Blur { src: Cells, radii: [usize; 3] },
 }
 
 const CHUNK: usize = 256;
 
-impl LazyBlur {
-    /// The first node of chunk `c` along an axis and its width in nodes.
-    fn span(c: usize, n: usize) -> (usize, usize) {
-        let c0 = c * CHUNK;
-        (c0, (n - 1 - c0).min(CHUNK) + 1)
+impl Lazy {
+    fn new(n: usize, fill: Fill) -> Self {
+        let nc = (n - 1).div_ceil(CHUNK);
+        Self {
+            n,
+            nc,
+            chunks: (0..nc * nc).map(|_| OnceLock::new()).collect(),
+            fill,
+        }
     }
 
-    /// Chunk (cx, cy) of the `n`×`n` grid, row-major with its own width: the blur of a copy
-    /// reaching the boxes' total radius further each way (or to the grid's edge, where the
-    /// edge values repeat as in the whole grid's blur), cut back to the chunk.
-    fn chunk(&self, n: usize, cx: usize, cy: usize) -> &[f32] {
+    /// The first node of chunk `c` along an axis and its width in nodes.
+    fn span(&self, c: usize) -> (usize, usize) {
+        let c0 = c * CHUNK;
+        (c0, (self.n - 1 - c0).min(CHUNK) + 1)
+    }
+
+    /// Chunk (cx, cy), row-major with its own width.
+    fn chunk(&self, cx: usize, cy: usize) -> &[f32] {
         self.chunks[cy * self.nc + cx].get_or_init(|| {
-            let halo: usize = self.radii.iter().sum();
-            let ((x0, w), (y0, h)) = (Self::span(cx, n), Self::span(cy, n));
-            let (ex0, ey0) = (x0.saturating_sub(halo), y0.saturating_sub(halo));
-            let (ex1, ey1) = ((x0 + w + halo).min(n), (y0 + h + halo).min(n));
-            let (ew, eh) = (ex1 - ex0, ey1 - ey0);
-            let mut a: Vec<f32> = (ey0..ey1)
-                .flat_map(|i| self.src[i * n + ex0..i * n + ex1].iter().copied())
-                .collect();
-            let mut t = vec![0f32; ew];
-            for row in a.chunks_mut(ew) {
-                for r in self.radii {
-                    box_pass_1(row, &mut t, r);
-                    row.copy_from_slice(&t);
+            let ((x0, w), (y0, h)) = (self.span(cx), self.span(cy));
+            match &self.fill {
+                Fill::Dem(d) => d.block(x0..x0 + w, y0..y0 + h),
+                Fill::Blur { src, radii } => blur_block(src, self.n, *radii, x0, w, y0, h),
+            }
+        })
+    }
+}
+
+impl Cells {
+    /// The heights of columns `xs` in rows `ys` of the `n`×`n` grid, row-major.
+    fn region(&self, n: usize, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
+        let mut out = Vec::with_capacity(xs.len() * ys.len());
+        for y in ys {
+            match self {
+                Cells::Dense(z) => out.extend_from_slice(&z[y * n + xs.start..y * n + xs.end]),
+                Cells::Lazy(l) => {
+                    // The last node of a chunk is also the first of the next: take each from
+                    // the lower chunk, except on the grid's last row or column.
+                    let cy = (y / CHUNK).min(l.nc - 1);
+                    let mut x = xs.start;
+                    while x < xs.end {
+                        let cx = (x / CHUNK).min(l.nc - 1);
+                        let (x0, w) = l.span(cx);
+                        let end = xs.end.min(x0 + w);
+                        let row = (y - cy * CHUNK) * w;
+                        out.extend_from_slice(&l.chunk(cx, cy)[row + x - x0..row + end - x0]);
+                        x = end;
+                    }
                 }
             }
-            let mut t = vec![0f32; a.len()];
-            for r in self.radii {
-                box_pass(&a, &mut t, eh, ew, r);
-                std::mem::swap(&mut a, &mut t);
-            }
-            let (dx, dy) = (x0 - ex0, y0 - ey0);
-            (0..h)
-                .flat_map(|i| a[(dy + i) * ew + dx..][..w].iter().copied())
-                .collect()
-        })
+        }
+        out
+    }
+}
+
+/// [`Grid::blurred`] of `src` (an `n`×`n` grid) at the `w`×`h` nodes from (x0, y0): the blur of
+/// a copy reaching the boxes' total radius further each way (or to the grid's edge, where the
+/// edge values repeat as in the whole grid's blur), cut back.
+fn blur_block(
+    src: &Cells,
+    n: usize,
+    radii: [usize; 3],
+    x0: usize,
+    w: usize,
+    y0: usize,
+    h: usize,
+) -> Vec<f32> {
+    let halo: usize = radii.iter().sum();
+    let (ex0, ey0) = (x0.saturating_sub(halo), y0.saturating_sub(halo));
+    let (ex1, ey1) = ((x0 + w + halo).min(n), (y0 + h + halo).min(n));
+    let (ew, eh) = (ex1 - ex0, ey1 - ey0);
+    let mut a = src.region(n, ex0..ex1, ey0..ey1);
+    let mut t = vec![0f32; ew];
+    for row in a.chunks_mut(ew) {
+        for r in radii {
+            box_pass_1(row, &mut t, r);
+            row.copy_from_slice(&t);
+        }
+    }
+    let mut t = vec![0f32; a.len()];
+    for r in radii {
+        box_pass(&a, &mut t, eh, ew, r);
+        std::mem::swap(&mut a, &mut t);
+    }
+    let (dx, dy) = (x0 - ex0, y0 - ey0);
+    (0..h)
+        .flat_map(|i| a[(dy + i) * ew + dx..][..w].iter().copied())
+        .collect()
+}
+
+/// The ENU <-> geodetic conversions of a grid's nodes. They are smooth, so they are done
+/// exactly on a lattice every `LAT` nodes and interpolated bilinearly in between (error
+/// ~ (LAT·step)² / R, millimetres).
+struct DemNodes {
+    terrain: Arc<terrain::Terrain>,
+    zoom: u8,
+    /// Lattice nodes per side.
+    m: usize,
+    /// Each lattice node's (Web Mercator x, y; ENU height of the sea-level surface).
+    nodes: Vec<[f64; 3]>,
+}
+
+const LAT: usize = 16;
+
+impl DemNodes {
+    fn new(
+        terrain: &Arc<terrain::Terrain>,
+        frame: &EnuFrame,
+        half: f64,
+        step: f64,
+        n: usize,
+    ) -> Self {
+        // The zoom whose pixel is nearest the step (in ratio): a finer one is only point-sampled
+        // (aliased, and costs four times the tile decodes per zoom), a coarser one loses detail.
+        let lat = frame.enu_to_geodetic(&Vector3::zeros()).lat;
+        let px0 = terrain::tile::pixel_size(lat, 0, terrain.tile_size());
+        let zoom = (px0 / step)
+            .log2()
+            .round()
+            .clamp(0.0, terrain.max_zoom() as f64) as u8;
+        let m = (n - 1) / LAT + 2;
+        let nodes = (0..m * m)
+            .into_par_iter()
+            .map(|k| {
+                let east = -half + (k % m * LAT) as f64 * step;
+                let north = -half + (k / m * LAT) as f64 * step;
+                // The surface point's ENU height: convert at sea level, then shift up by
+                // the elevation (the tilt of the up axis over a few km is negligible).
+                let g = frame.enu_to_geodetic(&Vector3::new(east, north, 0.0));
+                let base = frame.geodetic_to_enu(LonLatAlt::new(g.lon, g.lat, 0.0)).z;
+                [
+                    terrain::tile::mercator_x(g.lon),
+                    terrain::tile::mercator_y(g.lat),
+                    base,
+                ]
+            })
+            .collect();
+        Self {
+            terrain: terrain.clone(),
+            zoom,
+            m,
+            nodes,
+        }
+    }
+
+    /// The heights of columns `xs` in rows `ys`, row-major.
+    fn block(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
+        let (m, zoom) = (self.m, self.zoom);
+        let mut s = self.terrain.sampler();
+        let mut out = Vec::with_capacity(xs.len() * ys.len());
+        // The lattice columns this block needs.
+        let (i0, i1) = (xs.start / LAT, (xs.end - 1) / LAT + 2);
+        for iy in ys {
+            let (j, fy) = (iy / LAT, (iy % LAT) as f64 / LAT as f64);
+            // The lattice interpolated to this row once; then linearly along it.
+            let (r0, r1) = (
+                &self.nodes[j * m..][i0..i1],
+                &self.nodes[(j + 1) * m..][i0..i1],
+            );
+            let r: Vec<[f64; 3]> = r0
+                .iter()
+                .zip(r1)
+                .map(|(a, b)| [0, 1, 2].map(|c| a[c] * (1.0 - fy) + b[c] * fy))
+                .collect();
+            out.extend(xs.clone().map(|ix| {
+                let (i, fx) = (ix / LAT - i0, (ix % LAT) as f64 / LAT as f64);
+                let (a, b) = (r[i], r[i + 1]);
+                let v = |c: usize| a[c] * (1.0 - fx) + b[c] * fx;
+                let h = s.elevation_mercator(v(0), v(1), zoom).unwrap_or(0.0);
+                let base = v(2);
+                (base + h) as f32
+            }));
+        }
+        out
     }
 }
 
@@ -561,7 +709,7 @@ impl Grid {
     fn dense(&self) -> &[f32] {
         match &self.z {
             Cells::Dense(z) => z,
-            Cells::Lazy(_) => panic!("a lazily blurred grid has no dense heights"),
+            Cells::Lazy(_) => panic!("a lazy grid has no dense heights"),
         }
     }
 
@@ -573,86 +721,50 @@ impl Grid {
             Cells::Dense(z) => (z, iy * self.n + ix, self.n),
             Cells::Lazy(l) => {
                 let (cx, cy) = (ix / CHUNK, iy / CHUNK);
-                let w = LazyBlur::span(cx, self.n).1;
-                (
-                    l.chunk(self.n, cx, cy),
-                    (iy - cy * CHUNK) * w + ix - cx * CHUNK,
-                    w,
-                )
+                let w = l.span(cx).1;
+                (l.chunk(cx, cy), (iy - cy * CHUNK) * w + ix - cx * CHUNK, w)
             }
         }
     }
 
+    /// The DEM on nodes `step` apart within ±`half` of the frame's origin.
     pub(crate) fn sample(
-        terrain: &terrain::Terrain,
+        terrain: &Arc<terrain::Terrain>,
         frame: &EnuFrame,
         half: f64,
         step: f64,
         threads: usize,
     ) -> Self {
         let n = (2.0 * half / step) as usize + 1;
-        // The zoom whose pixel is nearest the step (in ratio): a finer one is only point-sampled
-        // (aliased, and costs four times the tile decodes per zoom), a coarser one loses detail.
-        let lat = frame.enu_to_geodetic(&Vector3::zeros()).lat;
-        let px0 = terrain::tile::pixel_size(lat, 0, terrain.tile_size());
-        let zoom = (px0 / step)
-            .log2()
-            .round()
-            .clamp(0.0, terrain.max_zoom() as f64) as u8;
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap();
-        // The ENU <-> geodetic conversions are smooth, so they are done exactly on a lattice
-        // every LAT cells and interpolated bilinearly in between (error ~ (LAT·step)² / R,
-        // millimetres). Each node holds (Web Mercator x, y; ENU height of the sea-level surface).
-        const LAT: usize = 16;
-        let m = (n - 1) / LAT + 2;
-        let nodes: Vec<[f64; 3]> = pool.install(|| {
-            (0..m * m)
-                .into_par_iter()
-                .map(|k| {
-                    let east = -half + (k % m * LAT) as f64 * step;
-                    let north = -half + (k / m * LAT) as f64 * step;
-                    // The surface point's ENU height: convert at sea level, then shift up by
-                    // the elevation (the tilt of the up axis over a few km is negligible).
-                    let g = frame.enu_to_geodetic(&Vector3::new(east, north, 0.0));
-                    let base = frame.geodetic_to_enu(LonLatAlt::new(g.lon, g.lat, 0.0)).z;
-                    [
-                        terrain::tile::mercator_x(g.lon),
-                        terrain::tile::mercator_y(g.lat),
-                        base,
-                    ]
-                })
-                .collect()
-        });
         let rows: Vec<Vec<f32>> = pool.install(|| {
+            let d = DemNodes::new(terrain, frame, half, step, n);
             (0..n)
                 .into_par_iter()
-                .map(|iy| {
-                    let mut s = terrain.sampler();
-                    let (j, fy) = (iy / LAT, (iy % LAT) as f64 / LAT as f64);
-                    // The lattice interpolated to this row once; then linearly along it.
-                    let (r0, r1) = (&nodes[j * m..][..m], &nodes[(j + 1) * m..][..m]);
-                    let r: Vec<[f64; 3]> = r0
-                        .iter()
-                        .zip(r1)
-                        .map(|(a, b)| [0, 1, 2].map(|c| a[c] * (1.0 - fy) + b[c] * fy))
-                        .collect();
-                    (0..n)
-                        .map(|ix| {
-                            let (i, fx) = (ix / LAT, (ix % LAT) as f64 / LAT as f64);
-                            let (a, b) = (r[i], r[i + 1]);
-                            let v = |c: usize| a[c] * (1.0 - fx) + b[c] * fx;
-                            let h = s.elevation_mercator(v(0), v(1), zoom).unwrap_or(0.0);
-                            let base = v(2);
-                            (base + h) as f32
-                        })
-                        .collect()
-                })
+                .map(|iy| d.block(0..n, iy..iy + 1))
                 .collect()
         });
         Self::new(half, step, n, rows.concat())
+    }
+
+    /// [`Self::sample`], a chunk at a time on first use.
+    pub(crate) fn lazy_sample(
+        terrain: &Arc<terrain::Terrain>,
+        frame: &EnuFrame,
+        half: f64,
+        step: f64,
+    ) -> Self {
+        let n = (2.0 * half / step) as usize + 1;
+        let d = DemNodes::new(terrain, frame, half, step, n);
+        Self {
+            half,
+            step,
+            n,
+            z: Cells::Lazy(Arc::new(Lazy::new(n, Fill::Dem(d)))),
+        }
     }
 
     /// The half-widths of the three box passes of [`Self::blurred`].
@@ -669,22 +781,17 @@ impl Grid {
         std::array::from_fn(|i| if i < m { wl / 2 } else { wl / 2 + 1 })
     }
 
-    /// [`Self::blurred`], computed in chunks on first use (see [`LazyBlur`]).
+    /// [`Self::blurred`], a chunk at a time on first use.
     pub(crate) fn lazily_blurred(&self, sigma: f64) -> Self {
-        let Cells::Dense(src) = &self.z else {
-            panic!("blur of a lazy grid");
+        let fill = Fill::Blur {
+            src: self.z.clone(),
+            radii: self.box_radii(sigma),
         };
-        let nc = (self.n - 1).div_ceil(CHUNK);
         Self {
             half: self.half,
             step: self.step,
             n: self.n,
-            z: Cells::Lazy(Box::new(LazyBlur {
-                src: src.clone(),
-                radii: self.box_radii(sigma),
-                nc,
-                chunks: (0..nc * nc).map(|_| OnceLock::new()).collect(),
-            })),
+            z: Cells::Lazy(Arc::new(Lazy::new(self.n, fill))),
         }
     }
 
@@ -733,6 +840,7 @@ impl Grid {
     /// The mean over each `k`×`k` box (`k` odd) centred on every `k`-th node (edge values
     /// repeated): a grid `k` times coarser with the same origin, for a blur far wider than
     /// `k` steps. The box adds a variance of (k² − 1)/12 steps² per axis.
+    #[cfg(test)]
     pub(crate) fn downsampled(&self, k: usize) -> Self {
         assert!(k % 2 == 1);
         let (n, h) = (self.n, (k / 2) as isize);
@@ -1608,26 +1716,26 @@ pub fn run(mut a: Args) -> Res<()> {
         }
         None => {
             let t_sample = Instant::now();
-            let base = Grid::sample(&terrain, &frame, half, 10.0, a.threads);
+            const STEP: f64 = 10.0;
+            // The wide blurs have no detail at the base step: they run on the DEM sampled on
+            // coarser nodes, k steps apart, at a zoom whose pixel is about as wide, less the
+            // variance of a k-step box. The base and the finest level are computed a chunk at
+            // a time as refinement reaches them.
+            let coarse: Vec<(f64, Grid)> = [(300.0, 5), (100.0, 3)]
+                .into_iter()
+                .map(|(s, k)| {
+                    let g = Grid::sample(&terrain, &frame, half, STEP * k as f64, a.threads);
+                    let box_var = (k * k - 1) as f64 / 12.0 * STEP * STEP;
+                    (s, g.blurred((s * s - box_var).sqrt()))
+                })
+                .collect();
             let sampled = t_sample.elapsed().as_secs_f64();
-            let mut levels: Vec<(f64, Grid)> = rayon::ThreadPoolBuilder::new()
+            let base = rayon::ThreadPoolBuilder::new()
                 .num_threads(a.threads)
                 .build()?
-                .install(|| {
-                    // The wide blurs have no detail at 10 m: they run on coarser nodes, k
-                    // steps apart, less the variance of the box that made them. The finest
-                    // runs on the base nodes, a chunk at a time as refinement reaches it.
-                    [(300.0, 5), (100.0, 3), (30.0, 1)]
-                        .into_iter()
-                        .map(|(s, k)| {
-                            if k == 1 {
-                                return (s, base.lazily_blurred(s));
-                            }
-                            let box_var = (k * k - 1) as f64 / 12.0 * base.step * base.step;
-                            (s, base.downsampled(k).blurred((s * s - box_var).sqrt()))
-                        })
-                        .collect()
-                });
+                .install(|| Grid::lazy_sample(&terrain, &frame, half, STEP));
+            let mut levels = coarse;
+            levels.push((30.0, base.lazily_blurred(30.0)));
             levels.push((0.0, base));
             let levels = Arc::new(levels);
             *GRID_CACHE.lock().unwrap() = Some((key, half, levels.clone()));
@@ -2352,7 +2460,7 @@ pub fn run(mut a: Args) -> Res<()> {
 fn write_map(g: &Grid, path: &Path) -> Res<()> {
     let n = g.n;
     let mut img = image::RgbImage::new(n as u32 - 2, n as u32 - 2);
-    let gz = g.dense();
+    let gz = g.z.region(n, 0..n, 0..n);
     let z = |ix: usize, iy: usize| gz[iy * n + ix] as f64;
     let km = (1000.0 / g.step).round() as usize;
     let centre = n / 2;
@@ -2443,6 +2551,18 @@ mod tests {
             }
         }
         assert!(worst < 1e-3, "{worst}");
+        // Whole, across the chunks' shared rows and columns, and a lazy grid's blur.
+        let all = lazy.z.region(n, 0..n, 0..n);
+        let twice = (lazy.lazily_blurred(30.0), full.blurred(30.0));
+        for (k, (a, b)) in all.iter().zip(full.dense()).enumerate() {
+            assert!((a - b).abs() < 1e-3, "{k} {a} {b}");
+        }
+        let (a, b) = (twice.0.z.region(n, 3..n - 1, 1..n), &twice.1.dense()[n..]);
+        for (y, row) in a.chunks(n - 4).enumerate() {
+            for (x, v) in row.iter().enumerate() {
+                assert!((v - b[y * n + x + 3]).abs() < 1e-3, "{x} {y}");
+            }
+        }
     }
 
     #[test]
