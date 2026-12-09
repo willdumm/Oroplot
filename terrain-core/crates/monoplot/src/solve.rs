@@ -15,6 +15,7 @@ use crate::lm::{self, huber, LmOptions};
 use geo_util::{EnuFrame, LonLatAlt, VerticalDatum};
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
 use serde::{Deserialize, Serialize};
+use std::f64::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PoseSigma {
@@ -306,31 +307,32 @@ pub fn orientation_from_skyline(
         (opts.pitch_search_deg / step).round() as i32,
     );
     // For one yaw the cost at pitch shift dp is sum_i min(|dp - d_i|, cap) with
-    // d_i = sky_i - el_i (cap where the panorama has no skyline). With the d_i
-    // sorted and prefix-summed, each dp costs two binary searches instead of a
-    // pass over all points.
+    // d_i = sky_i - el_i (cap where the panorama has no skyline): see [`ClippedL1Grid`].
+    // A d_i farther than cap outside the pitch range costs cap at every dp searched.
+    let reach = (np as f64 * step).to_radians() + cap;
+    let bins = pano.bins as f64;
+    // Each point's azimuth in panorama bins; a yaw shift adds the same number of bins
+    // to every point.
+    let bin0: Vec<(f64, f64)> = dirs
+        .iter()
+        .map(|&(az, el)| (az.rem_euclid(TAU) / TAU * bins, el))
+        .collect();
+    let mut grid = ClippedL1Grid::new((-np as f64 * step).to_radians(), step.to_radians(), (2 * np + 1) as usize);
     let mut best = (f64::INFINITY, 0.0, 0.0);
-    let mut d: Vec<f64> = Vec::with_capacity(dirs.len());
-    let mut pre: Vec<f64> = Vec::with_capacity(dirs.len() + 1);
     for iy in -ny..=ny {
-        let dyaw = (iy as f64 * step).to_radians();
-        d.clear();
-        d.extend(
-            dirs.iter()
-                .filter_map(|&(az, el)| pano.skyline_el(az + dyaw).map(|s| s - el)),
-        );
-        d.sort_unstable_by(f64::total_cmp);
-        pre.clear();
-        pre.push(0.0);
-        for (k, &x) in d.iter().enumerate() {
-            pre.push(pre[k] + x);
-        }
-        let missing = (dirs.len() - d.len()) as f64 * cap;
-        for ip in -np..=np {
-            let dp = (ip as f64 * step).to_radians();
-            let cost = missing + clipped_l1(&d, &pre, dp, cap);
+        let shift = (iy as f64 * step).to_radians().rem_euclid(TAU) / TAU * bins;
+        let near = bin0.iter().filter_map(|&(f, el)| {
+            let f = f + shift;
+            let f = if f >= bins { f - bins } else { f };
+            pano.skyline_el_at_bin(f)
+                .map(|s| s - el)
+                .filter(|x| x.abs() < reach)
+        });
+        let base = dirs.len() as f64 * cap;
+        for (k, c) in grid.costs(near, cap).enumerate() {
+            let cost = base + c;
             if cost < best.0 {
-                best = (cost, iy as f64 * step, ip as f64 * step);
+                best = (cost, iy as f64 * step, (k as i32 - np) as f64 * step);
             }
         }
     }
@@ -338,14 +340,47 @@ pub fn orientation_from_skyline(
     Orientation::new(o.yaw + best.1, o.pitch + best.2, o.roll)
 }
 
-/// sum_i min(|x - d_i|, cap) for sorted d with prefix sums pre (pre[0] = 0).
-fn clipped_l1(d: &[f64], pre: &[f64], x: f64, cap: f64) -> f64 {
-    let lo = d.partition_point(|&v| v <= x - cap);
-    let mid = d.partition_point(|&v| v < x);
-    let hi = d.partition_point(|&v| v < x + cap);
-    let below = (mid - lo) as f64 * x - (pre[mid] - pre[lo]);
-    let above = (pre[hi] - pre[mid]) - (hi - mid) as f64 * x;
-    (d.len() - (hi - lo)) as f64 * cap + below + above
+/// sum_i min(|x - d_i|, cap) - n cap at every grid point x_k = x0 + k h, in one pass
+/// over the d_i and one over the grid (no sorting). Each term is
+/// cap - ramp(x - d_i + cap) + 2 ramp(x - d_i) - ramp(x - d_i - cap) with
+/// ramp(t) = max(t, 0), and a sum of ramps w_j ramp(x - b_j) at x_k is
+/// x_k sum w_j - sum w_j b_j over the breakpoints b_j below x_k: bucket each b_j at
+/// the first grid point above it, then prefix-sum.
+struct ClippedL1Grid {
+    x0: f64,
+    h: f64,
+    w: Vec<f64>,
+    wb: Vec<f64>,
+}
+
+impl ClippedL1Grid {
+    fn new(x0: f64, h: f64, n: usize) -> Self {
+        Self { x0, h, w: vec![0.0; n], wb: vec![0.0; n] }
+    }
+
+    fn costs(&mut self, d: impl Iterator<Item = f64>, cap: f64) -> impl Iterator<Item = f64> + '_ {
+        self.w.fill(0.0);
+        self.wb.fill(0.0);
+        let n = self.w.len() as f64;
+        for d in d {
+            for (b, w) in [(d - cap, -1.0), (d, 2.0), (d + cap, -1.0)] {
+                // A breakpoint on a grid point adds a zero ramp there: either bucket is exact.
+                let k = ((b - self.x0) / self.h).floor() + 1.0;
+                if k < n {
+                    let k = k.max(0.0) as usize;
+                    self.w[k] += w;
+                    self.wb[k] += w * b;
+                }
+            }
+        }
+        let (x0, h) = (self.x0, self.h);
+        let (mut cw, mut cwb) = (0.0, 0.0);
+        self.w.iter().zip(&self.wb).enumerate().map(move |(k, (&w, &wb))| {
+            cw += w;
+            cwb += wb;
+            (x0 + k as f64 * h) * cw - cwb
+        })
+    }
 }
 
 /// Evenly subsamples at most `n` items.
@@ -598,28 +633,31 @@ fn quality(
 
 #[cfg(test)]
 mod tests {
-    use super::clipped_l1;
+    use super::ClippedL1Grid;
 
     #[test]
-    fn clipped_l1_matches_direct_sum() {
-        // Deterministic pseudo-random offsets, some ties and some far outside cap.
+    fn clipped_l1_grid_matches_direct_sum() {
+        // Deterministic pseudo-random offsets, some ties, some on grid points and some
+        // far outside cap.
         let mut s = 12345u64;
-        let mut d: Vec<f64> = (0..200)
+        let (x0, h, n) = (-0.09, 0.0025, 73);
+        let d: Vec<f64> = (0..200)
             .map(|i| {
                 s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                if i % 17 == 0 { 0.01 } else { ((s >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.2 }
+                match i % 17 {
+                    0 => 0.01,
+                    1 => x0 + (i % 50) as f64 * h,
+                    _ => ((s >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.3,
+                }
             })
             .collect();
-        d.sort_unstable_by(f64::total_cmp);
-        let mut pre = vec![0.0];
-        for &x in &d {
-            pre.push(pre.last().unwrap() + x);
-        }
         let cap = 1f64.to_radians();
-        for k in -120..=120 {
-            let x = k as f64 * 0.001 - if k % 3 == 0 { cap } else { 0.0 };
-            let direct: f64 = d.iter().map(|&v| (x - v).abs().min(cap)).sum();
-            assert!((clipped_l1(&d, &pre, x, cap) - direct).abs() < 1e-12, "x {x}");
+        let mut grid = ClippedL1Grid::new(x0, h, n);
+        let costs: Vec<f64> = grid.costs(d.iter().copied(), cap).collect();
+        for (k, c) in costs.iter().enumerate() {
+            let x = x0 + k as f64 * h;
+            let direct: f64 = d.iter().map(|&v| (x - v).abs().min(cap) - cap).sum();
+            assert!((c - direct).abs() < 1e-12, "k {k}: {c} vs {direct}");
         }
     }
 }

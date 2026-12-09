@@ -66,6 +66,9 @@ pub struct Panorama {
     pub sector: Option<(f64, f64)>,
     profiles: Vec<Vec<HorizonStep>>,
     ridges: Vec<Vec<HorizonStep>>,
+    /// The skyline step of each bin (the last of its profile), kept contiguous: the
+    /// skyline lookups run in the solvers' inner loops.
+    sky: Vec<Option<HorizonStep>>,
 }
 
 impl Panorama {
@@ -76,7 +79,7 @@ impl Panorama {
         opts: &HorizonOptions,
     ) -> Self {
         let sphere = LocalSphere::new(origin, refraction_k);
-        let (profiles, ridges) = (0..opts.bins)
+        let (profiles, ridges): (Vec<Vec<HorizonStep>>, Vec<_>) = (0..opts.bins)
             .into_par_iter()
             .map_init(
                 || terrain.sampler(),
@@ -93,6 +96,7 @@ impl Panorama {
             sphere,
             bins: opts.bins,
             sector: opts.sector,
+            sky: skyline_steps(&profiles),
             profiles,
             ridges,
         }
@@ -115,6 +119,7 @@ impl Panorama {
             bins: profiles.len(),
             sector,
             ridges: profiles.clone(),
+            sky: skyline_steps(&profiles),
             profiles,
         }
     }
@@ -147,11 +152,15 @@ impl Panorama {
 
     /// Skyline elevation angle at an azimuth, linearly interpolated between bins.
     pub fn skyline_el(&self, az: f64) -> Option<f64> {
-        let f = az.rem_euclid(TAU) / TAU * self.bins as f64;
-        let i0 = (f.floor() as usize) % self.bins;
+        self.skyline_el_at_bin(az.rem_euclid(TAU) / TAU * self.bins as f64)
+    }
+
+    /// [`Self::skyline_el`] at fractional bin `f` (azimuth in bins, in [0, bins]).
+    pub fn skyline_el_at_bin(&self, f: f64) -> Option<f64> {
+        let i0 = (f as usize) % self.bins;
         let i1 = (i0 + 1) % self.bins;
         let t = f - f.floor();
-        let el = |i: usize| self.profiles[i].last().map(|s| s.el as f64);
+        let el = |i: usize| self.sky[i].map(|s| s.el as f64);
         match (el(i0), el(i1)) {
             (Some(a), Some(b)) => Some(a * (1.0 - t) + b * t),
             (a, b) => a.or(b),
@@ -168,10 +177,10 @@ impl Panorama {
         }
         // The panorama azimuth whose skyline point appears at `az` from the
         // offset viewpoint (one fixed-point step is enough at these offsets).
-        let d = self.profiles[self.nearest_bin(az)].last()?.d as f64;
+        let d = self.sky[self.nearest_bin(az)]?.d as f64;
         let cross = |a: f64| offset.x * a.cos() - offset.y * a.sin();
         let az0 = az + cross(az) / d;
-        let d0 = self.profiles[self.nearest_bin(az0)].last()?.d as f64;
+        let d0 = self.sky[self.nearest_bin(az0)]?.d as f64;
         let el = self.skyline_el(az0)?;
         let radial = offset.x * az0.sin() + offset.y * az0.cos();
         Some(el - (offset.z - radial * el) / d0)
@@ -187,17 +196,17 @@ impl Panorama {
             let i0 = (f.floor() as usize) % self.bins;
             let i1 = (i0 + 1) % self.bins;
             let t = f - f.floor();
-            let el = |i: usize| self.profiles[i].last().map(|s| s.el as f64);
+            let el = |i: usize| self.sky[i].map(|s| s.el as f64);
             match (el(i0), el(i1)) {
                 (Some(a), Some(b)) => Some((a * (1.0 - t) + b * t, (b - a) * self.bins as f64 / TAU)),
                 (a, b) => a.or(b).map(|v| (v, 0.0)),
             }
         };
-        let d = self.profiles[self.nearest_bin(az)].last()?.d as f64;
+        let d = self.sky[self.nearest_bin(az)]?.d as f64;
         let (sa, ca) = az.sin_cos();
         let cross = offset.x * ca - offset.y * sa;
         let az0 = az + cross / d;
-        let d0 = self.profiles[self.nearest_bin(az0)].last()?.d as f64;
+        let d0 = self.sky[self.nearest_bin(az0)]?.d as f64;
         let (el, g) = slope(az0)?;
         let (s0, c0) = az0.sin_cos();
         let radial = offset.x * s0 + offset.y * c0;
@@ -218,7 +227,7 @@ impl Panorama {
     pub fn skyline(&self) -> Vec<RidgePoint> {
         (0..self.bins)
             .filter_map(|i| {
-                self.profiles[i].last().map(|s| RidgePoint {
+                self.sky[i].map(|s| RidgePoint {
                     az: self.bin_azimuth(i),
                     el: s.el as f64,
                     d: s.d as f64,
@@ -257,7 +266,7 @@ impl Panorama {
 
     pub fn memory_bytes(&self) -> usize {
         let steps: usize = self.profiles.iter().chain(&self.ridges).map(Vec::len).sum();
-        steps * std::mem::size_of::<HorizonStep>()
+        (steps + self.sky.len()) * std::mem::size_of::<HorizonStep>()
     }
 }
 
@@ -393,6 +402,10 @@ pub fn render_depth(
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+fn skyline_steps(profiles: &[Vec<HorizonStep>]) -> Vec<Option<HorizonStep>> {
+    profiles.iter().map(|p| p.last().copied()).collect()
 }
 
 /// Absolute angular difference between two azimuths (radians, in [0, π]).
