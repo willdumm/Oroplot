@@ -14,7 +14,7 @@ pub mod track;
 pub use maxmip::{MaxPyramid, MaxSampler};
 pub use source::{FnSource, PmtilesSource, Stitched256, TileSource};
 pub use tile::{ElevationTile, Encoding, TileId};
-pub use track::Track;
+pub use track::{Track, TrackNodes};
 
 use geo_util::LocalSphere;
 use lru::LruCache;

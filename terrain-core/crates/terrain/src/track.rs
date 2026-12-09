@@ -68,6 +68,13 @@ impl Track {
     /// Web Mercator (x, y) at zoom 0 of the point at ground distance `d`.
     #[inline]
     pub fn mercator(&self, d: f64) -> (f64, f64) {
+        let (x, y) = self.mercator_unwrapped(d);
+        (x.rem_euclid(1.0), y)
+    }
+
+    /// [`Self::mercator`] with x not wrapped into [0, 1) (continuous along the track).
+    #[inline]
+    fn mercator_unwrapped(&self, d: f64) -> (f64, f64) {
         // Same construction as `LocalSphere::destination`.
         let (sd, cd) = sin_cos_small(d * self.inv_n);
         let sin_lat_s = (self.sin_lat * cd + self.cos_lat * sd * self.cos_az).clamp(-1.0, 1.0);
@@ -75,7 +82,7 @@ impl Track {
         let (sl, cl) = sin_cos_small(dlat);
         let sin_lat2 = (self.sin_lat * cl + self.cos_lat * sl).clamp(-0.999_999_999, 0.999_999_999);
         let dlon = (self.sin_az * sd * self.cos_lat).atan2(cd - self.sin_lat * sin_lat_s);
-        let x = ((self.lon + dlon) / (2.0 * PI) + 0.5).rem_euclid(1.0);
+        let x = (self.lon + dlon) / (2.0 * PI) + 0.5;
         let y = 0.5 - ((1.0 + sin_lat2) / (1.0 - sin_lat2)).ln() / (4.0 * PI);
         (x, y)
     }
@@ -128,6 +135,76 @@ impl Track {
     }
 }
 
+/// Spacing (m) of [`TrackNodes`]. The track is smooth on the scale of the earth radius,
+/// so cubic interpolation over this spacing is off by well under a millimetre.
+const NODE_SPACING_M: f64 = 8_000.0;
+
+/// A [`Track`] with its Web Mercator positions tabulated every [`NODE_SPACING_M`] and
+/// interpolated (cubic) in between: a few multiplications per sample instead of an asin,
+/// an atan2 and a log, for marches that take many samples along one azimuth. The nodes
+/// depend only on the track, so every march over a [`TrackNodes`] samples the same points.
+#[derive(Debug, Clone)]
+pub struct TrackNodes {
+    track: Track,
+    /// Unwrapped positions at d = (k - 1) · spacing.
+    xy: Vec<(f64, f64)>,
+}
+
+impl TrackNodes {
+    /// Nodes covering ground distances 0..=`max_d`.
+    pub fn new(track: Track, max_d: f64) -> Self {
+        // One node before 0 and two past max_d for the cubic, and one more so that d = max_d
+        // on a node is still interpolated.
+        let n = (max_d.max(0.0) / NODE_SPACING_M).ceil() as usize + 4;
+        let xy = (0..n)
+            .map(|k| track.mercator_unwrapped((k as f64 - 1.0) * NODE_SPACING_M))
+            .collect();
+        Self { track, xy }
+    }
+
+    pub fn track(&self) -> &Track {
+        &self.track
+    }
+
+    /// [`Track::mercator`], interpolated (exact beyond the nodes).
+    #[inline]
+    pub fn mercator(&self, d: f64) -> (f64, f64) {
+        let u = d / NODE_SPACING_M + 1.0;
+        let j = u.floor();
+        if !(j >= 1.0 && j + 2.0 < self.xy.len() as f64) {
+            return self.track.mercator(d);
+        }
+        let t = u - j;
+        let j = j as usize;
+        // Lagrange weights of the nodes at -1, 0, 1, 2 (relative to j).
+        let (tm, t1, t2) = (t + 1.0, t - 1.0, t - 2.0);
+        let w = [
+            -t * t1 * t2 / 6.0,
+            tm * t1 * t2 / 2.0,
+            -tm * t * t2 / 2.0,
+            tm * t * t1 / 6.0,
+        ];
+        let p = &self.xy[j - 1..j + 3];
+        let x = w[0] * p[0].0 + w[1] * p[1].0 + w[2] * p[2].0 + w[3] * p[3].0;
+        let y = w[0] * p[0].1 + w[1] * p[1].1 + w[2] * p[2].1 + w[3] * p[3].1;
+        let x = if x < 0.0 {
+            x + 1.0
+        } else if x >= 1.0 {
+            x - 1.0
+        } else {
+            x
+        };
+        (x, y)
+    }
+
+    /// [`Track::elevation`] at the interpolated position.
+    #[inline]
+    pub fn elevation(&self, s: &mut Sampler<'_>, d: f64) -> Option<f64> {
+        let (x, y) = self.mercator(d);
+        s.elevation_mercator(x, y, self.track.zoom(d))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +244,26 @@ mod tests {
                 assert!((tr.elevation(&mut s, d).unwrap() - h).abs() < 1e-6);
                 let el = sphere.elevation_angle(az, d, h);
                 assert!((tr.tan_elevation(d, h).atan() - el).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn nodes_match_exact_track() {
+        let t = terrain_from_fn(|_, _| 0.0, 10);
+        for (lon, lat) in [(8.0, 46.0), (-153.4, 57.4), (179.9, 70.0), (-0.01, -33.0)] {
+            let sphere = LocalSphere::new(LonLatAlt::new(lon, lat, 500.0), 0.13);
+            for az in [0.0, 0.7, 1.6, 3.1, 4.4, 5.9] {
+                let tr = Track::new(&t, &sphere, az);
+                let nodes = TrackNodes::new(tr, 150_000.0);
+                for k in 0..4000 {
+                    let d = k as f64 * 40.0 + 3.7;
+                    let (a, b) = (tr.mercator(d), nodes.mercator(d));
+                    let dx = (a.0 - b.0 + 0.5).rem_euclid(1.0) - 0.5;
+                    // Zoom-0 units to metres (upper bound: the equator's scale).
+                    let err_m = dx.hypot(a.1 - b.1) * 40_075_016.7;
+                    assert!(err_m < 1e-3, "lat {lat} az {az} d {d}: {err_m} m");
+                }
             }
         }
     }

@@ -20,7 +20,7 @@ use crate::horizon::{angle_between, HorizonOptions, HorizonStep, Panorama};
 use crate::par::*;
 use geo_util::{LocalSphere, LonLatAlt};
 use std::f64::consts::TAU;
-use terrain::{MaxSampler, Sampler, Terrain, Track};
+use terrain::{MaxSampler, Sampler, Terrain, Track, TrackNodes};
 
 /// Bins marched in order by one thread (each seeds the next).
 const CHUNK_BINS: usize = 32;
@@ -114,7 +114,7 @@ struct View {
 
 /// State of one azimuth's march, for every viewpoint height.
 struct Bin<'b> {
-    track: Track,
+    track: TrackNodes,
     dist: &'b Distances,
     re: f64,
     views: Vec<View>,
@@ -169,9 +169,9 @@ impl<'a> Marcher<'a> {
         let Some(h) = b.track.elevation(&mut self.s, d) else {
             return;
         };
-        let arc = b.track.arc(d);
+        let arc = b.track.track().arc(d);
         for v in b.views.iter_mut().filter(|v| i < v.n) {
-            let t = b.track.tan_elevation_from(arc, h, v.alt);
+            let t = b.track.track().tan_elevation_from(arc, h, v.alt);
             if t > v.t || (t == v.t && v.best.is_some_and(|k| i < k)) {
                 v.t = t;
                 v.el = t.atan();
@@ -246,8 +246,8 @@ impl<'a> Marcher<'a> {
         views: &[(f64, usize)],
         seeds: &[Option<usize>],
     ) -> Vec<Option<(usize, f64)>> {
-        let track = Track::new(self.terrain, sphere, az);
-        let re = track.effective_radius();
+        let track = TrackNodes::new(Track::new(self.terrain, sphere, az), dist.d[dist.len()]);
+        let re = track.track().effective_radius();
         let mut b = Bin {
             track,
             dist,

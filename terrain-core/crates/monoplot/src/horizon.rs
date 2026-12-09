@@ -11,7 +11,7 @@ use crate::par::*;
 use geo_util::{LocalSphere, LonLatAlt};
 use nalgebra::Vector3;
 use std::f64::consts::TAU;
-use terrain::{RayCastOptions, Terrain, Track};
+use terrain::{RayCastOptions, Terrain, Track, TrackNodes};
 
 #[derive(Debug, Clone, Copy)]
 pub struct HorizonOptions {
@@ -277,6 +277,7 @@ fn march(
     opts: &HorizonOptions,
 ) -> (Vec<HorizonStep>, Vec<HorizonStep>) {
     let track = Track::new(s.terrain(), sphere, az);
+    let nodes = TrackNodes::new(track, opts.max_dist);
     let mut profile = Vec::new();
     let mut ridges = Vec::new();
     let mut max_tan = f64::NEG_INFINITY;
@@ -303,7 +304,7 @@ fn march(
         } {
             break;
         }
-        if let Some(h) = track.elevation(s, d) {
+        if let Some(h) = nodes.elevation(s, d) {
             let t = track.tan_elevation(d, h);
             if t > max_tan {
                 max_tan = t;
