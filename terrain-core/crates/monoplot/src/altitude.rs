@@ -244,8 +244,11 @@ pub(crate) fn fit_site(
         sector,
         ..full
     };
-    let pano = (!input.skyline.is_empty())
-        .then(|| Panorama::render(input.terrain, cam.position, cam.refraction_k, &h_opts));
+    // The solve and the score read only the skyline, so the skyline-only renderer serves
+    // (the same skyline as Panorama::render, much faster).
+    let pano = (!input.skyline.is_empty()).then(|| {
+        crate::skyline_fast::render_skyline(input.terrain, cam.position, cam.refraction_k, &h_opts)
+    });
     // A searched height has a weak prior, a third of the height; a held one a tight one.
     let sigma = PoseSigma {
         horizontal_m: site.horizontal_m.unwrap_or(input.sigma.horizontal_m),
