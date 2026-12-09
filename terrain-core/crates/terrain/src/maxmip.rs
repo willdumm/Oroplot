@@ -26,14 +26,13 @@ impl MaxPyramid {
             while n > 1 {
                 let prev: &[f32] = levels.last().map_or(&tile.data, |v| v);
                 let m = n / 2;
+                // Elevations are finite: a plain compare (no NaN handling) lets this vectorise.
+                let max = |a: f32, b: f32| if a > b { a } else { b };
                 let mut next = vec![0f32; m * m];
-                for j in 0..m {
-                    let (r0, r1) = (&prev[2 * j * n..], &prev[(2 * j + 1) * n..]);
-                    for i in 0..m {
-                        next[j * m + i] = r0[2 * i]
-                            .max(r0[2 * i + 1])
-                            .max(r1[2 * i])
-                            .max(r1[2 * i + 1]);
+                for (out, rows) in next.chunks_exact_mut(m).zip(prev.chunks_exact(2 * n)) {
+                    let (r0, r1) = rows.split_at(n);
+                    for ((o, a), b) in out.iter_mut().zip(r0.chunks_exact(2)).zip(r1.chunks_exact(2)) {
+                        *o = max(max(a[0], a[1]), max(b[0], b[1]));
                     }
                 }
                 levels.push(next);
@@ -77,6 +76,8 @@ pub struct MaxSampler<'a> {
     terrain: &'a Terrain,
     recent: Vec<(TileId, Option<Arc<MaxPyramid>>)>,
     next_slot: usize,
+    /// Slot of the last pyramid returned: queries mostly stay in one tile.
+    last: usize,
 }
 
 impl<'a> MaxSampler<'a> {
@@ -85,15 +86,20 @@ impl<'a> MaxSampler<'a> {
             terrain,
             recent: Vec::with_capacity(RECENT),
             next_slot: 0,
+            last: 0,
         }
     }
 
     #[inline]
     fn pyramid(&mut self, id: TileId) -> Option<&MaxPyramid> {
-        let i = match self.recent.iter().position(|(k, _)| *k == id) {
-            Some(i) => i,
-            None => self.insert(id),
+        let i = match self.recent.get(self.last) {
+            Some((k, _)) if *k == id => self.last,
+            _ => match self.recent.iter().position(|(k, _)| *k == id) {
+                Some(i) => i,
+                None => self.insert(id),
+            },
         };
+        self.last = i;
         self.recent[i].1.as_deref()
     }
 
@@ -125,7 +131,9 @@ impl<'a> MaxSampler<'a> {
         if i0 < 0 || i1 >= world || i1 < i0 || j1 < j0 {
             return f32::INFINITY;
         }
-        let mut k = 0u32;
+        // (i1 >> k) - (i0 >> k) >= (i1 - i0) >> k, so no k below bit_length(span) - 1 fits.
+        let span = (i1 - i0).max(j1 - j0) as u64;
+        let mut k = (64 - span.leading_zeros()).saturating_sub(1);
         while (i1 >> k) - (i0 >> k) > 1 || (j1 >> k) - (j0 >> k) > 1 {
             k += 1;
         }
@@ -133,26 +141,32 @@ impl<'a> MaxSampler<'a> {
         if cells_per_tile == 0 {
             return f32::INFINITY;
         }
+        // Tile and in-tile cell of a (non-negative) cell index.
+        let pow2 = cells_per_tile.count_ones() == 1;
+        let shift = cells_per_tile.trailing_zeros();
+        let split = |c: i64| -> (u32, u32) {
+            if pow2 {
+                ((c >> shift) as u32, (c & (cells_per_tile - 1)) as u32)
+            } else {
+                ((c / cells_per_tile) as u32, (c % cells_per_tile) as u32)
+            }
+        };
         let mut m = f32::NEG_INFINITY;
         let mut absent = false;
         let (ca, cb) = (i0 >> k, i1 >> k);
         let (ra, rb) = (j0 >> k, j1 >> k);
         for cj in ra..=rb {
+            let (ty, y) = split(cj);
             for ci in ca..=cb {
-                let id = TileId::new(z, (ci / cells_per_tile) as u32, (cj / cells_per_tile) as u32);
-                let Some(p) = self.pyramid(id) else {
+                let (tx, x) = split(ci);
+                let Some(p) = self.pyramid(TileId::new(z, tx, ty)) else {
                     absent = true;
                     continue;
                 };
                 if k > p.depth() {
                     return f32::INFINITY;
                 }
-                let v = p.cell(
-                    k,
-                    (ci % cells_per_tile) as u32,
-                    (cj % cells_per_tile) as u32,
-                );
-                m = m.max(v);
+                m = m.max(p.cell(k, x, y));
             }
         }
         if absent {

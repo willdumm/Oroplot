@@ -69,6 +69,9 @@ pub struct Panorama {
     /// The skyline step of each bin (the last of its profile), kept contiguous: the
     /// skyline lookups run in the solvers' inner loops.
     sky: Vec<Option<HorizonStep>>,
+    /// The skyline elevation of each bin as f32 (NaN = no skyline), with bin 0 repeated
+    /// at the end so interpolation between bins needs no wrap-around.
+    sky_el: Vec<f32>,
 }
 
 impl Panorama {
@@ -96,6 +99,7 @@ impl Panorama {
             sphere,
             bins: opts.bins,
             sector: opts.sector,
+            sky_el: sky_el(&profiles),
             sky: skyline_steps(&profiles),
             profiles,
             ridges,
@@ -119,6 +123,7 @@ impl Panorama {
             bins: profiles.len(),
             sector,
             ridges: profiles.clone(),
+            sky_el: sky_el(&profiles),
             sky: skyline_steps(&profiles),
             profiles,
         }
@@ -157,14 +162,17 @@ impl Panorama {
 
     /// [`Self::skyline_el`] at fractional bin `f` (azimuth in bins, in [0, bins]).
     pub fn skyline_el_at_bin(&self, f: f64) -> Option<f64> {
-        let i0 = (f as usize) % self.bins;
-        let i1 = (i0 + 1) % self.bins;
+        let i0 = if f < self.bins as f64 { f as usize } else { (f as usize) % self.bins };
         let t = f - f.floor();
-        let el = |i: usize| self.sky[i].map(|s| s.el as f64);
-        match (el(i0), el(i1)) {
-            (Some(a), Some(b)) => Some(a * (1.0 - t) + b * t),
-            (a, b) => a.or(b),
-        }
+        let (a, b) = (self.sky_el[i0] as f64, self.sky_el[i0 + 1] as f64);
+        let el = if a.is_nan() {
+            b
+        } else if b.is_nan() {
+            a
+        } else {
+            a * (1.0 - t) + b * t
+        };
+        (!el.is_nan()).then_some(el)
     }
 
     /// Skyline elevation angle at azimuth `az` as seen from a viewpoint offset
@@ -267,6 +275,7 @@ impl Panorama {
     pub fn memory_bytes(&self) -> usize {
         let steps: usize = self.profiles.iter().chain(&self.ridges).map(Vec::len).sum();
         (steps + self.sky.len()) * std::mem::size_of::<HorizonStep>()
+            + self.sky_el.len() * std::mem::size_of::<f32>()
     }
 }
 
@@ -403,6 +412,11 @@ pub fn render_depth(
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+fn sky_el(profiles: &[Vec<HorizonStep>]) -> Vec<f32> {
+    let el = |p: &Vec<HorizonStep>| p.last().map_or(f32::NAN, |s| s.el);
+    profiles.iter().chain(profiles.first()).map(el).collect()
 }
 
 fn skyline_steps(profiles: &[Vec<HorizonStep>]) -> Vec<Option<HorizonStep>> {
