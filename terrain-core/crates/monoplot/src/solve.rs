@@ -305,20 +305,30 @@ pub fn orientation_from_skyline(
         (yaw_half / step).round() as i32,
         (opts.pitch_search_deg / step).round() as i32,
     );
+    // For one yaw the cost at pitch shift dp is sum_i min(|dp - d_i|, cap) with
+    // d_i = sky_i - el_i (cap where the panorama has no skyline). With the d_i
+    // sorted and prefix-summed, each dp costs two binary searches instead of a
+    // pass over all points.
     let mut best = (f64::INFINITY, 0.0, 0.0);
+    let mut d: Vec<f64> = Vec::with_capacity(dirs.len());
+    let mut pre: Vec<f64> = Vec::with_capacity(dirs.len() + 1);
     for iy in -ny..=ny {
         let dyaw = (iy as f64 * step).to_radians();
-        let sky: Vec<Option<f64>> = dirs
-            .iter()
-            .map(|&(az, _)| pano.skyline_el(az + dyaw))
-            .collect();
+        d.clear();
+        d.extend(
+            dirs.iter()
+                .filter_map(|&(az, el)| pano.skyline_el(az + dyaw).map(|s| s - el)),
+        );
+        d.sort_unstable_by(f64::total_cmp);
+        pre.clear();
+        pre.push(0.0);
+        for (k, &x) in d.iter().enumerate() {
+            pre.push(pre[k] + x);
+        }
+        let missing = (dirs.len() - d.len()) as f64 * cap;
         for ip in -np..=np {
             let dp = (ip as f64 * step).to_radians();
-            let cost: f64 = dirs
-                .iter()
-                .zip(&sky)
-                .map(|(&(_, el), s)| s.map_or(cap, |s| (el + dp - s).abs().min(cap)))
-                .sum();
+            let cost = missing + clipped_l1(&d, &pre, dp, cap);
             if cost < best.0 {
                 best = (cost, iy as f64 * step, ip as f64 * step);
             }
@@ -326,6 +336,16 @@ pub fn orientation_from_skyline(
     }
     let o = prior.orientation;
     Orientation::new(o.yaw + best.1, o.pitch + best.2, o.roll)
+}
+
+/// sum_i min(|x - d_i|, cap) for sorted d with prefix sums pre (pre[0] = 0).
+fn clipped_l1(d: &[f64], pre: &[f64], x: f64, cap: f64) -> f64 {
+    let lo = d.partition_point(|&v| v <= x - cap);
+    let mid = d.partition_point(|&v| v < x);
+    let hi = d.partition_point(|&v| v < x + cap);
+    let below = (mid - lo) as f64 * x - (pre[mid] - pre[lo]);
+    let above = (pre[hi] - pre[mid]) - (hi - mid) as f64 * x;
+    (d.len() - (hi - lo)) as f64 * cap + below + above
 }
 
 /// Evenly subsamples at most `n` items.
@@ -479,9 +499,11 @@ fn refine(
 
     let x0 = DVector::from_iterator(free.len(), free.iter().map(|&i| full0[i]));
     let steps: Vec<f64> = free.iter().map(|&i| STEPS[i]).collect();
-    // The covariance needs the Jacobian at the solution.
+    // The covariance needs the Jacobian at the solution. Forward differences: half the
+    // residual evaluations, as accurate at these steps (as in ctrl's solve).
     let lm_opts = LmOptions {
         jacobian: true,
+        forward: true,
         ..opts.lm
     };
     let out = lm::minimize(residuals, x0, &steps, &lm_opts);
@@ -571,5 +593,33 @@ fn quality(
         iterations: out.iterations,
         converged: out.converged,
         cost: out.cost,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clipped_l1;
+
+    #[test]
+    fn clipped_l1_matches_direct_sum() {
+        // Deterministic pseudo-random offsets, some ties and some far outside cap.
+        let mut s = 12345u64;
+        let mut d: Vec<f64> = (0..200)
+            .map(|i| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                if i % 17 == 0 { 0.01 } else { ((s >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.2 }
+            })
+            .collect();
+        d.sort_unstable_by(f64::total_cmp);
+        let mut pre = vec![0.0];
+        for &x in &d {
+            pre.push(pre.last().unwrap() + x);
+        }
+        let cap = 1f64.to_radians();
+        for k in -120..=120 {
+            let x = k as f64 * 0.001 - if k % 3 == 0 { cap } else { 0.0 };
+            let direct: f64 = d.iter().map(|&v| (x - v).abs().min(cap)).sum();
+            assert!((clipped_l1(&d, &pre, x, cap) - direct).abs() < 1e-12, "x {x}");
+        }
     }
 }

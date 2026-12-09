@@ -161,8 +161,8 @@ impl Session {
         horizon::camera_sector(&self.prior_camera, search.to_radians())
     }
 
-    /// Panorama from the prior position covering the solve's search sector
-    /// (rendered on first use).
+    /// Skyline-only panorama (see [`crate::skyline_fast`]) from the prior position covering
+    /// the solve's search sector (rendered on first use): the solve reads only the skyline.
     pub fn prior_panorama(&mut self) -> Arc<Panorama> {
         let sector = self.solve_sector();
         if let Some(p) = self.prior_panorama.as_ref().filter(|p| p.covers(sector)) {
@@ -172,7 +172,7 @@ impl Session {
             sector,
             ..self.horizon_for(&self.prior_camera)
         };
-        let p = Arc::new(Panorama::render(
+        let p = Arc::new(crate::skyline_fast::render_skyline(
             &self.terrain,
             self.prior_camera.position,
             self.opts.refraction_k,
@@ -193,9 +193,6 @@ impl Session {
                 && self.camera().frame().geodetic_to_enu(o).norm() <= PANORAMA_MOVE_TOLERANCE_M
         };
         if let Some(p) = self.camera_panorama.as_ref().filter(|p| usable(p)) {
-            return p.clone();
-        }
-        if let Some(p) = self.prior_panorama.as_ref().filter(|p| usable(p)) {
             return p.clone();
         }
         let opts = HorizonOptions {

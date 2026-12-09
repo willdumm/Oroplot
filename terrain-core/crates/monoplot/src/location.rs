@@ -5,7 +5,7 @@
 //! re-rendering where they settled, and re-renders the winner at full resolution.
 
 use crate::altitude::{
-    fit_site, settled, AltitudeInput, Fit, Site, COARSE_FACTOR, SKIP_MARGIN_PX, SKIP_RATIO,
+    fit_heights, fit_site, settled, AltitudeInput, Fit, Site, COARSE_FACTOR, SKIP_MARGIN_PX, SKIP_RATIO,
 };
 use crate::solve::SolvedCamera;
 use crate::MonoplotError;
@@ -93,7 +93,41 @@ pub fn search_location(
     };
     let spacing = opts.radius_m.max(1.0) / GRID_RINGS as f64;
     let hold_agl = !opts.search_height;
+    let heights = if opts.heights_agl.is_empty() {
+        vec![crate::altitude::HEIGHT_LADDER_M[0]]
+    } else {
+        opts.heights_agl.clone()
+    };
+    // Each grid point's heights share one march.
     let mut trials = Vec::new();
+    let mut fits: Vec<Fit> = Vec::new();
+    for [e, n] in grid(opts.radius_m) {
+        let pos = frame.enu_to_geodetic(&Vector3::new(e, n, 0.0));
+        let Some(ground) = input.terrain.elevation(pos.lon, pos.lat) else {
+            continue;
+        };
+        let sites: Vec<Site> = heights
+            .iter()
+            .map(|&agl| Site {
+                lon: pos.lon,
+                lat: pos.lat,
+                ground,
+                agl,
+                horizontal_m: Some(spacing),
+                hold_agl,
+            })
+            .collect();
+        for (fit, &h) in fit_heights(input, &sites, SCREEN_FACTOR).into_iter().zip(&heights) {
+            trials.push(LocationTrial {
+                start_en_m: en(pos),
+                start_agl_m: h,
+                en_m: en(fit.solved.camera.position),
+                agl_m: fit.agl,
+                score_px: fit.score,
+            });
+            fits.push(fit);
+        }
+    }
     // Solves with the panorama at `pos`, `agl` above the ground there (None: no terrain).
     let mut run = |pos: LonLatAlt, agl: f64, from: Option<&SolvedCamera>, coarse: f64| {
         let ground = input.terrain.elevation(pos.lon, pos.lat)?;
@@ -116,18 +150,6 @@ pub fn search_location(
         Some(fit)
     };
 
-    let heights = if opts.heights_agl.is_empty() {
-        vec![crate::altitude::HEIGHT_LADDER_M[0]]
-    } else {
-        opts.heights_agl.clone()
-    };
-    let mut fits: Vec<Fit> = Vec::new();
-    for [e, n] in grid(opts.radius_m) {
-        let pos = frame.enu_to_geodetic(&Vector3::new(e, n, 0.0));
-        for &h in &heights {
-            fits.extend(run(pos, h, None, SCREEN_FACTOR));
-        }
-    }
     fits.sort_by(|a, b| a.score.total_cmp(&b.score));
     // Grid fits that settled at the same place are one candidate.
     let same = |a: &Fit, b: &Fit| {

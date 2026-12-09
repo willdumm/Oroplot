@@ -117,17 +117,6 @@ pub fn search_altitude(
         .terrain
         .elevation(lon, lat)
         .ok_or(MonoplotError::NoTerrain(lon, lat))?;
-    let mut trials = Vec::new();
-    let mut run = |start_agl: f64, from: Option<&SolvedCamera>, coarse: bool| {
-        let fit = fit_at(input, ground, start_agl, from, coarse);
-        trials.push(AltitudeTrial {
-            start_agl_m: start_agl,
-            agl_m: fit.agl,
-            score_px: fit.score,
-        });
-        fit
-    };
-
     let mut ladder: Vec<f64> = opts
         .heights_agl
         .iter()
@@ -141,7 +130,38 @@ pub fn search_altitude(
     if ladder.is_empty() {
         ladder.push(HEIGHT_LADDER_M[0]);
     }
-    let mut fits: Vec<Fit> = ladder.iter().map(|&h| run(h, None, true)).collect();
+    // The rungs share one point, so one march renders all their skylines.
+    let p = input.prior.position;
+    let rungs: Vec<Site> = ladder
+        .iter()
+        .map(|&agl| Site {
+            lon: p.lon,
+            lat: p.lat,
+            ground,
+            agl,
+            horizontal_m: None,
+            hold_agl: false,
+        })
+        .collect();
+    let mut fits = fit_heights(input, &rungs, COARSE_FACTOR);
+    let mut trials: Vec<AltitudeTrial> = ladder
+        .iter()
+        .zip(&fits)
+        .map(|(&h, fit)| AltitudeTrial {
+            start_agl_m: h,
+            agl_m: fit.agl,
+            score_px: fit.score,
+        })
+        .collect();
+    let mut run = |start_agl: f64, from: Option<&SolvedCamera>, coarse: bool| {
+        let fit = fit_at(input, ground, start_agl, from, coarse);
+        trials.push(AltitudeTrial {
+            start_agl_m: start_agl,
+            agl_m: fit.agl,
+            score_px: fit.score,
+        });
+        fit
+    };
     fits.sort_by(|a, b| a.score.total_cmp(&b.score));
     // Rungs that settled at the same height are one candidate.
     let mut candidates: Vec<Fit> = Vec::new();
@@ -229,6 +249,60 @@ pub(crate) fn fit_site(
     from: Option<&SolvedCamera>,
     coarse: f64,
 ) -> Fit {
+    let (cam, h_opts) = site_view(input, site, from, coarse);
+    // The solve and the score read only the skyline, so the skyline-only renderer serves
+    // (the same skyline as Panorama::render, much faster).
+    let pano = (!input.skyline.is_empty()).then(|| {
+        crate::skyline_fast::render_skyline(input.terrain, cam.position, cam.refraction_k, &h_opts)
+    });
+    solve_site(input, site, from, cam, pano)
+}
+
+/// [`fit_site`] from the global initialisation at several heights above one point:
+/// `sites` share lon, lat and ground, and one march renders all their skylines
+/// (each the panorama [`fit_site`] would render).
+pub(crate) fn fit_heights(input: &AltitudeInput<'_>, sites: &[Site], coarse: f64) -> Vec<Fit> {
+    let views: Vec<(Camera, HorizonOptions)> =
+        sites.iter().map(|s| site_view(input, s, None, coarse)).collect();
+    let Some((cam0, opts0)) = views.first().cloned() else {
+        return Vec::new();
+    };
+    let panos: Vec<Option<Panorama>> = if input.skyline.is_empty() {
+        sites.iter().map(|_| None).collect()
+    } else {
+        let alts: Vec<(f64, f64)> = views.iter().map(|(c, o)| (c.position.alt, o.max_dist)).collect();
+        let p = cam0.position;
+        let (panos, _) = crate::skyline_fast::render_skylines(
+            input.terrain,
+            p.lon,
+            p.lat,
+            &alts,
+            cam0.refraction_k,
+            &opts0,
+        );
+        panos.into_iter().map(Some).collect()
+    };
+    sites
+        .iter()
+        .zip(views)
+        .zip(panos)
+        .map(|((site, (cam, opts)), pano)| {
+            // Only the reach may differ between heights (render_skylines' contract).
+            debug_assert!(
+                opts.bins == opts0.bins && opts.rel_step == opts0.rel_step && opts.sector == opts0.sector
+            );
+            solve_site(input, site, None, cam, pano)
+        })
+        .collect()
+}
+
+/// The camera a fit renders its panorama from, and the render options.
+fn site_view(
+    input: &AltitudeInput<'_>,
+    site: &Site,
+    from: Option<&SolvedCamera>,
+    coarse: f64,
+) -> (Camera, HorizonOptions) {
     let cam = input.prior.with_pose(
         LonLatAlt::new(site.lon, site.lat, site.ground + site.agl),
         from.map_or(input.prior.orientation, |f| f.camera.orientation),
@@ -244,11 +318,17 @@ pub(crate) fn fit_site(
         sector,
         ..full
     };
-    // The solve and the score read only the skyline, so the skyline-only renderer serves
-    // (the same skyline as Panorama::render, much faster).
-    let pano = (!input.skyline.is_empty()).then(|| {
-        crate::skyline_fast::render_skyline(input.terrain, cam.position, cam.refraction_k, &h_opts)
-    });
+    (cam, h_opts)
+}
+
+/// Solves from `cam` with its panorama `pano` (see [`fit_site`]).
+fn solve_site(
+    input: &AltitudeInput<'_>,
+    site: &Site,
+    from: Option<&SolvedCamera>,
+    cam: Camera,
+    pano: Option<Panorama>,
+) -> Fit {
     // A searched height has a weak prior, a third of the height; a held one a tight one.
     let sigma = PoseSigma {
         horizontal_m: site.horizontal_m.unwrap_or(input.sigma.horizontal_m),

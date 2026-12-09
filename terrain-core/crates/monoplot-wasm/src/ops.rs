@@ -148,6 +148,9 @@ pub struct Core {
     /// height, location or control-point search, so that the rerun after a tile round only
     /// polishes them.
     last_search: Mutex<Option<(String, Vec<Camera>)>>,
+    /// The last panorama `render` or `project` rendered with no tile missing, keyed by its
+    /// camera argument: the app renders a camera's skyline and then projects onto it.
+    last_panorama: Mutex<Option<(String, Arc<Panorama>)>>,
 }
 
 impl Core {
@@ -188,6 +191,7 @@ impl Core {
             slots.push(Slot { cfg, store });
         }
         self.terrain = None;
+        *self.last_panorama.lock().unwrap() = None;
         self.slots = slots;
         let mut sources: Vec<Box<dyn TileSource>> = Vec::new();
         for s in &self.slots {
@@ -264,8 +268,8 @@ impl Core {
         match op {
             "elevation" => Self::elevation(&terrain, args),
             "solve" => self.solve(&terrain, args),
-            "render" => Self::render(&terrain, args),
-            "project" => Self::project(&terrain, args),
+            "render" => self.render(&terrain, args),
+            "project" => self.project(&terrain, args),
             "unproject" => Self::unproject(&terrain, args),
             _ => Err(format!("unknown op '{op}'")),
         }
@@ -309,9 +313,25 @@ impl Core {
         )
     }
 
-    fn render(terrain: &Terrain, args: &Value) -> Res<Value> {
+    /// [`Self::panorama`] for the camera argument `key`, reusing the last one rendered.
+    fn cached_panorama(&self, terrain: &Terrain, cam: &Camera, key: &Value) -> Arc<Panorama> {
+        let key = key.to_string();
+        if let Some((k, p)) = self.last_panorama.lock().unwrap().as_ref() {
+            if *k == key {
+                return p.clone();
+            }
+        }
+        let before = self.wanted_count();
+        let pano = Arc::new(Self::panorama(terrain, cam));
+        if self.wanted_count() == before {
+            *self.last_panorama.lock().unwrap() = Some((key, pano.clone()));
+        }
+        pano
+    }
+
+    fn render(&self, terrain: &Terrain, args: &Value) -> Res<Value> {
         let cam = parse::<CameraJson>(&args["camera"])?.camera(terrain)?;
-        let pano = Self::panorama(terrain, &cam);
+        let pano = self.cached_panorama(terrain, &cam, &args["camera"]);
         let skyline: Vec<Option<f64>> = (0..cam.width)
             .map(|x| skyline_row(&cam, &pano, x as f64 + 0.5).map(round1))
             .collect();
@@ -689,10 +709,10 @@ impl Core {
         Ok(json!({ "hit": hit.map(|h| json!({ "lon": h.lon, "lat": h.lat, "alt": h.alt })) }))
     }
 
-    fn project(terrain: &Terrain, args: &Value) -> Res<Value> {
+    fn project(&self, terrain: &Terrain, args: &Value) -> Res<Value> {
         let cam = parse::<CameraJson>(&args["camera"])?.camera(terrain)?;
         let drape = args.get("drape").and_then(Value::as_bool).unwrap_or(true);
-        let pano = Self::panorama(terrain, &cam);
+        let pano = self.cached_panorama(terrain, &cam, &args["camera"]);
         let occ = Occlusion::Panorama(&pano);
         let opts = ProjectOptions::default();
         let line_opts = LineOptions {
