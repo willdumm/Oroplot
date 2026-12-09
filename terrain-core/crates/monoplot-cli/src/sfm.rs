@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+mod fft_proto;
+
 #[derive(ClapArgs, Clone)]
 pub struct Args {
     #[command(flatten)]
@@ -1651,7 +1653,12 @@ pub fn run(mut a: Args) -> Res<()> {
     let mut dists: Vec<f64> = block.pts.iter().map(|p| p.p.norm()).collect();
     dists.sort_by(f64::total_cmp);
     let p99 = dists[dists.len() * 99 / 100] * smax;
-    let half = (a.search_radius + p99 * 1.2 + 1000.0).min(25_000.0);
+    // SFM_GRID_MAXHALF (FFT prototype): the cap on the grid half-width (default 25 km).
+    let max_half = std::env::var("SFM_GRID_MAXHALF")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(25_000.0);
+    let half = (a.search_radius + p99 * 1.2 + 1000.0).min(max_half);
     eprintln!(
         "scale {smin:.2}-{smax:.2} m/unit; point reach p99 {p99:.0} m, max {reach:.0} m; grid ±{half:.0} m"
     );
@@ -1815,6 +1822,11 @@ pub fn run(mut a: Args) -> Res<()> {
             }
             None => (pitches, rolls),
         };
+        // SFM_FFT_NOGRID (prototype): with SFM_FFT_USE the FFT replaces the grid search, so the
+        // grid scores only the centre node.
+        if std::env::var("SFM_FFT_NOGRID").is_ok() && pitches.len() == 1 && rolls.len() == 1 {
+            starts.retain(|&(ix, iy)| ix == 0 && iy == 0);
+        }
         let scales: Vec<f64> = (0..4)
             .map(|i| smin.ln() + (smax / smin).ln() * i as f64 / 3.0)
             .collect();
@@ -1967,7 +1979,8 @@ pub fn run(mut a: Args) -> Res<()> {
         }
         let evaluated = found.len();
         let found: Vec<Candidate> = found.into_iter().map(|f| f.0).collect();
-        let basins = distinct(found, 600.0, 12.0, a.prescreen);
+        #[allow(unused_mut)]
+        let mut basins = distinct(found, 600.0, 12.0, a.prescreen);
         if basins.is_empty() {
             return Err("grid search: no pose kept the points on the DEM grid".into());
         }
@@ -1977,6 +1990,35 @@ pub fn run(mut a: Args) -> Res<()> {
             basins.len(),
             basins[0].cost
         );
+        if std::env::var("SFM_FFT").is_ok() && pitches.len() == 1 && rolls.len() == 1 {
+            let mut t = String::from("rank\tcost\tyaw\tscale\teast\tnorth\tup\n");
+            for (i, c) in basins.iter().enumerate() {
+                t += &format!(
+                    "{i}\t{:.3}\t{:.2}\t{:.4}\t{:.0}\t{:.0}\t{:.1}\n",
+                    c.cost, c.yaw, c.scale, c.east, c.north, c.up
+                );
+            }
+            fs::write(a.out.join("grid.tsv"), t)?;
+            let fb = fft_proto::run(
+                &block,
+                &near,
+                coarse,
+                pos_step,
+                a.search_radius,
+                pitches[0],
+                rolls[0],
+                (smin.ln(), smax.ln()),
+                &a.out,
+                &pool,
+            )?;
+            if std::env::var("SFM_FFT_ONLY").is_ok() {
+                return Ok(());
+            }
+            // SFM_FFT_USE: prescreen the FFT basins instead of the grid's.
+            if std::env::var("SFM_FFT_USE").is_ok() && !fb.is_empty() {
+                basins = fb.into_iter().take(a.prescreen).collect();
+            }
+        }
 
         // ---- prescreen: a short LM on the 100 m level with few points.
         // The grid score on the 300 m blur alone ranks the true basin of a real block
@@ -2013,45 +2055,78 @@ pub fn run(mut a: Args) -> Res<()> {
                 &opts,
             )
         };
-        // (pose, cost, converged, phi, search rank)
-        let mut runs: Vec<(Vec<f64>, f64, bool, Vec<f64>, usize)> = pool.install(|| {
-            basins
-                .par_iter()
-                .enumerate()
-                .map(|(rank, seed)| {
-                    let x = seed.x();
-                    let phi = block.inflation(g, &x, &quick_pts);
-                    let out = lm(&x, &phi, FIRST_ITERS);
-                    (
-                        out.x.as_slice().to_vec(),
-                        out.cost,
-                        out.converged,
-                        phi,
-                        rank,
-                    )
-                })
-                .collect()
-        });
-        // The basins left out end behind every kept one: LM only lowers a cost.
-        runs.sort_by(|p, q| p.1.total_cmp(&q.1));
-        let keep = ((runs.len() as f64 * KEEP).ceil() as usize)
-            .max(a.seeds)
-            .min(runs.len());
-        pool.install(|| {
-            runs[..keep].par_iter_mut().filter(|r| !r.2).for_each(|r| {
-                let out = lm(&r.0, &r.3, quick_opts.max_iters - FIRST_ITERS);
-                r.0 = out.x.as_slice().to_vec();
-                r.1 = out.cost;
+        // SFM_PS_SCHED="i1:f1,i2:f2,...": staged prescreen (successive halving). Round k runs
+        // i_k LM iterations on the best fraction f_k of all basins (by the cost so far; at
+        // least --seeds). Default "5:1,10:0.25" = the two stages below.
+        let sched: Vec<(usize, f64)> = std::env::var("SFM_PS_SCHED")
+            .ok()
+            .map(|v| {
+                v.split(',')
+                    .map(|r| {
+                        let (i, f) = r.split_once(':').expect("SFM_PS_SCHED i:f");
+                        (i.parse().unwrap(), f.parse().unwrap())
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                vec![
+                    (FIRST_ITERS, 1.0),
+                    (quick_opts.max_iters - FIRST_ITERS, KEEP),
+                ]
             });
-        });
-        let screened: Vec<(Candidate, usize)> = runs
+        // (pose, cost, converged, phi, search rank, position after each round)
+        let mut runs: Vec<(Vec<f64>, f64, bool, Vec<f64>, usize, Vec<usize>)> =
+            pool.install(|| {
+                basins
+                    .par_iter()
+                    .enumerate()
+                    .map(|(rank, seed)| {
+                        let x = seed.x();
+                        let phi = block.inflation(g, &x, &quick_pts);
+                        (x.to_vec(), f64::INFINITY, false, phi, rank, Vec::new())
+                    })
+                    .collect()
+            });
+        // The basins left out of a round end behind every kept one: LM only lowers a cost.
+        let tps = std::time::Instant::now();
+        let mut ps_log = String::new();
+        for (round, &(iters, frac)) in sched.iter().enumerate() {
+            let keep = ((runs.len() as f64 * frac).ceil() as usize)
+                .max(a.seeds)
+                .min(runs.len());
+            pool.install(|| {
+                runs[..keep].par_iter_mut().filter(|r| !r.2).for_each(|r| {
+                    let out = lm(&r.0, &r.3, iters);
+                    r.0 = out.x.as_slice().to_vec();
+                    r.1 = out.cost;
+                    r.2 = out.converged;
+                });
+            });
+            runs.sort_by(|p, q| p.1.total_cmp(&q.1));
+            for (pos, r) in runs.iter_mut().enumerate() {
+                r.5.push(pos);
+            }
+            ps_log += &format!(
+                " r{round} {keep}x{iters} {:.1}s;",
+                tps.elapsed().as_secs_f64()
+            );
+        }
+        eprintln!("prescreen rounds:{ps_log}");
+        let screened: Vec<(Candidate, usize, Vec<usize>)> = runs
             .into_iter()
-            .map(|(x, cost, _, _, rank)| (Candidate::new(&x, cost / quick_pts.len() as f64), rank))
+            .map(|(x, cost, _, _, rank, hist)| {
+                (
+                    Candidate::new(&x, cost / quick_pts.len() as f64),
+                    rank,
+                    hist,
+                )
+            })
             .collect();
         let mut screened = screened;
         screened.sort_by(|p, q| p.0.cost.total_cmp(&q.0.cost));
         let ranked = screened.clone();
         let screened: Vec<Candidate> = screened.into_iter().map(|s| s.0).collect();
+
         let seeds = distinct(screened, 300.0, 6.0, a.seeds);
         eprintln!(
             "prescreen: {} seeds in {:.1} s; best cost {:.1}",
@@ -2356,19 +2431,26 @@ pub fn run(mut a: Args) -> Res<()> {
     {
         // Search ranks of the basins whose prescreen ended near the chosen solution.
         let r = &best.result;
-        let mut near: Vec<usize> = ranked
+        let near_runs: Vec<&(Candidate, usize, Vec<usize>)> = ranked
             .iter()
-            .filter(|(c, _)| {
+            .filter(|(c, _, _)| {
                 (c.east - r.east).hypot(c.north - r.north) < 300.0
                     && ((c.yaw - r.yaw + 180.0).rem_euclid(360.0) - 180.0).abs() < 3.0
             })
-            .map(|(_, k)| *k)
             .collect();
+        let mut near: Vec<usize> = near_runs.iter().map(|(_, k, _)| *k).collect();
         near.sort_unstable();
+        // Best position among them after each prescreen round (what a round's keep must reach).
+        let rounds = near_runs.first().map_or(0, |n| n.2.len());
+        let best_pos: Vec<usize> = (0..rounds)
+            .map(|k| near_runs.iter().map(|n| n.2[k]).min().unwrap())
+            .collect();
         eprintln!(
-            "basins converging to the solution: {} (search ranks {:?})",
+            "basins converging to the solution: {} (search ranks {:?}; best position after each prescreen round {:?} of {})",
             near.len(),
-            &near[..near.len().min(8)]
+            &near[..near.len().min(8)],
+            best_pos,
+            ranked.len()
         );
     }
     eprintln!(
