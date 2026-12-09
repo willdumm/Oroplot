@@ -160,6 +160,11 @@ impl Panorama {
         self.skyline_el_at_bin(az.rem_euclid(TAU) / TAU * self.bins as f64)
     }
 
+    /// Skyline elevation per bin (NaN = none), bin 0 repeated at the end.
+    pub fn sky_el_bins(&self) -> &[f32] {
+        &self.sky_el
+    }
+
     /// [`Self::skyline_el`] at fractional bin `f` (azimuth in bins, in [0, bins]).
     pub fn skyline_el_at_bin(&self, f: f64) -> Option<f64> {
         let i0 = if f < self.bins as f64 { f as usize } else { (f as usize) % self.bins };

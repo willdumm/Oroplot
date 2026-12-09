@@ -12,6 +12,7 @@ rayon = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+rustfft = "6"
 
 [dev-dependencies]
 approx.workspace = true

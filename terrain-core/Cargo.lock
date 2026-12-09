@@ -394,6 +394,7 @@ dependencies = [
  "geo-util",
  "nalgebra",
  "rayon",
+ "rustfft",
  "serde",
  "serde_json",
  "terrain",

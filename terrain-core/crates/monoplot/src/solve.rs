@@ -12,6 +12,7 @@
 use crate::camera::{az_el, Camera, Orientation};
 use crate::horizon::Panorama;
 use crate::lm::{self, huber, LmOptions};
+use crate::yaw_fft;
 use geo_util::{EnuFrame, LonLatAlt, VerticalDatum};
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
 use serde::{Deserialize, Serialize};
@@ -288,13 +289,29 @@ pub fn orientation_from_control(
 
 /// Coarse yaw/pitch search aligning the photo skyline with the panorama.
 /// Rotating the camera about the vertical shifts every ray's azimuth exactly;
-/// pitch is approximated as a shift in elevation angle.
+/// pitch is approximated as a shift in elevation angle. Over a wide yaw range an FFT
+/// shortlist ([`yaw_fft`]) picks the yaws scored exactly.
 pub fn orientation_from_skyline(
     prior: &Camera,
     skyline: &[[f64; 2]],
     pano: &Panorama,
     opts: &SolveOptions,
 ) -> Orientation {
+    let (_, dyaw, dpitch) = coarse_search(prior, skyline, pano, opts, false);
+    let o = prior.orientation;
+    Orientation::new(o.yaw + dyaw, o.pitch + dpitch, o.roll)
+}
+
+/// [`orientation_from_skyline`]'s search: (cost, yaw shift, pitch shift), degrees.
+/// Over a wide yaw range only the yaws [`yaw_fft::yaw_candidates`] shortlists are
+/// scored, unless `exhaustive`.
+fn coarse_search(
+    prior: &Camera,
+    skyline: &[[f64; 2]],
+    pano: &Panorama,
+    opts: &SolveOptions,
+    exhaustive: bool,
+) -> (f64, f64, f64) {
     let dirs: Vec<(f64, f64)> = skyline
         .iter()
         .map(|&p| az_el(&prior.pixel_to_enu_dir(p)))
@@ -317,9 +334,10 @@ pub fn orientation_from_skyline(
         .iter()
         .map(|&(az, el)| (az.rem_euclid(TAU) / TAU * bins, el))
         .collect();
-    let mut grid = ClippedL1Grid::new((-np as f64 * step).to_radians(), step.to_radians(), (2 * np + 1) as usize);
+    let (x0, h, npts) = ((-np as f64 * step).to_radians(), step.to_radians(), (2 * np + 1) as usize);
+    let mut grid = ClippedL1Grid::new(x0, h, npts);
     let mut best = (f64::INFINITY, 0.0, 0.0);
-    for iy in -ny..=ny {
+    let mut eval = |iy: i32| {
         let shift = (iy as f64 * step).to_radians().rem_euclid(TAU) / TAU * bins;
         let near = bin0.iter().filter_map(|&(f, el)| {
             let f = f + shift;
@@ -335,9 +353,17 @@ pub fn orientation_from_skyline(
                 best = (cost, iy as f64 * step, (k as i32 - np) as f64 * step);
             }
         }
+    };
+    let want = match exhaustive {
+        true => None,
+        false => yaw_fft::yaw_candidates(&bin0, pano.sky_el_bins(), x0, h, npts, cap, step, ny),
+    };
+    for iy in -ny..=ny {
+        if want.as_ref().is_none_or(|w| w[(iy + ny) as usize]) {
+            eval(iy);
+        }
     }
-    let o = prior.orientation;
-    Orientation::new(o.yaw + best.1, o.pitch + best.2, o.roll)
+    best
 }
 
 /// sum_i min(|x - d_i|, cap) - n cap at every grid point x_k = x0 + k h, in one pass
@@ -633,7 +659,66 @@ fn quality(
 
 #[cfg(test)]
 mod tests {
-    use super::ClippedL1Grid;
+    use super::{coarse_search, ClippedL1Grid, SolveOptions};
+    use crate::camera::{az_el, az_el_to_enu, Camera, Intrinsics, Orientation};
+    use crate::horizon::{HorizonStep, Panorama};
+    use geo_util::{LocalSphere, LonLatAlt};
+
+    #[test]
+    fn fft_yaw_shortlist_finds_exhaustive_optimum() {
+        // Synthetic ridge skyline (sum of sinusoids plus bumps) in a 600-bin panorama, a
+        // photo of it at a known orientation with a foreground block over part of the
+        // skyline, and priors whose yaw is off by large amounts.
+        let bins = 600;
+        let mut r = 777u64;
+        let mut rnd = || {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (r >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let waves: Vec<(f64, f64, f64)> = (0..12).map(|k| (1.0 + k as f64, 1.5 / (1.0 + k as f64), rnd() * 6.3)).collect();
+        let bumps: Vec<(f64, f64)> = (0..20).map(|_| (rnd() * 360.0, 0.5 + rnd() * 2.0)).collect();
+        let sky_deg = |az: f64| {
+            let w: f64 = waves.iter().map(|&(k, a, p)| a * (k * az.to_radians() + p).sin()).sum();
+            let b: f64 = bumps
+                .iter()
+                .map(|&(c, a)| {
+                    let d = (az - c + 540.0).rem_euclid(360.0) - 180.0;
+                    a * (-(d / 1.5) * (d / 1.5)).exp()
+                })
+                .sum();
+            3.0 + w + b
+        };
+        let steps = (0..bins)
+            .map(|b| Some(HorizonStep { d: 5000.0, el: sky_deg((b as f64 + 0.5) * 360.0 / bins as f64).to_radians() as f32 }))
+            .collect();
+        let pos = LonLatAlt::new(-153.0, 57.0, 500.0);
+        let pano = Panorama::from_skyline(LocalSphere::new(pos, 0.13), None, steps);
+        let (w, h) = (1920u32, 1080u32);
+        let intr = Intrinsics::from_35mm_equivalent(26.0, w, h);
+        let truth = Orientation::new(131.3, 1.7, 0.0);
+        let cam = Camera::new(pos, truth, intr, w, h);
+        let skyline: Vec<[f64; 2]> = (0..w)
+            .step_by(16)
+            .filter_map(|x| {
+                let (az, _) = az_el(&cam.pixel_to_enu_dir([x as f64 + 0.5, h as f64 / 2.0]));
+                let el = sky_deg(az.to_degrees().rem_euclid(360.0)).to_radians();
+                let mut p = cam.enu_dir_to_pixel(&az_el_to_enu(az, el))?;
+                if (900..1200).contains(&x) {
+                    p[1] -= 60.0;
+                }
+                Some(p)
+            })
+            .collect();
+        let opts = SolveOptions { yaw_search_deg: 180.0, ..SolveOptions::default() };
+        for (dy, dp) in [(0.0, 0.0), (97.6, 2.1), (-151.0, -3.4), (12.4, 0.8), (179.0, 0.0)] {
+            let prior = Camera::new(pos, Orientation::new(truth.yaw + dy, truth.pitch + dp, 0.0), intr, w, h);
+            let full = coarse_search(&prior, &skyline, &pano, &opts, true);
+            let fft = coarse_search(&prior, &skyline, &pano, &opts, false);
+            assert_eq!(fft, full, "prior offset ({dy}, {dp})");
+            let yaw_err = (prior.orientation.yaw + full.1 - truth.yaw + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(yaw_err.abs() < 0.5, "prior offset ({dy}, {dp}): yaw error {yaw_err}");
+        }
+    }
 
     #[test]
     fn clipped_l1_grid_matches_direct_sum() {

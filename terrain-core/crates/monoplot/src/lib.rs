@@ -15,6 +15,7 @@ pub mod project;
 pub mod session;
 pub mod skyline_fast;
 pub mod solve;
+pub mod yaw_fft;
 
 pub use camera::{Camera, CameraParams, Distortion, Intrinsics, Orientation};
 pub use horizon::{HorizonOptions, Panorama, RidgePoint};
