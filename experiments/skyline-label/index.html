@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Skyline labels</title>
+<style>
+  :root { color-scheme: dark; font: 13px system-ui, sans-serif; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #111; color: #ddd; }
+  #bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; background: #1c1c1c; border-bottom: 1px solid #333; }
+  #bar button, #bar select, #bar input { font: inherit; background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 3px 8px; }
+  #bar button.on { background: #35506e; border-color: #5b84b1; }
+  #bar .sep { width: 1px; height: 20px; background: #444; margin: 0 4px; }
+  #note { width: 220px; }
+  #status { margin-left: auto; color: #9a9; }
+  #status.dirty { color: #db8; } #status.err { color: #f77; }
+  #wrap { flex: 1; position: relative; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  #help { position: absolute; right: 10px; bottom: 10px; background: #000c; padding: 10px 14px; border-radius: 6px; line-height: 1.5; max-width: 420px; }
+  #help.hidden { display: none; }
+  kbd { background: #333; border-radius: 3px; padding: 0 4px; }
+  #pos { position: absolute; left: 10px; bottom: 10px; background: #000a; padding: 2px 6px; border-radius: 4px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="prev" title="Previous photo (P or ←)">◀</button>
+  <select id="pick"></select>
+  <button id="next" title="Next photo (N or →)">▶</button>
+  <span class="sep"></span>
+  <button id="mDraw" class="on" title="Drag to trace the skyline (D)">Draw</button>
+  <button id="mErase" title="Drag to mark columns where the skyline is not visible (E, or Shift/right drag)">Not visible</button>
+  <span class="sep"></span>
+  <button id="undo" title="Ctrl-Z">Undo</button>
+  <button id="redo" title="Ctrl-Shift-Z / Ctrl-Y">Redo</button>
+  <button id="reset" title="Replace the line with the detector's line">Reset to detector</button>
+  <button id="clear" title="Mark every column not visible">Clear all</button>
+  <span class="sep"></span>
+  <label><input type="checkbox" id="done"> Done</label>
+  <input id="note" placeholder="note (e.g. wing at right, cloud over peaks)">
+  <span id="cov"></span>
+  <span id="status">loading…</span>
+  <button id="helpBtn">?</button>
+</div>
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div id="pos"></div>
+  <div id="help">
+    <b>Trace where the terrain meets the sky</b> (the highest terrain in each column).<br>
+    <b>Drag</b> to draw: every column you pass gets the row under the pointer.<br>
+    <b>Shift-drag</b> or <b>right-drag</b> (or <kbd>E</kbd> mode): mark columns where the skyline is not visible or not known (wing, strut, cloud, no skyline in frame). These show red.<br>
+    <b>Wheel</b> zoom · <b>middle-drag</b> or <b>Space-drag</b> pan · <kbd>F</kbd> fit<br>
+    <kbd>H</kbd> hide line · <kbd>C</kbd> line colour · <kbd>Ctrl-Z</kbd> undo · <kbd>N</kbd>/<kbd>P</kbd> next/prev · <kbd>Enter</kbd> toggle done<br>
+    Saves automatically. The line starts as the detector's guess: fix it, don't trust it.<br>
+    <kbd>?</kbd> hide this help
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d");
+let list = [], idx = 0, L = null, img = null;
+let view = { s: 1, ox: 0, oy: 0 };
+let mode = "draw", hideLine = false, colourIdx = 0;
+const colours = ["#ffe14d", "#ff4dd2", "#4dfff3", "#ffffff"];
+let undoStack = [], redoStack = [];
+let drag = null, spaceDown = false, mouse = null;
+let saveTimer = null, dirty = false;
+
+function setStatus(text, cls = "") { $("status").textContent = text; $("status").className = cls; }
+
+async function loadList() {
+  list = await (await fetch("/photos")).json();
+  $("pick").innerHTML = list.map((p, i) => `<option value="${i}">${p.done ? "✓ " : p.saved ? "· " : "  "}${p.id}</option>`).join("");
+  $("pick").value = idx;
+}
+
+async function openPhoto(i) {
+  if (dirty) await save();
+  idx = (i + list.length) % list.length;
+  $("pick").value = idx;
+  setStatus("loading…");
+  L = await (await fetch(`/label/${encodeURIComponent(list[idx].id)}`)).json();
+  img = new Image();
+  img.src = `/image/${encodeURIComponent(list[idx].id)}`;
+  await img.decode();
+  undoStack = []; redoStack = [];
+  $("done").checked = L.done; $("note").value = L.note || "";
+  fit(); refreshMeta();
+  setStatus(L.source === "saved" ? `saved ${L.updated?.slice(11, 19) ?? ""}` : "detector line (not saved yet)", L.source === "saved" ? "" : "dirty");
+}
+
+function refreshMeta() {
+  const n = L.rows.filter((r) => r !== null).length;
+  $("cov").textContent = `${(100 * n / L.width).toFixed(0)}% of columns traced`;
+}
+
+function changed() {
+  dirty = true; refreshMeta(); setStatus("unsaved", "dirty");
+  clearTimeout(saveTimer); saveTimer = setTimeout(save, 800);
+  draw();
+}
+
+async function save() {
+  clearTimeout(saveTimer);
+  if (!L) return;
+  const body = JSON.stringify({ width: L.width, height: L.height, rows: L.rows, done: $("done").checked, note: $("note").value });
+  dirty = false;
+  try {
+    const r = await fetch(`/label/${encodeURIComponent(list[idx].id)}`, { method: "PUT", body });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    L.source = "saved";
+    setStatus(`saved ${j.updated.slice(11, 19)}`);
+    list[idx].saved = true; list[idx].done = $("done").checked;
+    $("pick").options[idx].text = `${list[idx].done ? "✓ " : "· "}${list[idx].id}`;
+  } catch (e) { dirty = true; setStatus(`save failed: ${e.message}`, "err"); }
+}
+
+// ---- view ----
+function resize() {
+  const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1;
+  cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d);
+  draw();
+}
+function fit() {
+  const r = cv.getBoundingClientRect();
+  view.s = Math.min(r.width / L.width, r.height / L.height);
+  view.ox = (r.width - L.width * view.s) / 2; view.oy = (r.height - L.height * view.s) / 2;
+  draw();
+}
+const toImg = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left - view.ox) / view.s, (e.clientY - r.top - view.oy) / view.s]; };
+
+function draw() {
+  if (!L || !img) return;
+  const d = devicePixelRatio || 1;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#111"; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.setTransform(d * view.s, 0, 0, d * view.s, d * view.ox, d * view.oy);
+  ctx.imageSmoothingEnabled = view.s < 2;
+  ctx.drawImage(img, 0, 0);
+  const rows = L.rows;
+  // Columns marked not visible: red wash, full height.
+  ctx.fillStyle = "rgba(255,40,40,0.22)";
+  for (let c = 0; c < rows.length; ) {
+    if (rows[c] !== null) { c++; continue; }
+    let e = c; while (e < rows.length && rows[e] === null) e++;
+    ctx.fillRect(c, 0, e - c, L.height); c = e;
+  }
+  if (!hideLine) {
+    ctx.strokeStyle = colours[colourIdx]; ctx.lineWidth = 1.5 / view.s; ctx.lineJoin = "round";
+    ctx.beginPath();
+    let pen = false;
+    for (let c = 0; c < rows.length; c++) {
+      if (rows[c] === null) { pen = false; continue; }
+      if (pen) ctx.lineTo(c + 0.5, rows[c]); else { ctx.moveTo(c + 0.5, rows[c]); pen = true; }
+    }
+    ctx.stroke();
+  }
+  if (mouse && drag?.kind !== "pan") {
+    // Column guide under the pointer.
+    ctx.strokeStyle = mode === "erase" ? "rgba(255,80,80,0.6)" : "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 1 / view.s; ctx.beginPath();
+    ctx.moveTo(Math.floor(mouse[0]) + 0.5, 0); ctx.lineTo(Math.floor(mouse[0]) + 0.5, L.height); ctx.stroke();
+  }
+}
+
+// ---- editing ----
+function snapshot() { undoStack.push(L.rows.slice()); if (undoStack.length > 200) undoStack.shift(); redoStack = []; }
+function applyStroke(a, b, erase) {
+  let [x0, y0] = a, [x1, y1] = b;
+  if (x1 < x0) [x0, y0, x1, y1] = [x1, y1, x0, y0];
+  const c0 = Math.max(0, Math.floor(x0)), c1 = Math.min(L.width - 1, Math.floor(x1));
+  for (let c = c0; c <= c1; c++) {
+    if (erase) { L.rows[c] = null; continue; }
+    const t = x1 === x0 ? 0 : Math.min(1, Math.max(0, (c + 0.5 - x0) / (x1 - x0)));
+    L.rows[c] = Math.min(L.height, Math.max(0, y0 + t * (y1 - y0)));
+  }
+}
+
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
+cv.addEventListener("pointerdown", (e) => {
+  cv.setPointerCapture(e.pointerId);
+  if (e.button === 1 || spaceDown) { drag = { kind: "pan", x: e.clientX, y: e.clientY }; cv.style.cursor = "grabbing"; return; }
+  const erase = mode === "erase" || e.shiftKey || e.button === 2;
+  snapshot();
+  const p = toImg(e);
+  drag = { kind: erase ? "erase" : "draw", last: p };
+  applyStroke(p, p, erase); changed();
+});
+cv.addEventListener("pointermove", (e) => {
+  mouse = toImg(e);
+  $("pos").textContent = `x ${Math.floor(mouse[0])}  y ${mouse[1].toFixed(1)}  zoom ${view.s.toFixed(2)}`;
+  if (!drag) { draw(); return; }
+  if (drag.kind === "pan") {
+    view.ox += e.clientX - drag.x; view.oy += e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; draw(); return;
+  }
+  // Use coalesced events so fast strokes leave no gaps or kinks.
+  for (const ev of e.getCoalescedEvents?.() ?? [e]) {
+    const p = toImg(ev); applyStroke(drag.last, p, drag.kind === "erase"); drag.last = p;
+  }
+  changed();
+});
+const endDrag = () => { drag = null; cv.style.cursor = "crosshair"; };
+cv.addEventListener("pointerup", endDrag);
+cv.addEventListener("pointercancel", endDrag);
+cv.addEventListener("pointerleave", () => { mouse = null; draw(); });
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const k = Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015));
+  const s = Math.min(40, Math.max(0.05, view.s * k));
+  view.ox = mx - (mx - view.ox) * (s / view.s); view.oy = my - (my - view.oy) * (s / view.s); view.s = s;
+  draw();
+}, { passive: false });
+
+function setMode(m) { mode = m; $("mDraw").classList.toggle("on", m === "draw"); $("mErase").classList.toggle("on", m === "erase"); draw(); }
+function undo() { if (undoStack.length) { redoStack.push(L.rows); L.rows = undoStack.pop(); changed(); } }
+function redo() { if (redoStack.length) { undoStack.push(L.rows); L.rows = redoStack.pop(); changed(); } }
+
+$("mDraw").onclick = () => setMode("draw");
+$("mErase").onclick = () => setMode("erase");
+$("undo").onclick = undo; $("redo").onclick = redo;
+$("prev").onclick = () => openPhoto(idx - 1); $("next").onclick = () => openPhoto(idx + 1);
+$("pick").onchange = () => openPhoto(Number($("pick").value));
+$("done").onchange = () => changed();
+$("note").oninput = () => changed();
+$("helpBtn").onclick = () => $("help").classList.toggle("hidden");
+$("reset").onclick = async () => {
+  const seed = await (await fetch(`/label/${encodeURIComponent(list[idx].id)}?seed=1`)).json();
+  snapshot(); L.rows = seed.rows; changed();
+};
+$("clear").onclick = () => { snapshot(); L.rows = new Array(L.width).fill(null); changed(); };
+
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type !== "checkbox") return;
+  const k = e.key.toLowerCase();
+  if (e.key === " ") { spaceDown = true; cv.style.cursor = "grab"; e.preventDefault(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === "y") { e.preventDefault(); redo(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === "s") { e.preventDefault(); save(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (k === "f") fit();
+  else if (k === "h") { hideLine = !hideLine; draw(); }
+  else if (k === "c") { colourIdx = (colourIdx + 1) % colours.length; draw(); }
+  else if (k === "d") setMode("draw");
+  else if (k === "e") setMode("erase");
+  else if (k === "n" || e.key === "ArrowRight") openPhoto(idx + 1);
+  else if (k === "p" || e.key === "ArrowLeft") openPhoto(idx - 1);
+  else if (e.key === "Enter") { $("done").checked = !$("done").checked; changed(); }
+  else if (e.key === "?") $("help").classList.toggle("hidden");
+});
+addEventListener("keyup", (e) => { if (e.key === " ") { spaceDown = false; if (!drag) cv.style.cursor = "crosshair"; } });
+addEventListener("resize", resize);
+addEventListener("beforeunload", (e) => { if (dirty) { save(); e.preventDefault(); } });
+
+(async () => { resize(); await loadList(); await openPhoto(0); })();
+</script>
+</body>
+</html>

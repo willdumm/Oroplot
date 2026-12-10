@@ -1,0 +1,77 @@
+[
+ {
+  "id": "3147-f001",
+  "photo": "/tank/data/nobackup/scratch/sfm/still3147/img/f001.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/3147-f001.csv"
+ },
+ {
+  "id": "3147-f044",
+  "photo": "/tank/data/nobackup/scratch/sfm/still3147/img/f044.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/3147-f044.csv"
+ },
+ {
+  "id": "7276",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7276.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7276.csv"
+ },
+ {
+  "id": "7278",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7278.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7278.csv"
+ },
+ {
+  "id": "7280",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7280.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7280.csv"
+ },
+ {
+  "id": "7293",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7293.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7293.csv"
+ },
+ {
+  "id": "7294",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7294.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7294.csv"
+ },
+ {
+  "id": "7295",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7295.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7295.csv"
+ },
+ {
+  "id": "7300",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7300.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7300.csv"
+ },
+ {
+  "id": "7301",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7301.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7301.csv"
+ },
+ {
+  "id": "7302",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7302.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7302.csv"
+ },
+ {
+  "id": "7317",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7317.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7317.csv"
+ },
+ {
+  "id": "7318",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7318.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7318.csv"
+ },
+ {
+  "id": "7334",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7334.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7334.csv"
+ },
+ {
+  "id": "7335",
+  "photo": "/tank/data/nobackup/scratch/sfm/seq/s7335.png",
+  "seed": "/tank/data/nobackup/scratch/sfm/bench62/seed/7335.csv"
+ }
+]
