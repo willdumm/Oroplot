@@ -29,6 +29,10 @@ pub struct DetectOptions {
     /// Pixels darker than the fitted sky by more than this many noise scales get no sky
     /// evidence from the colour histograms.
     pub dark_override: f32,
+    /// Smallest noise scale (0..1 brightness) for the darkness terms: in a very smooth sky
+    /// the fit noise is tiny and the quadratic's own misfit near the horizon (a few
+    /// hundredths) would read as many noise scales darker.
+    pub dark_sigma_floor: f32,
     /// The sky-brightness fit uses only sky pixels in the upper this-fraction of each
     /// column's sky, so a hazy range just above a wrong (nearer) boundary does not
     /// pull the fit towards itself.
@@ -62,6 +66,7 @@ impl Default for DetectOptions {
             texture_floor: 0.03,
             sky_margin: 0.01,
             dark_override: 4.0,
+            dark_sigma_floor: 0.025,
             fit_core: 0.8,
             walk_noise_k: 8.0,
             walk_floor: 0.02,
@@ -92,6 +97,7 @@ impl DetectOptions {
                 "fit_weight" => self.fit_weight = num(v)? as f32,
                 "max_log_odds" => self.max_log_odds = num(v)? as f32,
                 "dark_override" => self.dark_override = num(v)? as f32,
+                "dark_sigma_floor" => self.dark_sigma_floor = num(v)? as f32,
                 "fit_core" => self.fit_core = num(v)? as f32,
                 "walk_noise_k" => self.walk_noise_k = num(v)? as f32,
                 "walk_floor" => self.walk_floor = num(v)? as f32,
@@ -492,7 +498,7 @@ fn sky_darkness(
             let (x, y) = (i % w, i / w);
             // Below a column's lowest fitted row the sky is predicted as at that row.
             let yp = ymax[x].map_or(y, |m| y.min(m));
-            (fit.at(x, yp) - lum(rgb[i])) / fit.sigma
+            (fit.at(x, yp) - lum(rgb[i])) / fit.sigma.max(opts.dark_sigma_floor)
         })
         .collect()
 }

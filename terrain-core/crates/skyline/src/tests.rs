@@ -33,9 +33,14 @@ struct Scene {
     cables: bool,
     /// A full-width bright cloud bank in the upper sky, with blue sky below it.
     cloud_band: bool,
-    /// A full-width distant ridge only a few levels darker than the sky behind it, faintly
-    /// textured, for 40 rows below the skyline.
+    /// A full-width distant ridge ~0.14 (in 0..1 brightness) darker than the sky behind it,
+    /// faintly textured, for 40 rows below the skyline. The sky here is exactly quadratic, so
+    /// its fit noise is unrealistically small; real skies misfit a quadratic by a few
+    /// hundredths, the floor of the darkness noise scale (`DetectOptions::dark_sigma_floor`).
     far_haze: bool,
+    /// The sky dims smoothly over the rows just above the skyline (a hazy band a few
+    /// hundredths darker than the sky above it, which a quadratic sky fit overshoots).
+    dim_horizon: bool,
     /// A dark cliff filling the left 60 columns from top to bottom (no sky there).
     cliff: bool,
 }
@@ -60,6 +65,10 @@ fn cable(k: usize, x: usize) -> f64 {
     ][k]
 }
 
+/// Rows over which, and levels by which, the dim-horizon sky darkens towards the skyline.
+const DIM_ROWS: f64 = 100.0;
+const DIM_LEVELS: f64 = 30.0;
+
 fn synth(w: usize, h: usize, scene: Scene) -> Vec<u8> {
     let mut rng = Rng(12345);
     let mut data = Vec::with_capacity(w * h * 3);
@@ -78,6 +87,10 @@ fn synth(w: usize, h: usize, scene: Scene) -> Vec<u8> {
                 let base = 90.0 + 8.0 * (x as f64 / 23.0).sin();
                 let a = ((yf - 35.0) / 8.0).clamp(0.0, 1.0) * ((base - yf) / 8.0).clamp(0.0, 1.0);
                 sky = sky.map(|c| c + (245.0 - c) * a * 0.9);
+            }
+            if scene.dim_horizon {
+                let a = (1.0 - (yt - yf) / DIM_ROWS).clamp(0.0, 1.0);
+                sky = sky.map(|c| c - DIM_LEVELS * a);
             }
             if scene.cables {
                 for k in 0..2 {
@@ -104,7 +117,7 @@ fn synth(w: usize, h: usize, scene: Scene) -> Vec<u8> {
                 // Airlight: the sky colour at the skyline, slightly darker, with faint texture.
                 let s = sky_colour(yt);
                 let v = 4.0 * (cell_hash(x / 3, y / 3) - 0.5);
-                ter = [s[0] - 16.0 + v, s[1] - 14.0 + v, s[2] - 10.0 + v];
+                ter = [s[0] - 40.0 + v, s[1] - 35.0 + v, s[2] - 25.0 + v];
             }
             if scene.snow && (405..435).contains(&x) && depth < 25.0 {
                 ter = [245.0, 246.0, 248.0];
@@ -377,6 +390,21 @@ fn image_faint_far_ridge_found() {
     );
     println!("far haze: within 3 px {f:.3}");
     assert!(f > 0.85);
+}
+
+#[test]
+fn image_dim_horizon_is_sky() {
+    let scene = Scene {
+        dim_horizon: true,
+        ..Default::default()
+    };
+    let sky = detect(640, 480, scene);
+    let above = (0..640)
+        .filter(|&x| sky.rows[x].is_some_and(|r| r < truth(x) - 5.0))
+        .count();
+    let f = frac_within(&sky, 3.0);
+    println!("dim horizon: within 3 px {f:.3}, above {above}");
+    assert!(f > 0.95 && above < 20);
 }
 
 #[test]
