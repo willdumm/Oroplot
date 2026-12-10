@@ -11,7 +11,7 @@ coarse to fine. `--map` writes a shaded-relief map. `points.csv` holds per-point
 `monoplot-cli sfm-synth` ray-casts a known camera through a pixel grid and writes a COLMAP model
 along a straight path in an arbitrary scaled, rotated frame.
 
-## Results (2026-12-01, Kodiak z13 extract /tank/data/scratch/sfm/kodiak-z13.pmtiles)
+## Results (2026-12-01, Kodiak z13 extract /tank/data/nobackup/scratch/sfm/kodiak-z13.pmtiles)
 
 - Synthetic, exact points, 3 km search: the pose is recovered exactly, also off the search grid
   (yaw 83.3, pitch -27.7, roll 14, offset 600 m): cost 0.02 vs 68 for the next basin.
@@ -45,7 +45,7 @@ along a straight path in an arbitrary scaled, rotated frame.
   skyline (snow ridges, tens of km) lines up with the photo as well as the near terrain. So
   a still's pose has to come from its own frame; better, register the still into the SfM
   block as an extra image with its own intrinsics.
-- Still in the block (/tank/data/scratch/sfm/still3147: run.sh, ba/ = TXT model, 50 images,
+- Still in the block (/tank/data/nobackup/scratch/sfm/still3147: run.sh, ba/ = TXT model, 50 images,
   0.31 px). `sfm-register` reads several SIMPLE_RADIAL cameras: the camera with the most
   images is the video (path, timing), the rest are extras, each written with its own
   intrinsics. BA with intrinsics free gives f ~1417 px and k1 0.022 for both cameras.
@@ -77,7 +77,7 @@ along a straight path in an arbitrary scaled, rotated frame.
 
 ## Own pipeline: sfm-track (KLT) + sfm-ba (2026-12-01)
 
-Work dir /tank/data/scratch/sfm/klt. Poses are the registered frame (3147: f044, 3099 and
+Work dir /tank/data/nobackup/scratch/sfm/klt. Poses are the registered frame (3147: f044, 3099 and
 3072: f001), alt m / yaw / pitch / roll. Intrinsics f = 1442, k1 = 0 throughout.
 
 - BA check: on COLMAP's own 2D observations, `sfm-ba` reproduces COLMAP's block (travel
