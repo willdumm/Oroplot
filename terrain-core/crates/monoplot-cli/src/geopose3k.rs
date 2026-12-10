@@ -536,6 +536,13 @@ pub struct DetMetrics {
     /// Median and 90th-percentile |Δrow| over columns where both exist (≥ 20 of them).
     pub median_px: Option<f64>,
     pub p90_px: Option<f64>,
+    /// Mean |Δrow| over matched columns (≥ 20 of them).
+    pub mean_px: Option<f64>,
+    /// Mean |Δrow| over every GT column, with gaps in the detected line filled by linear
+    /// interpolation (held flat past its ends): the published per-image "mean column
+    /// error", which scores a detector that outputs a row in every column. None when
+    /// nothing was detected.
+    pub filled_mean_px: Option<f64>,
     /// Median signed error (detected − depth, px; positive = too low) over matched columns
     /// within 20 px, i.e. the localisation bias where the right boundary was found.
     pub bias_px: Option<f64>,
@@ -572,18 +579,49 @@ impl DetMetrics {
             }
         }
         m.matched = d.len();
+        if let Some(filled) = fill_gaps(det) {
+            let e: Vec<f64> = filled
+                .iter()
+                .zip(gt)
+                .filter_map(|(a, b)| b.map(|b| (a - b).abs()))
+                .collect();
+            if !e.is_empty() {
+                m.filled_mean_px = Some(e.iter().sum::<f64>() / e.len() as f64);
+            }
+        }
         m.within5 = d.iter().filter(|&&v| v <= 5.0).count();
         if signed.len() >= 20 {
             signed.sort_by(f64::total_cmp);
             m.bias_px = Some(signed[signed.len() / 2]);
         }
         if d.len() >= 20 {
+            m.mean_px = Some(d.iter().sum::<f64>() / d.len() as f64);
             d.sort_by(f64::total_cmp);
             m.median_px = Some(d[d.len() / 2]);
             m.p90_px = Some(percentile(&d, 0.9));
         }
         m
     }
+}
+
+/// `rows` with every gap linearly interpolated, held flat past the first and last known
+/// rows; None when no row is known.
+fn fill_gaps(rows: &[Option<f64>]) -> Option<Vec<f64>> {
+    let known: Vec<(usize, f64)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(x, r)| r.map(|r| (x, r)))
+        .collect();
+    let (&first, &last) = (known.first()?, known.last()?);
+    let mut out = vec![first.1; rows.len()];
+    out[last.0..].fill(last.1);
+    for w in known.windows(2) {
+        let ((x0, r0), (x1, r1)) = (w[0], w[1]);
+        for (x, o) in out.iter_mut().enumerate().take(x1 + 1).skip(x0) {
+            *o = r0 + (r1 - r0) * (x - x0) as f64 / (x1 - x0) as f64;
+        }
+    }
+    Some(out)
 }
 
 /// One CSV row: everything measured for a sample, or why it failed.
@@ -750,8 +788,10 @@ fn eval_sample(ctx: &EvalCtx, dir: &Path, row: &mut Row) -> Res<()> {
     Ok(())
 }
 
-const DET_FIELDS: [&str; 9] = [
+const DET_FIELDS: [&str; 11] = [
     "detector_vs_depth_px",
+    "detector_mean_px",
+    "detector_filled_mean_px",
     "detector_p90_px",
     "detector_bias_px",
     "detector_gt_cols",
@@ -802,6 +842,8 @@ fn csv_line(r: &Row) -> String {
     let count = |f: fn(&DetMetrics) -> usize| d.as_ref().map(|d| f(d) as f64);
     for (v, prec) in [
         (d.and_then(|d| d.median_px), 3),
+        (d.and_then(|d| d.mean_px), 3),
+        (d.and_then(|d| d.filled_mean_px), 3),
         (d.and_then(|d| d.p90_px), 3),
         (d.and_then(|d| d.bias_px), 3),
         (count(|d| d.gt_cols), 0),
@@ -890,12 +932,19 @@ fn detector_summary(rows: &[&Row]) -> String {
     } else {
         percentile(&bias, 0.5)
     };
+    let filled: Vec<f64> = dets.iter().filter_map(|d| d.filled_mean_px).collect();
+    let paper = if filled.is_empty() {
+        f64::NAN
+    } else {
+        filled.iter().sum::<f64>() / filled.len() as f64
+    };
     format!(
-        "n {} (no skyline {})  |Δrow| median/p75/p90 {:.1}/{:.1}/{:.1} px  \
+        "n {} (no skyline {})  mean column error (published metric) {paper:.1} px over {}  |Δrow| median/p75/p90 {:.1}/{:.1}/{:.1} px  \
          within 5 px: {:.1}% of matched, {:.1}% of GT cols  coverage {:.1}%  \
          false cols {:.1}% of detected  bias {bias:+.1} px  detect ms median {:.0} max {:.0}",
         dets.len(),
         med.iter().filter(|v| v.is_infinite()).count(),
+        filled.len(),
         percentile(&med, 0.5),
         percentile(&med, 0.75),
         percentile(&med, 0.9),
@@ -1109,6 +1158,8 @@ mod tests {
         det[0] = Some(20.0);
         let m = DetMetrics::new(&det, &gt);
         assert_eq!(m.median_px, Some(2.0));
+        assert_eq!(m.mean_px, Some((29.0 * 2.0 + 8.0) / 30.0));
+        assert_eq!(m.filled_mean_px, m.mean_px);
         assert_eq!(
             (m.gt_cols, m.det_cols, m.matched, m.within5),
             (30, 30, 30, 29)
@@ -1118,6 +1169,15 @@ mod tests {
         let m = DetMetrics::new(&det, &gt);
         assert_eq!(m.median_px, None, "only 5 matched columns");
         assert_eq!((m.matched, m.false_cols), (5, 15));
+        // Detected 10 at x 15..20, nothing after: held flat, so every GT column errs 2.
+        assert_eq!(m.filled_mean_px, Some(2.0));
+    }
+
+    #[test]
+    fn gaps_fill_linearly_and_hold_flat_at_the_ends() {
+        let r = [None, Some(0.0), None, None, Some(3.0), None];
+        assert_eq!(fill_gaps(&r), Some(vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]));
+        assert_eq!(fill_gaps(&[None, None]), None);
     }
 
     #[test]
