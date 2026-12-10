@@ -353,6 +353,7 @@ impl Session {
                 skyline: &self.skyline,
                 horizon: &self.opts.horizon,
                 solve: &self.opts.solve,
+                gps: opts.gps,
             },
             &opts,
         )?;
@@ -380,6 +381,7 @@ impl Session {
                 skyline: &self.skyline,
                 horizon: &self.opts.horizon,
                 solve: &self.opts.solve,
+                gps: opts.gps,
             },
             opts,
         )?;

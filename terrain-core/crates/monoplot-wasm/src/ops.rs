@@ -2,7 +2,7 @@
 
 use crate::store::{StoreSource, TilePool, TileStore};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
-use monoplot::altitude::{AltitudeOptions, HEIGHT_LADDER_M};
+use monoplot::altitude::{AltitudeOptions, GpsPrior, HEIGHT_LADDER_M};
 use monoplot::ctrl::{self, HeightMode};
 use monoplot::ctrl1::{self, Ctrl1Options};
 use monoplot::location::LocationOptions;
@@ -356,6 +356,21 @@ impl Core {
             map_sigma_m: f64,
         }
         let prior_json: CameraJson = parse(&args["prior"])?;
+        // The photo's own GPS fix (EXIF), when it has one: a soft prior on the ranking of the
+        // height and location searches. Separate from the prior, which the user may have moved.
+        #[derive(Deserialize)]
+        struct GpsJson {
+            lon: f64,
+            lat: f64,
+            alt: f64,
+        }
+        let gps = match args.get("gps").filter(|v| !v.is_null()) {
+            Some(v) => {
+                let g: GpsJson = parse(v)?;
+                Some(GpsPrior::new(LonLatAlt::new(g.lon, g.lat, g.alt)))
+            }
+            None => None,
+        };
         let skyline: Vec<[f64; 2]> = parse(&args["skyline"])?;
         let control: Vec<Control> = match args.get("control") {
             None | Some(Value::Null) => Vec::new(),
@@ -639,6 +654,7 @@ impl Core {
                     radius_m,
                     heights_agl,
                     search_height,
+                    gps,
                 })
                 .map_err(|e| e.to_string())?;
             debug_trials = found
@@ -648,7 +664,7 @@ impl Core {
                 .collect();
             found.solved
         } else if search_height {
-            let mut alt_opts = AltitudeOptions::default();
+            let mut alt_opts = AltitudeOptions { gps, ..AltitudeOptions::default() };
             if hint.is_some() {
                 alt_opts.heights_agl = vec![prior_alt - ground];
             }

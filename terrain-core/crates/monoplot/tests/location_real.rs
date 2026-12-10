@@ -75,11 +75,13 @@ fn real_terrain_cases() {
                 skyline: &skyline,
                 horizon: &HorizonOptions::default(),
                 solve: &solve_opts,
+                gps: None,
             },
             &LocationOptions {
                 radius_m: 1000.0,
                 heights_agl: if search_height { vec![1.6, 40.0, 300.0, 1500.0] } else { vec![1.6] },
                 search_height,
+                gps: None,
             },
         )
         .unwrap();

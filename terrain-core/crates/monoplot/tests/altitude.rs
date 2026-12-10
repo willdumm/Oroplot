@@ -44,6 +44,7 @@ fn recover(agl: f64) -> (f64, Camera, Camera) {
             skyline: &skyline,
             horizon: &HorizonOptions::default(),
             solve: &solve_opts,
+            gps: None,
         },
         &AltitudeOptions::default(),
     )
@@ -82,4 +83,16 @@ fn keeps_a_ground_camera_on_the_ground() {
     let (found, cam, truth) = recover(1.6);
     assert!(found < 15.0, "found {found} m");
     assert!(angle_diff(cam.orientation.yaw, truth.orientation.yaw) < 0.5);
+}
+
+#[test]
+fn gps_prior_penalty_is_zero_at_the_fix_and_ln2_weight_at_sigma() {
+    use monoplot::altitude::{GpsPrior, GPS_PRIOR_WEIGHT_PX};
+    let fix = geo_util::LonLatAlt::new(-152.9, 57.7, 1250.0);
+    let g = GpsPrior::new(fix);
+    assert!(g.penalty_px(fix).abs() < 1e-9);
+    let up = geo_util::LonLatAlt::new(fix.lon, fix.lat, fix.alt + g.vertical_sigma_m);
+    assert!((g.penalty_px(up) - GPS_PRIOR_WEIGHT_PX * 2f64.ln()).abs() < 1e-9);
+    let down = geo_util::LonLatAlt::new(fix.lon, fix.lat, fix.alt - 5.0 * g.vertical_sigma_m);
+    assert!(g.penalty_px(down) > g.penalty_px(up));
 }

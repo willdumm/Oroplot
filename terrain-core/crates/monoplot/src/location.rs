@@ -32,6 +32,8 @@ pub struct LocationOptions {
     pub heights_agl: Vec<f64>,
     /// Solve the height (starting from each of `heights_agl`) instead of holding it.
     pub search_height: bool,
+    /// The photo's GPS fix, a soft prior on the ranking.
+    pub gps: Option<crate::altitude::GpsPrior>,
 }
 
 /// One solve: the grid position and height it started from, and where it settled.
@@ -43,7 +45,7 @@ pub struct LocationTrial {
     /// Settled offset from the prior (m, east and north).
     pub en_m: [f64; 2],
     pub agl_m: f64,
-    /// Mean capped misfit (px), as in [`crate::altitude::AltitudeTrial`].
+    /// Ranking score (px), as in [`crate::altitude::AltitudeTrial`].
     pub score_px: f64,
 }
 
@@ -55,6 +57,7 @@ pub struct LocationResult {
     pub ground_m: f64,
     /// Horizontal distance of the solved camera from the prior (m).
     pub moved_m: f64,
+    /// Mean capped misfit (px), without the GPS prior's penalty.
     pub score_px: f64,
     /// Every solve, in the order run.
     pub trials: Vec<LocationTrial>,
@@ -205,7 +208,7 @@ pub fn search_location(
         agl_m: best.agl,
         ground_m: best.ground,
         moved_m: moved[0].hypot(moved[1]),
-        score_px: best.score,
+        score_px: best.misfit,
         solved: best.solved,
         trials,
     })

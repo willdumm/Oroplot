@@ -24,7 +24,7 @@ let T3 = null; // 3D terrain view (terrainui.js), created at the end of this fil
 
 const S = {
   photo: null,
-  prior: null, yaw: 0, yawUnknown: true, hfov: DEFAULT_FOV, alt: null,
+  prior: null, yaw: 0, yawUnknown: true, hfov: DEFAULT_FOV, alt: null, gps: null,
   raw: null, rows: null, camera: null, tune: { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 },
   model: null, proj: null, features: { type: 'FeatureCollection', features: [] },
   control: [], pending: null, hover: null,
@@ -374,6 +374,8 @@ async function onFile(file) {
   $('fovSrc').textContent = x.hfov ? `From the photo's focal length (${x.f35} mm equivalent).` : `No focal length in the photo, using the default ${DEFAULT_FOV}°.`;
   lensFov(photo);
   S.alt = x.alt;
+  // The photo's own GPS fix: a soft prior for the solver, kept even if the marker is moved.
+  S.gps = x.gps && Number.isFinite(x.alt) ? { lon: x.gps.lon, lat: x.gps.lat, alt: x.alt } : null;
   S.yawUnknown = x.heading == null; S.yaw = x.heading ?? 0;
   if (x.gps) {
     S.prior = { lon: x.gps.lon, lat: x.gps.lat };
@@ -498,7 +500,7 @@ $('solveBtn').addEventListener('click', async () => {
   prog.textContent = radius ? 'Searching the camera location (this takes a while)…' : $('altMode').value === 'search' ? 'Searching the camera height (this takes a while)…' : 'Starting solve…';
   try {
     const r = await call('solve', {
-      prior, skyline,
+      prior, skyline, gps: S.gps,
       control: controlArgs(),
       yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
       altitude: $('altMode').value, location_radius_m: radius,

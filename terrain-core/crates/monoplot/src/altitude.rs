@@ -43,6 +43,46 @@ pub(crate) const MIN_AGL_M: f64 = 1.0;
 pub(crate) const COARSE_FACTOR: f64 = 3.0;
 /// Vertical prior σ (m) of a solve whose height above the ground is held.
 const HELD_VERTICAL_SIGMA_M: f64 = 0.5;
+/// Scales of the photo-GPS soft prior ([`GpsPrior`]): the horizontal and vertical distances
+/// (m) from the fix at which a term's penalty is [`GPS_PRIOR_WEIGHT_PX`] · ln 2. Phone GPS on
+/// aerial stills put the camera within about 170 m horizontally and 90 m vertically of the
+/// pose solved from photo pairs (Kodiak 2019 stills).
+pub const GPS_HORIZONTAL_SIGMA_M: f64 = 200.0;
+pub const GPS_VERTICAL_SIGMA_M: f64 = 100.0;
+/// Weight (px) of each GPS prior term. The penalty grows only logarithmically, so a skyline
+/// that fits clearly better far from the fix still wins; it decides between near-equal fits
+/// near the fix and hundreds of metres away (e.g. a plane's photo matched from the ground).
+pub const GPS_PRIOR_WEIGHT_PX: f64 = 2.0;
+
+/// Where the photo's GPS put the camera: a soft prior on the ranking of candidates, not on
+/// the solve. Each candidate's score gets [`GPS_PRIOR_WEIGHT_PX`] · ln(1 + (d/σ)²) for its
+/// horizontal and for its vertical distance d from the fix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpsPrior {
+    pub position: LonLatAlt,
+    pub horizontal_sigma_m: f64,
+    pub vertical_sigma_m: f64,
+}
+
+impl GpsPrior {
+    /// A prior at `position` with the default scales.
+    pub fn new(position: LonLatAlt) -> Self {
+        Self {
+            position,
+            horizontal_sigma_m: GPS_HORIZONTAL_SIGMA_M,
+            vertical_sigma_m: GPS_VERTICAL_SIGMA_M,
+        }
+    }
+
+    /// Ranking penalty (px) of a camera at `q`.
+    pub fn penalty_px(&self, q: LonLatAlt) -> f64 {
+        let d = EnuFrame::new(self.position).geodetic_to_enu(q);
+        let term = |dist: f64, sigma: f64| (dist / sigma).powi(2).ln_1p();
+        GPS_PRIOR_WEIGHT_PX
+            * (term(d.x.hypot(d.y), self.horizontal_sigma_m)
+                + term(q.alt - self.position.alt, self.vertical_sigma_m))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AltitudeOptions {
@@ -50,6 +90,8 @@ pub struct AltitudeOptions {
     pub heights_agl: Vec<f64>,
     /// Extra absolute altitudes to start from (m), e.g. the photo's GPS altitude.
     pub extra_alts: Vec<f64>,
+    /// The photo's GPS fix, a soft prior on the ranking.
+    pub gps: Option<GpsPrior>,
 }
 
 impl Default for AltitudeOptions {
@@ -57,6 +99,7 @@ impl Default for AltitudeOptions {
         Self {
             heights_agl: HEIGHT_LADDER_M.to_vec(),
             extra_alts: Vec::new(),
+            gps: None,
         }
     }
 }
@@ -66,7 +109,8 @@ impl Default for AltitudeOptions {
 pub struct AltitudeTrial {
     pub start_agl_m: f64,
     pub agl_m: f64,
-    /// Mean capped misfit (px) over skyline points and control points.
+    /// Ranking score (px): mean capped misfit over skyline points and control points, plus
+    /// the GPS prior's penalty when there is one.
     pub score_px: f64,
 }
 
@@ -76,6 +120,7 @@ pub struct AltitudeResult {
     /// Height of the solved camera above the ground below the prior (m).
     pub agl_m: f64,
     pub ground_m: f64,
+    /// Mean capped misfit (px), without the GPS prior's penalty.
     pub score_px: f64,
     /// Every solve, in the order run.
     pub trials: Vec<AltitudeTrial>,
@@ -92,12 +137,17 @@ pub struct AltitudeInput<'a> {
     pub skyline: &'a [[f64; 2]],
     pub horizon: &'a HorizonOptions,
     pub solve: &'a SolveOptions,
+    /// The photo's GPS fix, a soft prior on the ranking of candidates.
+    pub gps: Option<GpsPrior>,
 }
 
 /// A solve at one panorama position.
 #[derive(Clone)]
 pub(crate) struct Fit {
+    /// Ranking score (px): `misfit` plus the GPS prior's penalty.
     pub score: f64,
+    /// Mean capped misfit (px), see [`score`].
+    pub misfit: f64,
     /// Where the panorama the solve used was rendered, and its height above the ground.
     pub rendered: LonLatAlt,
     pub rendered_agl: f64,
@@ -197,7 +247,7 @@ pub fn search_altitude(
     Ok(AltitudeResult {
         agl_m: best.agl,
         ground_m: ground,
-        score_px: best.score,
+        score_px: best.misfit,
         solved: best.solved,
         trials,
     })
@@ -368,8 +418,11 @@ fn solve_site(
             .camera
             .with_pose(LonLatAlt::new(q.lon, q.lat, alt), solved.camera.orientation);
     }
+    let misfit = score(&solved, input.skyline, pano.as_ref(), input.solve);
+    let prior = input.gps.map_or(0.0, |g| g.penalty_px(solved.camera.position));
     Fit {
-        score: score(&solved, input.skyline, pano.as_ref(), input.solve),
+        score: misfit + prior,
+        misfit,
         rendered: cam.position,
         rendered_agl: site.agl,
         agl: alt - ground,

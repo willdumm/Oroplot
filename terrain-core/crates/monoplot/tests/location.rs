@@ -50,6 +50,7 @@ fn recover(east: f64, north: f64, agl: f64, search_height: bool) -> (f64, f64, C
             skyline: &skyline,
             horizon: &HorizonOptions::default(),
             solve: &solve_opts,
+            gps: None,
         },
         &LocationOptions {
             radius_m: 1000.0,
@@ -59,6 +60,7 @@ fn recover(east: f64, north: f64, agl: f64, search_height: bool) -> (f64, f64, C
                 vec![1.6]
             },
             search_height,
+            gps: None,
         },
     )
     .unwrap();
