@@ -290,19 +290,52 @@ pub fn orientation_from_control(
 /// Coarse yaw/pitch search aligning the photo skyline with the panorama.
 /// Rotating the camera about the vertical shifts every ray's azimuth exactly;
 /// pitch is approximated as a shift in elevation angle. Over a wide yaw range an FFT
-/// shortlist ([`yaw_fft`]) picks the yaws scored exactly.
-pub fn orientation_from_skyline(
+/// shortlist ([`yaw_fft`]) picks the yaws scored exactly. A search that moved the pitch
+/// far is run again from the pitch it found (see [`PITCH_RECENTER_DEG`]). Returns the
+/// first pass's orientation, then the re-centred pass's when it ran: their coarse costs come
+/// from different pitch models and do not compare, so the caller refines each and keeps the
+/// better fit.
+pub fn skyline_orientations(
     prior: &Camera,
     skyline: &[[f64; 2]],
     pano: &Panorama,
     opts: &SolveOptions,
-) -> Orientation {
+) -> Vec<Orientation> {
+    let p = prior.orientation;
     let (_, dyaw, dpitch) = coarse_search(prior, skyline, pano, opts, false);
-    let o = prior.orientation;
-    Orientation::new(o.yaw + dyaw, o.pitch + dpitch, o.roll)
+    let first = Orientation::new(p.yaw + dyaw, p.pitch + dpitch, p.roll);
+    if dpitch.abs() <= PITCH_RECENTER_DEG {
+        return vec![first];
+    }
+    // The whole yaw range again with the camera pitched to where the first pass settled,
+    // at each roll of the grid; the lowest cost wins.
+    let mut best = (f64::INFINITY, first);
+    for droll in RECENTER_ROLLS_DEG {
+        let o = Orientation::new(p.yaw, first.pitch, p.roll + droll);
+        let cam = prior.with_pose(prior.position, o);
+        let (cost, dyaw, dpitch) = coarse_search(&cam, skyline, pano, opts, false);
+        if cost < best.0 {
+            best = (cost, Orientation::new(p.yaw + dyaw, o.pitch + dpitch, o.roll));
+        }
+    }
+    vec![first, best.1]
 }
 
-/// [`orientation_from_skyline`]'s search: (cost, yaw shift, pitch shift), degrees.
+/// The coarse search models a pitch change as the same shift of every skyline point's
+/// elevation, which is wrong away from the frame's centre by an amount growing with the
+/// shift and the point's angle off centre. For a camera pitched ~20° from the prior (aerial
+/// stills look down) the right pose's edge points then miss by more than the search's 1°
+/// cost cap, and a wrong yaw can win. A first pass that moved the pitch more than this
+/// (deg) is run again from the pitch it found.
+const PITCH_RECENTER_DEG: f64 = 3.0;
+/// Rolls (deg, from the prior's) of the re-centred pass. The search holds the roll, and a
+/// roll error tilts the skyline: 2° tilts the edges of a 67° frame by ±1.2°, past the cost
+/// cap. (At the prior's pitch the pitch model's own error happens to absorb some tilt, so
+/// re-centring without searching the roll makes rolled frames worse.) A 3° step leaves at
+/// most 1.5° of roll, under the cap at the edges of frames up to ~75° wide.
+const RECENTER_ROLLS_DEG: [f64; 5] = [-6.0, -3.0, 0.0, 3.0, 6.0];
+
+/// [`skyline_orientations`]'s search: (cost, yaw shift, pitch shift), degrees.
 /// Over a wide yaw range only the yaws [`yaw_fft::yaw_candidates`] shortlists are
 /// scored, unless `exhaustive`.
 fn coarse_search(
@@ -424,32 +457,48 @@ pub fn solve(input: &SolveInput<'_>, start: Option<&Camera>, opts: &SolveOptions
         None => Vec::new(),
     };
 
-    // Initial orientation and inliers.
+    // Initial orientations and inliers. The skyline search can give more than one start
+    // (see [`skyline_orientations`]); each is refined and the lowest LM cost kept, which
+    // compares because every start is fitted to the same skyline and panorama.
     let mut inliers = vec![true; input.control.len()];
-    let init = match start {
-        Some(cam) => cam.clone(),
+    let starts: Vec<Camera> = match start {
+        Some(cam) => vec![cam.clone()],
         None => {
-            let mut o = prior.orientation;
+            let mut os = vec![prior.orientation];
             if let Some((ro, inl)) = orientation_from_control(
                 prior,
                 input.control,
                 opts.ransac_threshold_px,
                 input.sigma.horizontal_m.hypot(input.sigma.vertical_m),
             ) {
-                o = ro;
+                os = vec![ro];
                 inliers = inl;
             } else if let (Some(pano), false) = (input.panorama, skyline.is_empty()) {
-                o = orientation_from_skyline(prior, &skyline, pano, opts);
+                os = skyline_orientations(prior, &skyline, pano, opts);
             }
-            prior.with_pose(prior.position, o)
+            os.into_iter().map(|o| prior.with_pose(prior.position, o)).collect()
         }
     };
+    starts
+        .iter()
+        .map(|init| solve_from(input, &skyline, init, inliers.clone(), opts))
+        .min_by(|a, b| a.quality.cost.total_cmp(&b.quality.cost))
+        .expect("at least one start")
+}
 
+/// [`solve`] from one start.
+fn solve_from(
+    input: &SolveInput<'_>,
+    skyline: &[[f64; 2]],
+    init: &Camera,
+    mut inliers: Vec<bool>,
+    opts: &SolveOptions,
+) -> SolvedCamera {
     // RANSAC classifies bearings at the prior position, so points near the
     // camera can be rejected only because the prior position is off.
     // Re-classify every point against each solution and re-solve until the
     // inlier set settles.
-    let mut sol = refine(input, &skyline, &init, &inliers, opts);
+    let mut sol = refine(input, skyline, init, &inliers, opts);
     for _ in 0..MAX_RECLASSIFY {
         let next: Vec<bool> = sol
             .quality
@@ -461,7 +510,7 @@ pub fn solve(input: &SolveInput<'_>, start: Option<&Camera>, opts: &SolveOptions
             break;
         }
         inliers = next;
-        sol = refine(input, &skyline, &sol.camera, &inliers, opts);
+        sol = refine(input, skyline, &sol.camera, &inliers, opts);
     }
     sol
 }

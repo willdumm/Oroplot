@@ -1,4 +1,4 @@
-//! FFT shortlist of yaws for the coarse skyline search ([`crate::solve::orientation_from_skyline`]).
+//! FFT shortlist of yaws for the coarse skyline search ([`crate::solve::skyline_orientations`]).
 //!
 //! The coarse search scores every yaw step with the capped-L1 cost
 //! sum_i min(|sky(f_i + s) - el_i - dp|, cap) over a pitch grid dp: a full sweep is

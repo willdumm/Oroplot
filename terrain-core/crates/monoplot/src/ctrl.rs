@@ -1376,13 +1376,33 @@ impl<'a> Solver<'a> {
     /// near there: a far move can lower that model's cost while a render at the new place
     /// fits worse, and the rounds can then oscillate between basins. So every round is
     /// scored against a render at its own result, and the best round is kept, not the last.
+    /// With `orient_from_sky`, the rounds run from each of [`solve::skyline_orientations`] and the
+    /// better-scoring fit kept.
     fn fit_skyline(&self, h: &Hypothesis, coarse: f64) -> (Fit, Rc<Panorama>) {
-        let mut cam = h.camera.clone();
-        let mut pano = self.render(&cam, coarse);
-        if h.orient_from_sky {
-            let o = solve::orientation_from_skyline(&cam, &self.skyline, &pano, self.input.solve);
-            cam = cam.with_pose(cam.position, o);
+        let pano = self.render(&h.camera, coarse);
+        if !h.orient_from_sky {
+            return self.fit_skyline_from(h, h.camera.clone(), pano, coarse);
         }
+        let starts = solve::skyline_orientations(&h.camera, &self.skyline, &pano, self.input.solve);
+        let mut best: Option<(Fit, Rc<Panorama>)> = None;
+        for o in starts {
+            let cam = h.camera.with_pose(h.camera.position, o);
+            let r = self.fit_skyline_from(h, cam, Rc::clone(&pano), coarse);
+            if best.as_ref().is_none_or(|(b, _)| r.0.score < b.score) {
+                best = Some(r);
+            }
+        }
+        best.expect("skyline_orientations returns at least one start")
+    }
+
+    /// [`Self::fit_skyline`]'s rounds from `cam`, with `pano` rendered at `h`'s camera.
+    fn fit_skyline_from(
+        &self,
+        h: &Hypothesis,
+        mut cam: Camera,
+        mut pano: Rc<Panorama>,
+        coarse: f64,
+    ) -> (Fit, Rc<Panorama>) {
         let mut inliers = h.inliers.clone();
         let mut best: Option<(Fit, Rc<Panorama>)> = None;
         let mut round = 0;
