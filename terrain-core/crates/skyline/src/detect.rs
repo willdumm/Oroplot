@@ -51,6 +51,10 @@ pub struct DetectOptions {
     pub refine: bool,
     /// Columns whose confidence is below this are `None`.
     pub min_confidence: f32,
+    /// Columns whose spread (std of the plausible boundary rows) exceeds this fraction of the
+    /// image height are `None`: the column has no clear sky/terrain boundary (a wing or
+    /// strut against the sky, cloud over cloud, no skyline in frame). 0 disables.
+    pub max_spread: f32,
 }
 
 impl Default for DetectOptions {
@@ -74,6 +78,7 @@ impl Default for DetectOptions {
             max_log_odds: 5.0,
             refine: true,
             min_confidence: 0.2,
+            max_spread: 0.0,
         }
     }
 }
@@ -106,6 +111,7 @@ impl DetectOptions {
                 "texture_weight" => self.texture_weight = num(v)? as f32,
                 "texture_floor" => self.texture_floor = num(v)? as f32,
                 "min_confidence" => self.min_confidence = num(v)? as f32,
+                "max_spread" => self.max_spread = num(v)? as f32,
                 "refine" => self.refine = num(v)? != 0.0,
                 _ => return Err(format!("unknown detector option {k:?}")),
             }
@@ -904,7 +910,8 @@ fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f6
         } else {
             0.0
         };
-        if conf >= opts.min_confidence {
+        let diffuse = opts.max_spread > 0.0 && spread > opts.max_spread * h as f32;
+        if conf >= opts.min_confidence && !diffuse {
             sky.rows[x] = Some(f64::from(b as f32 + off));
             sky.confidence[x] = conf;
             sky.spread[x] = spread;
