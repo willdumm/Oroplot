@@ -574,3 +574,15 @@ fn band_confines_the_boundary() {
     let sky = detect_skyline_in_band(&img, &opts, &vec![Some((15.0, 45.0)); w]);
     assert!(sky.rows.iter().flatten().all(|r| (25.0..35.0).contains(r)));
 }
+
+#[test]
+fn diffuse_share_counts_known_columns_above_the_spread_limit() {
+    let h = 1000.0; // limit = 8.3 rows
+    let sky = Skyline {
+        rows: vec![Some(10.0), Some(11.0), None, Some(12.0), Some(13.0)],
+        confidence: vec![1.0, 1.0, 0.0, 1.0, 1.0],
+        spread: vec![2.0, 9.0, 50.0, 20.0, 1.0],
+    };
+    assert!((sky.diffuse_share(h) - 0.5).abs() < 1e-12);
+    assert_eq!(Skyline::default().diffuse_share(h), 0.0);
+}

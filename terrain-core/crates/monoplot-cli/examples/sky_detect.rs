@@ -5,9 +5,12 @@
 //! `cargo run --release --example sky_detect -- PHOTO [OVERRIDES] [STEP] > out.csv`
 //! OVERRIDES as for `DetectOptions::with_overrides` (`-` for none).
 //! With env `SKY_BAND=FILE` (lines `x,lo,hi` in input pixels; columns not listed have no band)
-//! it runs `detect_skyline_in_band` instead.
+//! it runs `detect_skyline_in_band` instead (`detect_skyline_hinted`, whole width, with `SKY_HINT=1`).
 
-use skyline::{detect_skyline, detect_skyline_in_band, DetectOptions, ImageRef, PixelFormat};
+use skyline::{
+    detect_skyline, detect_skyline_hinted, detect_skyline_in_band, DetectOptions, ImageRef,
+    PixelFormat,
+};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,7 +39,11 @@ fn main() {
                     *b = Some((v[1], v[2]));
                 }
             }
-            detect_skyline_in_band(&r, &opts, &band)
+            if std::env::var_os("SKY_HINT").is_some() {
+                detect_skyline_hinted(&r, &opts, &band)
+            } else {
+                detect_skyline_in_band(&r, &opts, &band)
+            }
         }
         Err(_) => detect_skyline(&r, &opts),
     };

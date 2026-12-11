@@ -470,8 +470,8 @@ export class Runner {
         return this.initPromise;
       case 'detect': {
         await this.loadWasm();
-        const { width, height, rgba } = args;
-        return JSON.parse(detect_skyline_rgba(width, height, new Uint8Array(rgba)));
+        const { width, height, rgba, hints } = args;
+        return JSON.parse(detect_skyline_rgba(width, height, new Uint8Array(rgba), hints ? JSON.stringify(hints) : ''));
       }
       case 'lens_focal':
         await this.loadWasm();

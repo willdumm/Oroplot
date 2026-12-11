@@ -60,9 +60,14 @@ wins, and coarser zooms fill gaps. Each entry is:
 - Errors opening a source are reported per source; the remaining sources are
   still used.
 - `elevation {lon, lat}` → `{elev}` (`null` outside the DEM).
-- `detect {width, height, rgba: ArrayBuffer}` (transferred) →
-  `{rows: Array<number|null>}`: one sky/terrain boundary row per column (null
-  = no skyline in that column).
+- `detect {width, height, rgba: ArrayBuffer, hints?}` (rgba transferred) →
+  `{rows: Array<number|null>, uncertain, diffuse_share}`: one sky/terrain
+  boundary row per column (null = no skyline in that column). `hints`: optional
+  per-column rows (null = none) from a user stroke roughly along the skyline; the
+  boundary stays within 4% of the image height of each hint, and the whole width
+  is searched again (hints steer the other columns too). `diffuse_share`: share
+  of detected columns without a clear boundary; `uncertain` when it exceeds 0.5
+  (haze or cloud: ask the user to guide or erase).
 - `lens_focal {width, height, lens_model?, focal_mm?, f35?, digital_zoom?,
   frame_w?, frame_h?}` (EXIF `LensModel`, `FocalLength`,
   `FocalLengthIn35mmFormat`, `DigitalZoomRatio`, `ExifImageWidth/Height`) →

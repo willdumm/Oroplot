@@ -76,7 +76,9 @@ use monoplot::{
 };
 use nalgebra::{DVector, Matrix3, Vector3};
 use serde::{Deserialize, Serialize};
-use skyline::{detect_skyline_in_band, DetectOptions, ImageRef, PixelFormat};
+use skyline::{
+    detect_skyline_in_band, DetectOptions, ImageRef, PixelFormat, DIFFUSE_SPREAD, MAX_DIFFUSE_SHARE,
+};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
@@ -1286,19 +1288,6 @@ fn diffuse_share(pts: &[Pt], limit_px: f64) -> f64 {
     }
     pts.iter().filter(|p| p[2] > limit_px).count() as f64 / pts.len() as f64
 }
-
-/// Detector spread (fraction of the image height) above which a column has no clear
-/// boundary. On the hand-labelled Kodiak set 0.0083 cut columns > 20 px off from 23% to 3%;
-/// dropping those columns alone let cloud frames' crisp leftovers pass the gates
-/// (IMG_3107-3108: 31 -> 150 m from GPS), hence the frame rule below.
-const DIFFUSE_SPREAD: f64 = 0.0083;
-
-/// Share of diffuse columns above which a frame's skyline is dropped whole. Frames without a
-/// visible skyline (IMG_3074-3110) measured 0.43-1.0 wherever a line was found; the 2019
-/// stills' real skylines had per-frame medians 0-0.17 over the sweep's candidates (wrong
-/// candidates and wing-covered IMG_7317-7318 went higher). 0.35 and 0.5 gave identical solves
-/// on the pair set. Crisp false lines (IMG_3111-3113 cloud edges, share 0) are left to the gates.
-const MAX_DIFFUSE_SHARE: f64 = 0.5;
 
 /// The frame rule's (spread, share); the env var `SKY_FRAME_DIFFUSE=SPREAD,SHARE`
 /// (diagnostic) overrides them.

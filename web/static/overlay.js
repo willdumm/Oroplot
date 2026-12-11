@@ -67,6 +67,14 @@ export function paintOverlay(ctx, s, st, o) {
   if (!o.forExport) {
     for (const [i, c] of (st.control || []).entries()) paintControl(ctx, k, c.px, String(i + 1));
     if (st.pendingControl) paintControl(ctx, k, st.pendingControl, '?');
+    if (o.showSkyline && st.hints) {
+      ctx.save(); ctx.setLineDash([4 * k, 4 * k]); ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.2 * k;
+      strokeRows(ctx, st.hints); ctx.restore();
+    }
+    if (st.stroke?.length > 1) {
+      ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2 * k; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      strokePolyline(ctx, st.stroke); ctx.stroke(); ctx.restore();
+    }
     if (o.eraser) {
       ctx.fillStyle = 'rgba(255,60,60,0.22)';
       ctx.fillRect(o.eraser.x - o.eraser.r, 0, o.eraser.r * 2, H);

@@ -114,10 +114,21 @@ pub fn decode_tile(bytes: &[u8], encoding: &str) -> Result<Vec<f32>, JsError> {
         .map_err(|e| JsError::new(&e.to_string()))
 }
 
-/// Skyline detection on an RGBA image; returns `{"rows": [...]}` as JSON.
+/// Skyline detection on an RGBA image; returns `{rows, uncertain, diffuse_share}` as JSON
+/// (`ops::detect`). `hints_json`: `""` or a JSON array of per-column hint rows (`null` = none).
 #[wasm_bindgen]
-pub fn detect_skyline_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<String, JsError> {
-    detect(width, height, rgba)
+pub fn detect_skyline_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    hints_json: &str,
+) -> Result<String, JsError> {
+    let hints: Option<Vec<Option<f64>>> = if hints_json.is_empty() {
+        None
+    } else {
+        Some(serde_json::from_str(hints_json).map_err(|e| JsError::new(&format!("hints: {e}")))?)
+    };
+    detect(width, height, rgba, hints.as_deref())
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e))
 }

@@ -70,7 +70,7 @@ const ops = {
   async lens_focal() {
     return null; // no sensor table in the mock: the page keeps its 35 mm-equivalent FOV
   },
-  async detect({ width, height, rgba }, post) {
+  async detect({ width, height, rgba, hints }, post) {
     post('detecting skyline');
     await sleep(400);
     void rgba;
@@ -78,9 +78,9 @@ const ops = {
     for (let x = 0; x < width; x++) {
       const t = x / width;
       const y = height * (0.38 + 0.08 * Math.sin(t * 9) + 0.04 * Math.sin(t * 31 + 1) + 0.03 * Math.sin(t * 3));
-      rows.push(x > width * 0.93 && x < width * 0.95 ? null : Math.round(y));
+      rows.push(hints?.[x] != null ? hints[x] : x > width * 0.93 && x < width * 0.95 ? null : Math.round(y));
     }
-    return { rows };
+    return { rows, uncertain: false, diffuse_share: 0 };
   },
   async solve({ prior, skyline, control, altitude, location_radius_m }, post) {
     post('fetching 42 terrain tiles');

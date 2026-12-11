@@ -25,10 +25,10 @@ let T3 = null; // 3D terrain view (terrainui.js), created at the end of this fil
 const S = {
   photo: null,
   prior: null, yaw: 0, yawUnknown: true, hfov: DEFAULT_FOV, alt: null, gps: null,
-  raw: null, rows: null, camera: null, tune: { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 },
+  raw: null, rows: null, hints: null, erased: null, camera: null, tune: { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 },
   model: null, proj: null, features: { type: 'FeatureCollection', features: [] },
   control: [], pending: null, hover: null,
-  photoMode: null, // null | 'erase' | 'ctrl-photo'
+  photoMode: null, // null | 'erase' | 'guide' | 'ctrl-photo'
   mapMode: 'view', blinkOff: false, step: 1, unlocked: 1, done: new Set(),
 };
 
@@ -137,7 +137,7 @@ function paintOn(cv, width, eraser, extra) {
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, cw, ch);
   paintOverlay(ctx, cw / W, {
-    W, H, detected: S.rows, model: S.model, proj: S.proj, control: S.control,
+    W, H, detected: S.rows, hints: S.hints, stroke: guideStroke, model: S.model, proj: S.proj, control: S.control,
     pendingControl: S.pending, hoverId: S.hover,
   }, { ...showOpts(), ...extra, unit: dpr, eraser });
 }
@@ -174,14 +174,42 @@ function toWork(e) {
   return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H, r.width / W];
 }
 
-// Eraser
+// Eraser: erased columns stay empty (and lose their hints) until Restore or a fresh Detect.
 let eraserPos = null, erasing = false;
 function eraseAt(x) {
   if (!S.rows) return;
   const r = Number($('brushSize').value);
-  for (let i = Math.max(0, Math.round(x - r)); i <= Math.min(S.rows.length - 1, Math.round(x + r)); i++) S.rows[i] = null;
+  for (let i = Math.max(0, Math.round(x - r)); i <= Math.min(S.rows.length - 1, Math.round(x + r)); i++) {
+    S.rows[i] = null; S.erased[i] = 1; S.hints[i] = null;
+  }
+}
+// Guide: a rough stroke along the real skyline. Its columns become hints (rows the engine keeps the
+// skyline near), and the whole width is detected again with every hint so far.
+let guideStroke = null;
+/** Per-column rows of a stroke (working px), linearly interpolated between its points. */
+function strokeColumns(pts, W) {
+  const out = new Map();
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[Math.min(i + 1, pts.length - 1)];
+    const a = Math.max(0, Math.ceil(Math.min(x0, x1))), b = Math.min(W - 1, Math.floor(Math.max(x0, x1)));
+    for (let c = a; c <= b; c++) out.set(c, x1 === x0 ? (y0 + y1) / 2 : y0 + ((c - x0) / (x1 - x0)) * (y1 - y0));
+  }
+  return out;
+}
+function finishGuide() {
+  const pts = guideStroke; guideStroke = null;
+  if (!pts || !S.rows) { paint(); return; }
+  const cols = strokeColumns(pts, S.photo.W);
+  if (cols.size < 2) { paint(); return; }
+  for (const [c, y] of cols) { S.hints[c] = y; S.erased[c] = 0; }
+  paint();
+  runDetect(true);
 }
 overlay.addEventListener('pointerdown', (e) => {
+  if (S.photoMode === 'guide') {
+    overlay.setPointerCapture(e.pointerId);
+    const [x, y] = toWork(e); guideStroke = [[x, y]]; paint(); return;
+  }
   if (S.photoMode !== 'erase') return;
   erasing = true; overlay.setPointerCapture(e.pointerId);
   eraserPos = toWork(e)[0]; eraseAt(eraserPos); paint();
@@ -189,6 +217,10 @@ overlay.addEventListener('pointerdown', (e) => {
 overlay.addEventListener('pointermove', (e) => {
   if (!S.photo) return;
   const [x, y, k] = toWork(e);
+  if (S.photoMode === 'guide') {
+    if (guideStroke) { guideStroke.push([x, y]); paint(); }
+    return;
+  }
   if (S.photoMode === 'erase') {
     eraserPos = x; if (erasing) eraseAt(x); paint(); return;
   }
@@ -196,7 +228,8 @@ overlay.addEventListener('pointermove', (e) => {
   const id = hitTest(S.proj, x, y, 10 / k);
   if (id !== S.hover) setHover(id);
 });
-overlay.addEventListener('pointerup', () => { erasing = false; });
+overlay.addEventListener('pointerup', () => { erasing = false; if (guideStroke) finishGuide(); });
+overlay.addEventListener('pointercancel', () => { guideStroke = null; erasing = false; paint(); });
 overlay.addEventListener('pointerleave', () => { eraserPos = null; erasing = false; if (S.hover) setHover(null); paint(); });
 overlay.addEventListener('click', (e) => {
   if (!S.photo) return;
@@ -217,13 +250,19 @@ overlay.addEventListener('click', (e) => {
 function setPhotoMode(m) {
   S.photoMode = m;
   stage.classList.toggle('erasing', m === 'erase');
+  stage.classList.toggle('guiding', m === 'guide');
+  $('guideBtn').setAttribute('aria-pressed', String(m === 'guide'));
   stage.classList.toggle('picking', m === 'ctrl-photo');
   $('eraseBtn').setAttribute('aria-pressed', String(m === 'erase'));
   $('ctrlAdd').classList.toggle('on', m === 'ctrl-photo');
-  eraserPos = null; paint();
+  eraserPos = null; guideStroke = null; paint();
 }
 $('eraseBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'erase' ? null : 'erase'));
-$('restoreBtn').addEventListener('click', () => { if (S.raw) { S.rows = S.raw.slice(); paint(); } });
+$('guideBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'guide' ? null : 'guide'));
+$('restoreBtn').addEventListener('click', () => {
+  if (!S.raw) return;
+  S.rows = S.raw.slice(); S.hints.fill(null); S.erased.fill(0); paint();
+});
 
 // ---------- map ----------
 let map = null;
@@ -348,7 +387,7 @@ async function onFile(file) {
   try { photo = await loadPhoto(file); } catch (e) { notify(e.message, 'error'); return; }
   notify('');
   S.photo = photo;
-  Object.assign(S, { raw: null, rows: null, camera: null, model: null, proj: null, control: [], pending: null, hover: null });
+  Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], pending: null, hover: null });
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
   S.done = new Set([1]); S.unlocked = 2;
   T3?.reset();
@@ -423,25 +462,36 @@ addEventListener('drop', (e) => {
 });
 
 // ---------- detect ----------
-$('detectBtn').addEventListener('click', async () => {
+let detectSeq = 0;
+/** Detects the skyline: fresh (clears hints and erased columns), or with the current hints. */
+async function runDetect(withHints) {
   if (!S.photo) { notify('Choose a photo first.', 'warn'); return; }
-  const btn = $('detectBtn'); busy(btn, true);
-  $('progress').hidden = false; $('progress').textContent = 'Detecting skyline…';
+  const seq = ++detectSeq, btn = $('detectBtn'); busy(btn, true);
+  $('progress').hidden = false; $('progress').textContent = withHints ? 'Re-detecting with your guide…' : 'Detecting skyline…';
   try {
     const { W, H, work } = S.photo;
+    if (!withHints || !S.hints) { S.hints = new Array(W).fill(null); S.erased = new Uint8Array(W); }
+    const hints = withHints ? S.hints.map((y) => (y == null ? null : Math.round(y * 10) / 10)) : undefined;
     const img = work.getContext('2d').getImageData(0, 0, W, H);
-    const r = await call('detect', { width: W, height: H, rgba: img.data.buffer }, { transfer: [img.data.buffer], onProgress: (m) => { $('progress').textContent = m; } });
-    S.raw = r.rows; S.rows = r.rows.slice();
+    const r = await call('detect', { width: W, height: H, rgba: img.data.buffer, hints }, { transfer: [img.data.buffer], onProgress: (m) => { $('progress').textContent = m; } });
+    if (seq !== detectSeq) return; // a newer stroke started another detection
+    if (!withHints) S.raw = r.rows;
+    S.rows = r.rows.map((y, i) => (S.erased[i] ? null : y));
     const n = S.rows.filter((v) => v != null).length;
-    if (n < W * 0.2) notify('Little skyline was found. Erase wrong parts or try a photo with a clearer horizon.', 'warn');
-    else notify('Skyline detected. Erase trees, clouds or other wrong stretches with the eraser, then solve.', 'info', 8000);
-    $('eraseBtn').disabled = false; $('restoreBtn').disabled = false;
+    if (withHints) notify('Re-detected around your guide. Stroke again where it is still wrong; erase what is not the skyline.', 'info', 8000);
+    else if (r.uncertain) notify('The skyline looks uncertain (haze or cloud). Use Guide to stroke roughly along the real skyline, and erase where it is not visible.', 'warn');
+    else if (n < W * 0.2) notify('Little skyline was found. Guide it with a rough stroke, or try a photo with a clearer horizon.', 'warn');
+    else notify('Skyline detected. Where it is wrong, stroke roughly along the real skyline with Guide; erase trees, clouds and anything not visible. Then solve.', 'info', 10000);
+    $('eraseBtn').disabled = false; $('guideBtn').disabled = false; $('restoreBtn').disabled = false;
     $('solveBtn').disabled = !S.prior;
     paint();
   } catch (e) {
     notify(`Skyline detection failed: ${e.message}`, 'error');
-  } finally { busy(btn, false); $('progress').hidden = true; }
-});
+  } finally {
+    if (seq === detectSeq) { busy(btn, false); $('progress').hidden = true; }
+  }
+}
+$('detectBtn').addEventListener('click', () => runDetect(false));
 
 // ---------- control points ----------
 /** The pending photo pixel gets its world point (from a map or 3D-view click) with its σ (m) from the click's scale. */

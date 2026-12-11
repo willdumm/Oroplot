@@ -98,6 +98,7 @@ input[type=range] { accent-color: var(--accent); flex: 1 1 110px; min-width: 80p
 .stage.empty { min-height: 260px; }
 body.dragging .stage { outline: 3px solid var(--accent); }
 .stage.erasing, .stage.erasing canvas { cursor: none; touch-action: none; }
+.stage.guiding, .stage.guiding canvas { cursor: crosshair; touch-action: none; }
 .stage.picking canvas { cursor: crosshair; }
 .stage.picking3d .t3d-lines, .stage.picking3d.t3d-only #overlayCanvas { cursor: crosshair; }
 

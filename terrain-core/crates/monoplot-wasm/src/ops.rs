@@ -16,7 +16,9 @@ use monoplot::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use skyline::{detect_skyline, DetectOptions, ImageRef, PixelFormat};
+use skyline::{
+    detect_skyline, detect_skyline_hinted, DetectOptions, ImageRef, PixelFormat, MAX_DIFFUSE_SHARE,
+};
 use std::collections::HashSet;
 use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex};
@@ -788,8 +790,20 @@ fn run_json(pts: &[[f64; 2]], visible: bool) -> Value {
     json!({ "pts": pts, "visible": visible })
 }
 
+/// Half-width of the band around a user's skyline hint, as a fraction of the image height.
+/// Simulated rough strokes (noise 0.5-3% of the height) on the hand-labelled Kodiak photos:
+/// 2% loses columns once strokes are rough, 8% lets wrong lines back in; 4% kept 79-89% of
+/// columns within 5 px.
+const HINT_BAND: f64 = 0.04;
+
 /// Sky/terrain boundary row per column of an RGBA image.
-pub fn detect(width: u32, height: u32, rgba: &[u8]) -> Res<Value> {
+///
+/// `hints` (optional, one entry per column, `null` = none): rows a user stroked roughly
+/// along the skyline. In hinted columns the boundary stays within [`HINT_BAND`] of the hint;
+/// the whole width is searched again, and the hints steer the other columns too.
+/// Returns `{rows, uncertain, diffuse_share}`: `uncertain` when most detected columns have
+/// no clear boundary (haze, cloud: ask the user for hints).
+pub fn detect(width: u32, height: u32, rgba: &[u8], hints: Option<&[Option<f64>]>) -> Res<Value> {
     if rgba.len() != width as usize * height as usize * 4 {
         return Err(format!(
             "detect: {} bytes is not a {width}x{height} RGBA image",
@@ -802,10 +816,24 @@ pub fn detect(width: u32, height: u32, rgba: &[u8]) -> Res<Value> {
         format: PixelFormat::Rgba8,
         data: rgba,
     };
-    let mut sky = detect_skyline(&img, &DetectOptions::default()).scaled(width, 1.0);
+    let opts = DetectOptions::default();
+    let mut sky = match hints {
+        Some(h) if h.iter().any(Option::is_some) => {
+            let hw = HINT_BAND * f64::from(height);
+            let band: Vec<Option<(f64, f64)>> = (0..width as usize)
+                .map(|x| h.get(x).copied().flatten().map(|y| (y - hw, y + hw)))
+                .collect();
+            detect_skyline_hinted(&img, &opts, &band)
+        }
+        _ => detect_skyline(&img, &opts),
+    }
+    .scaled(width, 1.0);
     sky.reject_jumps((width as usize / 64).max(5), 0.03 * height as f64);
+    let share = sky.diffuse_share(f64::from(height));
     let rows: Vec<Option<f64>> = sky.rows.iter().map(|r| r.map(round1)).collect();
-    Ok(json!({ "rows": rows }))
+    let uncertain = share > MAX_DIFFUSE_SHARE;
+    let share = round1(100.0 * share) / 100.0;
+    Ok(json!({ "rows": rows, "uncertain": uncertain, "diffuse_share": share }))
 }
 
 /// Focal length of a `width` x `height` image from its EXIF (`monoplot::lens`).

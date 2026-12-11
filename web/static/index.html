@@ -91,13 +91,14 @@
       <h2>3. Align</h2>
       <div class="row">
         <button type="button" id="detectBtn" class="btn">Detect skyline</button>
+        <button type="button" id="guideBtn" class="btn" disabled aria-pressed="false">Guide</button>
         <button type="button" id="eraseBtn" class="btn" disabled aria-pressed="false">Eraser</button>
         <button type="button" id="restoreBtn" class="btn" disabled>Restore</button>
       </div>
       <div class="row">
         <label for="brushSize">Brush</label>
         <input id="brushSize" type="range" min="2" max="80" value="20">
-        <span class="hint">Erase trees, clouds and anything that is not the skyline: the brush clears whole columns.</span>
+        <span class="hint">Guide: stroke roughly along the real skyline where the line is wrong; the whole skyline is re-detected around your strokes. Eraser: clear trees, clouds and anything that is not the skyline (whole columns). Restore undoes both.</span>
       </div>
       <details id="ctrlBox" class="field">
         <summary>Control points <span id="ctrlCount" class="chip">0</span> (optional)</summary>

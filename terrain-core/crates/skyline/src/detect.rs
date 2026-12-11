@@ -798,6 +798,19 @@ pub fn detect_skyline_in_band(
     sky
 }
 
+/// [`detect_skyline`] over the whole width with user hints: in each column where
+/// `band[x] = Some((lo, hi))` (input pixels, e.g. a band around a rough stroke along the
+/// skyline) the boundary is confined to those rows; other columns are searched freely. The
+/// hinted columns also steer the rest: the sky and ground models are learnt from all
+/// columns, and the path is smoothed across them.
+pub fn detect_skyline_hinted(
+    image: &ImageRef,
+    opts: &DetectOptions,
+    band: &[Option<(f64, f64)>],
+) -> Skyline {
+    detect(image, opts, Some(band))
+}
+
 fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f64)>]>) -> Skyline {
     let (iw, ih, bpp) = (
         image.width as usize,

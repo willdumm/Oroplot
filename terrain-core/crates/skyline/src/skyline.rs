@@ -1,3 +1,16 @@
+/// Detector spread (fraction of the image height) above which a column has no clear
+/// boundary. On the hand-labelled Kodiak set 0.0083 cut columns > 20 px off from 23% to 3%;
+/// dropping those columns alone let cloud frames' crisp leftovers pass the gates
+/// (IMG_3107-3108: 31 -> 150 m from GPS), hence the frame rule [`MAX_DIFFUSE_SHARE`].
+pub const DIFFUSE_SPREAD: f64 = 0.0083;
+
+/// Share of diffuse columns above which a frame's skyline is dropped whole. Frames without a
+/// visible skyline (IMG_3074-3110) measured 0.43-1.0 wherever a line was found; the 2019
+/// stills' real skylines had per-frame medians 0-0.17 over the sweep's candidates (wrong
+/// candidates and wing-covered IMG_7317-7318 went higher). 0.35 and 0.5 gave identical solves
+/// on the pair set. Crisp false lines (IMG_3111-3113 cloud edges, share 0) are left to the gates.
+pub const MAX_DIFFUSE_SHARE: f64 = 0.5;
+
 /// Per-column skyline: one entry per column of the input (mask or image) resolution.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skyline {
@@ -75,6 +88,25 @@ impl Skyline {
                 self.rows[x] = None;
                 self.confidence[x] = 0.0;
             }
+        }
+    }
+
+    /// Share of known columns whose spread exceeds [`DIFFUSE_SPREAD`] of `height` (the
+    /// image height in the rows' units); 0 when no column is known. Above
+    /// [`MAX_DIFFUSE_SHARE`] the photo most likely shows no clear skyline.
+    pub fn diffuse_share(&self, height: f64) -> f64 {
+        let limit = DIFFUSE_SPREAD * height;
+        let (mut n, mut d) = (0usize, 0usize);
+        for (r, s) in self.rows.iter().zip(&self.spread) {
+            if r.is_some() {
+                n += 1;
+                d += usize::from(f64::from(*s) > limit);
+            }
+        }
+        if n == 0 {
+            0.0
+        } else {
+            d as f64 / n as f64
         }
     }
 

@@ -10,9 +10,9 @@ mod detect;
 mod mask;
 mod skyline;
 
-pub use detect::{detect_skyline, detect_skyline_in_band, DetectOptions};
+pub use detect::{detect_skyline, detect_skyline_hinted, detect_skyline_in_band, DetectOptions};
 pub use mask::{skyline_from_mask, MaskOptions};
-pub use skyline::Skyline;
+pub use skyline::{Skyline, DIFFUSE_SPREAD, MAX_DIFFUSE_SHARE};
 
 /// Row-major sky-probability mask (0 = not sky, 255 = sky).
 #[derive(Clone, Copy, Debug)]

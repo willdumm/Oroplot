@@ -183,7 +183,7 @@ fn detect_finds_a_synthetic_skyline() {
             rgba.extend_from_slice(&p);
         }
     }
-    let r = crate::detect(w, h, &rgba).unwrap();
+    let r = crate::detect(w, h, &rgba, None).unwrap();
     let rows = r["rows"].as_array().unwrap();
     assert_eq!(rows.len(), w as usize);
     let found: Vec<f64> = rows.iter().filter_map(Value::as_f64).collect();
@@ -192,7 +192,42 @@ fn detect_finds_a_synthetic_skyline() {
         found.iter().all(|&y| (38.0..48.0).contains(&y)),
         "{found:?}"
     );
-    assert!(crate::detect(w, h, &rgba[1..]).is_err());
+    assert!(r["uncertain"].is_boolean());
+    assert!(crate::detect(w, h, &rgba[1..], None).is_err());
+}
+
+#[test]
+fn detect_hints_move_the_boundary_and_keep_the_whole_width() {
+    // Sky above row 40, a band of grey haze down to row 80, dark terrain below. Unhinted, the
+    // haze counts as sky; a hint at row 40 over the left quarter moves those columns to the
+    // upper edge, and every column is still searched.
+    let (w, h) = (200u32, 120u32);
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for _ in 0..w {
+            let p = match y {
+                0..40 => [140, 180, 235, 255],
+                40..80 => [150, 155, 165, 255],
+                _ => [60, 55, 50, 255],
+            };
+            rgba.extend_from_slice(&p);
+        }
+    }
+    let plain = crate::detect(w, h, &rgba, None).unwrap();
+    let low = plain["rows"].as_array().unwrap()[..50]
+        .iter()
+        .filter_map(Value::as_f64)
+        .filter(|y| (76.0..85.0).contains(y))
+        .count();
+    assert!(low > 40, "without hints the lower edge should win: {plain}");
+    let hints: Vec<Option<f64>> = (0..w).map(|x| (x < 50).then_some(40.0)).collect();
+    let r = crate::detect(w, h, &rgba, Some(&hints)).unwrap();
+    let rows = r["rows"].as_array().unwrap();
+    let left: Vec<f64> = rows[..50].iter().filter_map(Value::as_f64).collect();
+    assert!(left.len() > 40, "{left:?}");
+    assert!(left.iter().all(|&y| (36.0..45.0).contains(&y)), "{left:?}");
+    let right = rows[50..].iter().filter(|v| v.is_number()).count();
+    assert!(right > 100, "only {right} unhinted columns detected");
 }
 
 #[test]
