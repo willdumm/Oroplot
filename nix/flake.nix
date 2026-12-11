@@ -22,6 +22,8 @@
             wasm-bindgen-cli
             binaryen
             wrangler
+            # Scripts in experiments/ and the skyline labelling tool.
+            nodejs
           ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
