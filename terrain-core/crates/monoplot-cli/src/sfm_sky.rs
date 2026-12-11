@@ -862,6 +862,18 @@ impl Sky<'_, '_> {
         if edge_ratio(img, &pts, sx, sy).is_some_and(|r| r < MIN_EDGE_RATIO) {
             return Vec::new();
         }
+        // A frame mostly of diffuse columns has no visible skyline: drop it whole, before its
+        // few crisp columns (a cloud edge) can pass the gates; otherwise drop the diffuse ones.
+        let (max_spread, max_share) = frame_diffuse_opts();
+        let limit = max_spread * ch as f64;
+        let share = diffuse_share(&pts, limit);
+        if std::env::var_os("SKY_FRAME_DIFFUSE_LOG").is_some() {
+            eprintln!("sky-diffuse {} n {} share {share:.3}", ob.name, pts.len());
+        }
+        if share > max_share {
+            return Vec::new();
+        }
+        pts.retain(|p| p[2] <= limit);
         pts
     }
 
@@ -1265,6 +1277,42 @@ impl Sky<'_, '_> {
     }
 }
 
+/// Share of skyline points `pts` whose detector spread exceeds `limit_px`: columns with no
+/// clear boundary. Frames without a visible skyline (cloud, haze) are mostly such columns,
+/// while their few crisp ones (a cloud edge) can pass the per-column gates.
+fn diffuse_share(pts: &[Pt], limit_px: f64) -> f64 {
+    if pts.is_empty() {
+        return 0.0;
+    }
+    pts.iter().filter(|p| p[2] > limit_px).count() as f64 / pts.len() as f64
+}
+
+/// Detector spread (fraction of the image height) above which a column has no clear
+/// boundary. On the hand-labelled Kodiak set 0.0083 cut columns > 20 px off from 23% to 3%;
+/// dropping those columns alone let cloud frames' crisp leftovers pass the gates
+/// (IMG_3107-3108: 31 -> 150 m from GPS), hence the frame rule below.
+const DIFFUSE_SPREAD: f64 = 0.0083;
+
+/// Share of diffuse columns above which a frame's skyline is dropped whole. Frames without a
+/// visible skyline (IMG_3074-3110) measured 0.43-1.0 wherever a line was found; the 2019
+/// stills' real skylines had per-frame medians 0-0.17 over the sweep's candidates (wrong
+/// candidates and wing-covered IMG_7317-7318 went higher). 0.35 and 0.5 gave identical solves
+/// on the pair set. Crisp false lines (IMG_3111-3113 cloud edges, share 0) are left to the gates.
+const MAX_DIFFUSE_SHARE: f64 = 0.5;
+
+/// The frame rule's (spread, share); the env var `SKY_FRAME_DIFFUSE=SPREAD,SHARE`
+/// (diagnostic) overrides them.
+fn frame_diffuse_opts() -> (f64, f64) {
+    let Ok(s) = std::env::var("SKY_FRAME_DIFFUSE") else {
+        return (DIFFUSE_SPREAD, MAX_DIFFUSE_SHARE);
+    };
+    let (a, b) = s.split_once(',').expect("SKY_FRAME_DIFFUSE=SPREAD,SHARE");
+    (
+        a.parse().expect("SKY_FRAME_DIFFUSE spread"),
+        b.parse().expect("SKY_FRAME_DIFFUSE share"),
+    )
+}
+
 /// Detector options; the env var `SKY_DETECT` (diagnostic) overrides them, e.g.
 /// `SKY_DETECT=edge_weight=12` (see `DetectOptions::with_overrides`).
 fn detect_opts() -> DetectOptions {
@@ -1282,6 +1330,19 @@ mod tests {
     /// Blue sky over grey ground at row 100; a dark wing hangs over columns 150..200 down to
     /// the line, with a paler sunlit strip at 140..150 beside it, and a pale cloud patch over
     /// 40..60 away from the wing.
+    /// The share counts points strictly above the limit, and an empty frame has none.
+    #[test]
+    fn diffuse_share_counts_points_above_limit() {
+        let pts: Vec<Pt> = [0.5, 2.0, 3.0, 9.0]
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| [i as f64, 10.0, s])
+            .collect();
+        assert_eq!(diffuse_share(&pts, 2.0), 0.5);
+        assert_eq!(diffuse_share(&pts, 10.0), 0.0);
+        assert_eq!(diffuse_share(&[], 1.0), 0.0);
+    }
+
     #[test]
     fn drop_occluded_removes_wing_columns_only() {
         let (w, h) = (256u32, 200u32);

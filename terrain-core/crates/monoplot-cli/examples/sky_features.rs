@@ -39,7 +39,8 @@ fn main() {
                 for i in 0..3 {
                     c[i] += p[i];
                 }
-                sat += p.iter().copied().fold(0.0, f32::max) - p.iter().copied().fold(1.0, f32::min);
+                sat +=
+                    p.iter().copied().fold(0.0, f32::max) - p.iter().copied().fold(1.0, f32::min);
                 if y + 1 < h {
                     tex += (lum(px(xx, y + 1)) - lum(p)).abs();
                 }
@@ -58,7 +59,8 @@ fn main() {
         }
         let (ca, sa, ta) = band(x, y - k - 2, y - 2);
         let (cb, sb, tb) = band(x, y + 2, y + k + 2);
-        let contrast = ((ca[0] - cb[0]).powi(2) + (ca[1] - cb[1]).powi(2) + (ca[2] - cb[2]).powi(2)).sqrt();
+        let contrast =
+            ((ca[0] - cb[0]).powi(2) + (ca[1] - cb[1]).powi(2) + (ca[2] - cb[2]).powi(2)).sqrt();
         println!(
             "{x},{y},{:.3},{:.2},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{:.3},{:.4},{:.3}",
             sky.confidence[x],
