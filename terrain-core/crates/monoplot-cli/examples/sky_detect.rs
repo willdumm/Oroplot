@@ -4,8 +4,10 @@
 //!
 //! `cargo run --release --example sky_detect -- PHOTO [OVERRIDES] [STEP] > out.csv`
 //! OVERRIDES as for `DetectOptions::with_overrides` (`-` for none).
+//! With env `SKY_BAND=FILE` (lines `x,lo,hi` in input pixels; columns not listed have no band)
+//! it runs `detect_skyline_in_band` instead.
 
-use skyline::{detect_skyline, DetectOptions, ImageRef, PixelFormat};
+use skyline::{detect_skyline, detect_skyline_in_band, DetectOptions, ImageRef, PixelFormat};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,7 +24,22 @@ fn main() {
         data: img.as_raw(),
     };
     let t = std::time::Instant::now();
-    let sky = detect_skyline(&r, &opts);
+    let sky = match std::env::var("SKY_BAND") {
+        Ok(f) => {
+            let mut band = vec![None; img.width() as usize];
+            for l in std::fs::read_to_string(f).expect("band file").lines() {
+                let v: Vec<f64> = l
+                    .split(',')
+                    .map(|t| t.trim().parse().expect("band x,lo,hi"))
+                    .collect();
+                if let Some(b) = band.get_mut(v[0] as usize) {
+                    *b = Some((v[1], v[2]));
+                }
+            }
+            detect_skyline_in_band(&r, &opts, &band)
+        }
+        Err(_) => detect_skyline(&r, &opts),
+    };
     eprintln!("detected in {:.2} s", t.elapsed().as_secs_f64());
     println!("x,y,miss_px,kept,sigma_px");
     for x in (0..sky.rows.len()).step_by(step) {
