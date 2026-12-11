@@ -573,7 +573,8 @@ struct Features<'a> {
     tex_floor: f32,
     w: usize,
     h: usize,
-    /// Allowed boundary rows per column (empty or `None`: unconstrained).
+    /// Per column, the band around which the sky and ground models learn (`None`: from the
+    /// top and bottom of the frame).
     band: &'a [Option<(usize, usize)>],
 }
 
@@ -769,7 +770,7 @@ fn refine_rows(image: &ImageRef, sky: &mut Skyline, radius: usize) {
 /// Columns with no sky (or only sky), or with confidence below `min_confidence`, are `None`.
 /// Rows are returned at input resolution.
 pub fn detect_skyline(image: &ImageRef, opts: &DetectOptions) -> Skyline {
-    detect(image, opts, None)
+    detect(image, opts, None, None)
 }
 
 /// Cost of a boundary row outside the band of [`detect_skyline_in_band`].
@@ -787,7 +788,7 @@ pub fn detect_skyline_in_band(
     opts: &DetectOptions,
     band: &[Option<(f64, f64)>],
 ) -> Skyline {
-    let mut sky = detect(image, opts, Some(band));
+    let mut sky = detect(image, opts, Some(band), Some(band));
     for (x, b) in band.iter().enumerate().take(sky.rows.len()) {
         let inside = |r: f64| b.is_some_and(|(lo, hi)| r >= lo && r <= hi);
         if !sky.rows[x].is_some_and(inside) {
@@ -803,15 +804,52 @@ pub fn detect_skyline_in_band(
 /// skyline) the boundary is confined to those rows; other columns are searched freely. The
 /// hinted columns also steer the rest: the sky and ground models are learnt from all
 /// columns, and the path is smoothed across them.
+///
+/// A hint only retrains the models where it corrects the unhinted skyline. A stroke (a run
+/// of consecutive hinted columns) along which the unhinted boundary already lies inside the
+/// band, in all but [`MAX_CONFIRM_DISAGREE`] of its columns, only confirms it: there the
+/// models learn as without hints, so the stroke cannot move the boundary elsewhere. A
+/// stroke that corrects the skyline retrains the models along its whole length.
+/// Share of a stroke's columns where the unhinted boundary may lie outside the band while
+/// the stroke still counts as confirming it (see [`detect_skyline_hinted`]).
+const MAX_CONFIRM_DISAGREE: f64 = 0.1;
+
 pub fn detect_skyline_hinted(
     image: &ImageRef,
     opts: &DetectOptions,
     band: &[Option<(f64, f64)>],
 ) -> Skyline {
-    detect(image, opts, Some(band))
+    let free = detect(image, opts, None, None);
+    let mut train = band.to_vec();
+    let mut x = 0;
+    while x < band.len() {
+        if band[x].is_none() {
+            x += 1;
+            continue;
+        }
+        let start = x;
+        let mut off = 0usize;
+        while let Some(Some((lo, hi))) = band.get(x).copied() {
+            let r = free.rows.get(x).copied().flatten();
+            off += usize::from(!r.is_some_and(|r| r >= lo && r <= hi));
+            x += 1;
+        }
+        if (off as f64) <= MAX_CONFIRM_DISAGREE * (x - start) as f64 {
+            train[start..x].fill(None);
+        }
+    }
+    detect(image, opts, Some(band), Some(&train))
 }
 
-fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f64)>]>) -> Skyline {
+/// `band` confines the boundary path per input column; `train` (per input column) says
+/// where the sky and ground models learn from around a band instead of from the top and
+/// bottom of the frame.
+fn detect(
+    image: &ImageRef,
+    opts: &DetectOptions,
+    band: Option<&[Option<(f64, f64)>]>,
+    train: Option<&[Option<(f64, f64)>]>,
+) -> Skyline {
     let (iw, ih, bpp) = (
         image.width as usize,
         image.height as usize,
@@ -833,14 +871,18 @@ fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f6
     };
     let bins = bin_indices(&rgb, &tex);
     // The band in working rows (boundary b = number of sky rows) per working column.
-    let wband: Vec<Option<(usize, usize)>> = (0..w)
-        .map(|x| {
-            let (lo, hi) = band?.get((x * f + f / 2).min(iw - 1)).copied().flatten()?;
-            let lo = (lo / f as f64).floor().max(0.0) as usize;
-            let hi = ((hi / f as f64).ceil().max(0.0) as usize).min(h);
-            (lo <= hi).then_some((lo, hi))
-        })
-        .collect();
+    let to_working = |band: Option<&[Option<(f64, f64)>]>| -> Vec<Option<(usize, usize)>> {
+        (0..w)
+            .map(|x| {
+                let (lo, hi) = band?.get((x * f + f / 2).min(iw - 1)).copied().flatten()?;
+                let lo = (lo / f as f64).floor().max(0.0) as usize;
+                let hi = ((hi / f as f64).ceil().max(0.0) as usize).min(h);
+                (lo <= hi).then_some((lo, hi))
+            })
+            .collect()
+    };
+    let wband = to_working(band);
+    let wtrain = to_working(train);
     let in_band = |x: usize, b: usize| wband[x].is_none_or(|(lo, hi)| b >= lo && b <= hi);
     let feat = Features {
         rgb: &rgb,
@@ -849,7 +891,7 @@ fn detect(image: &ImageRef, opts: &DetectOptions, band: Option<&[Option<(f64, f6
         tex_floor,
         w,
         h,
-        band: &wband,
+        band: &wtrain,
     };
     let mut edges = vec![0.0f32; w * hh];
     for x in 0..w {

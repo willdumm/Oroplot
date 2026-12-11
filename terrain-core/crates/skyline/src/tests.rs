@@ -576,6 +576,45 @@ fn band_confines_the_boundary() {
 }
 
 #[test]
+fn a_hint_along_the_right_skyline_changes_nothing() {
+    // Sky with a gradient and a grey cloud bank, a ridge whose height varies, terrain below.
+    let (w, h) = (320usize, 240usize);
+    let ridge = |x: usize| 70 + (x * 37 % 23) + x / 8;
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let noise = ((x * 7919 + y * 104_729) % 61) as u8;
+            let p = if y >= ridge(x) {
+                [50 + noise, 70 + noise / 2, 40]
+            } else if (25..40).contains(&y) && x > 200 {
+                [175, 178, 185]
+            } else {
+                [120 + (y / 2) as u8, 160 + (y / 4) as u8, 230]
+            };
+            data.extend_from_slice(&p);
+        }
+    }
+    let img = ImageRef {
+        width: w as u32,
+        height: h as u32,
+        format: PixelFormat::Rgb8,
+        data: &data,
+    };
+    let opts = DetectOptions::default();
+    let free = detect_skyline(&img, &opts);
+    let band: Vec<Option<(f64, f64)>> = (0..w)
+        .map(|x| {
+            free.rows[x]
+                .filter(|_| (40..160).contains(&x))
+                .map(|r| (r - 10.0, r + 10.0))
+        })
+        .collect();
+    assert!(band.iter().flatten().count() > 100);
+    let hinted = detect_skyline_hinted(&img, &opts, &band);
+    assert_eq!(hinted.rows, free.rows);
+}
+
+#[test]
 fn diffuse_share_counts_known_columns_above_the_spread_limit() {
     let h = 1000.0; // limit = 8.3 rows
     let sky = Skyline {
