@@ -625,7 +625,11 @@ impl Core {
             }
         }
         session.add_correspondences(&corr);
-        session.set_ridge_hints(ridges);
+        let ridge_camera = match args.get("ridge_camera").filter(|v| !v.is_null()) {
+            Some(v) => Some(parse::<CameraJson>(v)?.camera(terrain)?),
+            None => None,
+        };
+        session.set_ridge_hints(ridges, ridge_camera);
         let mut weakest_m = None;
         let mut extra_map_sigma_m = None;
         let mut debug_trials: Vec<[f64; 7]> = Vec::new();

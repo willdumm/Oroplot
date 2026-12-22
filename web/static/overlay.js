@@ -7,6 +7,7 @@ export const COLORS = {
   draw: '#ff3d81',
   hover: '#fff35c',
   control: '#7CFF6B',
+  ridge: '#ff9cf0',
 };
 
 function strokePolyline(ctx, pts, close = false) {
@@ -51,8 +52,8 @@ export function paintOverlay(ctx, s, st, o) {
     ctx.beginPath(); ctx.rect(0, 0, W * (o.swipe ?? 1), H); ctx.clip();
     ctx.globalAlpha = o.modelOpacity;
     for (const r of st.model.ridges || []) {
-      const c = distColor(r.dist_m);
-      halo(ctx, k, c, 2, () => { strokePolyline(ctx, r.pts); ctx.stroke(); });
+      const hot = r === st.ridgeHover && !o.forExport;
+      halo(ctx, k, hot ? COLORS.hover : distColor(r.dist_m), hot ? 3.6 : 2, () => { strokePolyline(ctx, r.pts); ctx.stroke(); });
     }
     if (st.model.skyline) halo(ctx, k, COLORS.model, 2.4, () => strokeRows(ctx, st.model.skyline));
     ctx.restore();
@@ -67,6 +68,14 @@ export function paintOverlay(ctx, s, st, o) {
   if (!o.forExport) {
     for (const [i, c] of (st.control || []).entries()) paintControl(ctx, k, c.px, String(i + 1));
     if (st.pendingControl) paintControl(ctx, k, st.pendingControl, '?');
+    // Near-ridge hints: the strokes the ridges were dragged onto.
+    for (const [i, h] of (st.ridgeHints || []).entries()) {
+      halo(ctx, k, COLORS.ridge, 2.4, () => { strokePolyline(ctx, h.stroke); ctx.stroke(); });
+      paintControl(ctx, k, h.stroke[0], `R${i + 1}`, COLORS.ridge);
+    }
+    if (st.ridgeDrag?.stroke.length > 1) {
+      halo(ctx, k, COLORS.ridge, 2.4, () => { strokePolyline(ctx, st.ridgeDrag.stroke); ctx.stroke(); });
+    }
     if (o.showSkyline && st.hints) {
       ctx.save(); ctx.setLineDash([4 * k, 4 * k]); ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.2 * k;
       strokeRows(ctx, st.hints); ctx.restore();
@@ -85,10 +94,10 @@ export function paintOverlay(ctx, s, st, o) {
   ctx.restore();
 }
 
-function paintControl(ctx, k, [x, y], label) {
+function paintControl(ctx, k, [x, y], label, color = COLORS.control) {
   ctx.lineWidth = 2 * k;
   ctx.strokeStyle = 'rgba(0,0,0,.6)';
-  ctx.fillStyle = COLORS.control;
+  ctx.fillStyle = color;
   ctx.beginPath(); ctx.arc(x, y, 7 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   ctx.fillStyle = '#000'; ctx.font = `bold ${10 * k}px system-ui, sans-serif`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -135,15 +144,28 @@ function paintDrawings(ctx, k, st, o) {
   }
 }
 
+function segDist(px, py, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / l2)) : 0;
+  return Math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy));
+}
+
+/** The model ridge line (from `render`) nearest working px (x, y) within tol, or null. */
+export function hitRidge(model, x, y, tol) {
+  let best = null, bd = tol;
+  for (const r of model?.ridges || []) {
+    for (let i = 1; i < r.pts.length; i++) {
+      const d = segDist(x, y, r.pts[i - 1], r.pts[i]);
+      if (d < bd) { bd = d; best = r; }
+    }
+  }
+  return best;
+}
+
 /** Hit test projected features in working px. Returns feature id or null. */
 export function hitTest(proj, x, y, tol) {
   if (!proj) return null;
   let best = null, bd = tol;
-  const segDist = (px, py, a, b) => {
-    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
-    const t = l2 ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / l2)) : 0;
-    return Math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy));
-  };
   for (const f of proj.features) {
     let d = Infinity;
     for (const r of f.runs) {

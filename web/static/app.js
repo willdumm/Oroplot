@@ -2,7 +2,7 @@
 import { Engine, IS_MOCK } from './client.js';
 import { loadPhoto } from './photo.js';
 import { MapView } from './mapview.js';
-import { paintOverlay, hitTest } from './overlay.js';
+import { paintOverlay, hitTest, hitRidge } from './overlay.js';
 import { SourcesPanel } from './sources.js';
 import { clamp, distColor, fmtDist, wrap180, wrap360 } from './geo.js';
 import { initTerrainUI } from './terrainui.js';
@@ -28,7 +28,9 @@ const S = {
   raw: null, rows: null, hints: null, erased: null, camera: null, tune: { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 },
   model: null, proj: null, features: { type: 'FeatureCollection', features: [] },
   control: [], pending: null, hover: null,
-  photoMode: null, // null | 'erase' | 'guide' | 'ctrl-photo'
+  // Near-ridge hints: {ridge: [[lon, lat, alt], …] (render's world points), stroke: [[x, y], …], dist_m}.
+  ridgeHints: [],
+  photoMode: null, // null | 'erase' | 'guide' | 'ctrl-photo' | 'ridge'
   mapMode: 'view', blinkOff: false, step: 1, unlocked: 1, done: new Set(),
 };
 
@@ -138,7 +140,7 @@ function paintOn(cv, width, eraser, extra) {
   ctx.clearRect(0, 0, cw, ch);
   paintOverlay(ctx, cw / W, {
     W, H, detected: S.rows, hints: S.hints, stroke: guideStroke, model: S.model, proj: S.proj, control: S.control,
-    pendingControl: S.pending, hoverId: S.hover,
+    pendingControl: S.pending, hoverId: S.hover, ridgeHints: S.ridgeHints, ridgeDrag, ridgeHover,
   }, { ...showOpts(), ...extra, unit: dpr, eraser });
 }
 new ResizeObserver(paint).observe(stage);
@@ -205,7 +207,25 @@ function finishGuide() {
   paint();
   runDetect(true);
 }
+// Ridge: press on a model ridgeline and drag along the edge the photo shows for it.
+let ridgeDrag = null, ridgeHover = null;
+function finishRidge() {
+  const d = ridgeDrag; ridgeDrag = null; ridgeHover = null;
+  const xs = d.stroke.map((p) => p[0]);
+  if (Math.max(...xs) - Math.min(...xs) < 15) {
+    notify('Drag along the photo edge, sideways across the photo, for the ridge you picked.', 'warn'); paint(); return;
+  }
+  S.ridgeHints.push({ ridge: d.ridge.world, stroke: d.stroke, dist_m: d.ridge.dist_m });
+  notify('');
+  syncControls();
+}
 overlay.addEventListener('pointerdown', (e) => {
+  if (S.photoMode === 'ridge') {
+    const [x, y, k] = toWork(e), r = hitRidge(S.model, x, y, 14 / k);
+    if (!r) { notify('Press on one of the coloured ridgelines, then drag to where the photo shows that ridge.', 'info'); return; }
+    overlay.setPointerCapture(e.pointerId);
+    ridgeDrag = { ridge: r, stroke: [[x, y]] }; ridgeHover = r; paint(); return;
+  }
   if (S.photoMode === 'guide') {
     overlay.setPointerCapture(e.pointerId);
     const [x, y] = toWork(e); guideStroke = [[x, y]]; paint(); return;
@@ -221,6 +241,11 @@ overlay.addEventListener('pointermove', (e) => {
     if (guideStroke) { guideStroke.push([x, y]); paint(); }
     return;
   }
+  if (S.photoMode === 'ridge') {
+    if (ridgeDrag) ridgeDrag.stroke.push([x, y]);
+    else ridgeHover = hitRidge(S.model, x, y, 14 / k);
+    paint(); return;
+  }
   if (S.photoMode === 'erase') {
     eraserPos = x; if (erasing) eraseAt(x); paint(); return;
   }
@@ -228,8 +253,8 @@ overlay.addEventListener('pointermove', (e) => {
   const id = hitTest(S.proj, x, y, 10 / k);
   if (id !== S.hover) setHover(id);
 });
-overlay.addEventListener('pointerup', () => { erasing = false; if (guideStroke) finishGuide(); });
-overlay.addEventListener('pointercancel', () => { guideStroke = null; erasing = false; paint(); });
+overlay.addEventListener('pointerup', () => { erasing = false; if (guideStroke) finishGuide(); if (ridgeDrag) finishRidge(); });
+overlay.addEventListener('pointercancel', () => { guideStroke = null; ridgeDrag = null; erasing = false; paint(); });
 overlay.addEventListener('pointerleave', () => { eraserPos = null; erasing = false; if (S.hover) setHover(null); paint(); });
 overlay.addEventListener('click', (e) => {
   if (!S.photo) return;
@@ -250,12 +275,13 @@ overlay.addEventListener('click', (e) => {
 function setPhotoMode(m) {
   S.photoMode = m;
   stage.classList.toggle('erasing', m === 'erase');
-  stage.classList.toggle('guiding', m === 'guide');
+  stage.classList.toggle('guiding', m === 'guide' || m === 'ridge');
+  $('ridgeAdd').setAttribute('aria-pressed', String(m === 'ridge'));
   $('guideBtn').setAttribute('aria-pressed', String(m === 'guide'));
   stage.classList.toggle('picking', m === 'ctrl-photo');
   $('eraseBtn').setAttribute('aria-pressed', String(m === 'erase'));
   $('ctrlAdd').classList.toggle('on', m === 'ctrl-photo');
-  eraserPos = null; guideStroke = null; paint();
+  eraserPos = null; guideStroke = null; ridgeDrag = null; ridgeHover = null; paint();
 }
 $('eraseBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'erase' ? null : 'erase'));
 $('guideBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'guide' ? null : 'guide'));
@@ -332,6 +358,7 @@ function syncLocation(pushToMap = true) {
   if (p) { S.done.add(2); S.unlocked = Math.max(S.unlocked, 3); setStep(S.step); }
   $('solveBtn').disabled = !(p && S.rows);
   $('ctrlAdd').disabled = !p;
+  $('ridgeAdd').disabled = !p;
 }
 let groundTok = 0, groundTimer;
 function checkGround() {
@@ -387,7 +414,7 @@ async function onFile(file) {
   try { photo = await loadPhoto(file); } catch (e) { notify(e.message, 'error'); return; }
   notify('');
   S.photo = photo;
-  Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], pending: null, hover: null });
+  Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], ridgeHints: [], pending: null, hover: null });
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
   S.done = new Set([1]); S.unlocked = 2;
   T3?.reset();
@@ -513,10 +540,27 @@ function syncControls() {
     b.addEventListener('click', () => { S.control.splice(i, 1); syncControls(); });
     li.append(b); ol.append(li);
   });
-  $('ctrlCount').textContent = S.control.length;
+  const rl = $('ridgeList'); rl.replaceChildren();
+  S.ridgeHints.forEach((h, i) => {
+    const li = document.createElement('li');
+    li.append(`Ridge R${i + 1}, ${fmtDist(h.dist_m)} away `);
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn small'; b.textContent = 'Delete'; b.setAttribute('aria-label', `Delete ridge R${i + 1}`);
+    b.addEventListener('click', () => { S.ridgeHints.splice(i, 1); syncControls(); });
+    li.append(b); rl.append(li);
+  });
+  $('ctrlCount').textContent = S.control.length + S.ridgeHints.length;
   map?.setControls(S.control);
   paint();
 }
+$('ridgeAdd').addEventListener('click', () => {
+  if (!S.photo) return;
+  if (S.photoMode === 'ridge') { cancelAll(); return; }
+  if (!S.model?.ridges?.length) { notify('Solve first: ridgelines are drawn over the photo once there is a pose.', 'warn'); return; }
+  setMapMode('view'); setPhotoMode('ridge');
+  $('showModel').checked = true;
+  notify('Press on a coloured ridgeline and drag to where the photo shows that ridge.', 'info');
+});
 $('ctrlAdd').addEventListener('click', () => {
   if (!S.photo) return;
   if (S.photoMode === 'ctrl-photo') { cancelAll(); return; }
@@ -526,6 +570,16 @@ $('ctrlAdd').addEventListener('click', () => {
 
 // ---------- solve ----------
 const controlArgs = () => S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null, map_sigma_m: c.sigmaM || 0 }));
+/** Ridge hints and the pose their ridges are shown at (where the solve pairs them first). */
+function ridgeArgs() {
+  const cam = currentCamera();
+  if (!S.ridgeHints.length || !cam) return {};
+  const { W, H } = S.photo;
+  return {
+    ridges: S.ridgeHints.map((h) => ({ ridge: h.ridge, stroke: h.stroke })),
+    ridge_camera: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
+  };
+}
 function skylinePoints() {
   const pts = [];
   for (let x = 0; x < S.rows.length; x += 4) if (S.rows[x] != null) pts.push([x, S.rows[x]]);
@@ -536,7 +590,7 @@ $('searchRange').addEventListener('input', (e) => { $('searchOut').textContent =
 $('solveBtn').addEventListener('click', async () => {
   if (!S.prior || !S.rows) return;
   const skyline = skylinePoints();
-  if (skyline.length < 20 && S.control.length < 3) {
+  if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) {
     notify('There is too little skyline left to solve. Re-detect or restore erased columns.', 'warn'); return;
   }
   const { W, H } = S.photo, btn = $('solveBtn'); busy(btn, true);
@@ -551,7 +605,7 @@ $('solveBtn').addEventListener('click', async () => {
   try {
     const r = await call('solve', {
       prior, skyline, gps: S.gps,
-      control: controlArgs(),
+      control: controlArgs(), ...ridgeArgs(),
       yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
       altitude: $('altMode').value, location_radius_m: radius,
     }, { onProgress: (m) => { prog.textContent = m; } });
@@ -700,17 +754,18 @@ function resetPose() {
 async function resolveHere(btn) {
   if (!S.camera || !S.rows) { notify('Detect the skyline first (and erase trees and clouds), then re-solve from here.', 'warn'); return; }
   const skyline = skylinePoints();
-  if (skyline.length < 20 && S.control.length < 3) { notify('There is too little skyline left to solve.', 'warn'); return; }
+  if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) { notify('There is too little skyline left to solve.', 'warn'); return; }
   const cam = currentCamera(), { W, H } = S.photo;
   busy(btn, true); notify('');
   const prog = $('progress'); prog.hidden = false; prog.textContent = 'Re-solving from the current pose…';
   try {
     const r = await call('solve', {
       prior: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
-      skyline, control: controlArgs(),
+      skyline, control: controlArgs(), ...ridgeArgs(),
       yaw_search_deg: 5, pitch_search_deg: 5, altitude: 'ground',
-      // Fewer points would search for the position away from the pose set by hand.
-      solver: S.control.length >= 3 ? 'auto' : 'classic',
+      // Fewer points would search for the position away from the pose set by hand; ridge
+      // hints are solved by the point solver.
+      solver: S.control.length >= 3 || S.ridgeHints.length ? 'auto' : 'classic',
     }, { onProgress: (m) => { prog.textContent = m; } });
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };

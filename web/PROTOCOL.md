@@ -93,7 +93,8 @@ wins, and coarser zooms fill gaps. Each entry is:
     (`stroke`, a pixel polyline along it). The solve pairs the stroke with the ridge by image
     column (a point every 40 px, map σ 300 m along the ridge and 30 m across it), solves,
     re-projects the ridge at the solution and pairs and solves again, until the camera
-    moves < 1 m (at most 5 rounds); the first pairing is at the prior. Ridge hints make
+    moves < 1 m (at most 5 rounds); the first pairing is at `ridge_camera` (optional Camera JSON:
+    the pose the ridges are shown at), else at the prior. Ridge hints make
     `"auto"` use the control-point solve, held on the ground unless the height is known
     (prior `alt`) or searched. The result's `ridge_points` (`[{px, lon, lat, alt}]`) are the
     pairs of the last round, for drawing.

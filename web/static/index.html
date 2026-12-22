@@ -105,6 +105,9 @@
         <p class="hint">Click a recognisable spot in the photo, then the same spot on the map or (side by side / 3D only) on the 3D view.</p>
         <div class="row"><button type="button" id="ctrlAdd" class="btn" disabled>Add control point</button></div>
         <ol id="ctrlList" class="list"></ol>
+        <p class="hint">Ridges (after a first solve): press on a coloured ridgeline drawn over the photo and drag along the edge the photo shows for it. The solve then moves the camera to bring that ridge onto your stroke.</p>
+        <div class="row"><button type="button" id="ridgeAdd" class="btn" disabled aria-pressed="false">Drag a ridge</button></div>
+        <ol id="ridgeList" class="list"></ol>
       </details>
       <div class="field">
         <label for="searchRange">Heading search +/- <b id="searchOut">30</b>°</label>

@@ -587,7 +587,7 @@ fn ridge_hints_reach_the_point_solver() {
         .filter_map(|(x, v)| v.as_f64().map(|y| [x as f64 + 0.5, y]))
         .collect();
     let args = json!({"prior": prior, "skyline": skyline, "control": [], "ridges": ridges,
-                      "yaw_search_deg": 25.0, "altitude": "ground"});
+                      "ridge_camera": prior, "yaw_search_deg": 25.0, "altitude": "ground"});
     let r = run(&c, "solve", args).unwrap();
     assert_eq!(r["solver"], json!("points"));
     let n = r["ridge_points"].as_array().unwrap().len();

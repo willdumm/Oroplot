@@ -61,6 +61,8 @@ pub struct Session {
     skyline: Vec<[f64; 2]>,
     correspondences: Vec<Correspondence>,
     ridge_hints: Vec<RidgeHint>,
+    /// Where the ridge hints are paired first (the pose the ridges are shown at).
+    ridge_camera: Option<Camera>,
     /// The ridge hints' control points as the last solve paired them.
     ridge_control: Vec<ControlPoint>,
     prior_panorama: Option<Arc<Panorama>>,
@@ -107,6 +109,7 @@ impl Session {
             skyline: Vec::new(),
             correspondences: Vec::new(),
             ridge_hints: Vec::new(),
+            ridge_camera: None,
             ridge_control: Vec::new(),
             prior_panorama: None,
             camera_panorama: None,
@@ -145,9 +148,11 @@ impl Session {
     }
 
     /// Sets the near-ridge hints, used by solves with [`SessionOptions::ctrl`] (see
-    /// [`ridgehint::solve_with_ridges`]).
-    pub fn set_ridge_hints(&mut self, hints: Vec<RidgeHint>) {
+    /// [`ridgehint::solve_with_ridges`]). They are paired first at `camera` (the pose the
+    /// ridges are shown at), else at the solve's start or the prior.
+    pub fn set_ridge_hints(&mut self, hints: Vec<RidgeHint>, camera: Option<Camera>) {
         self.ridge_hints = hints;
+        self.ridge_camera = camera;
     }
 
     /// The ridge hints' control points as the last solve paired them.
@@ -320,9 +325,11 @@ impl Session {
                 self.ridge_control.clear();
                 ctrl::solve_ctrl(&CtrlInput { starts: &starts, ..input }, &copts)?
             } else {
-                // The ridges are paired first at the start (the pose they were drawn at, as
-                // a rule) or the prior.
-                let drawn = start.unwrap_or_else(|| self.prior_camera.clone());
+                let drawn = self
+                    .ridge_camera
+                    .clone()
+                    .or(start)
+                    .unwrap_or_else(|| self.prior_camera.clone());
                 let (r, ridge) =
                     ridgehint::solve_with_ridges(&input, &drawn, &self.ridge_hints, &self.opts.ridge, &copts)?;
                 self.ridge_control = ridge;
