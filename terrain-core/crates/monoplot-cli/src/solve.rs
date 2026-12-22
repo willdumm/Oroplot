@@ -5,7 +5,10 @@ use clap::Args as ClapArgs;
 use geo_util::ZeroGeoid;
 use monoplot::ctrl::{self, HeightMode};
 use monoplot::ctrl1::Ctrl1Options;
-use monoplot::{Correspondence, Intrinsics, PosePrior, Session, SessionOptions};
+use monoplot::ridgehint::RidgeHint;
+use monoplot::{CameraParams, Correspondence, Intrinsics, PosePrior, Session, SessionOptions};
+use geo_util::LonLatAlt;
+use serde::Deserialize;
 use skyline::{
     detect_skyline, skyline_from_mask, DetectOptions, ImageRef, MaskOptions, MaskRef, PixelFormat,
     Skyline,
@@ -47,6 +50,14 @@ pub struct Args {
     /// JSON array of `Correspondence`.
     #[arg(long)]
     points: Option<PathBuf>,
+    /// Near-ridge hints, JSON `[{ridge: [[lon, lat, alt], …], stroke: [[x, y], …]}]`: a
+    /// ridge's world points and the photo edge (px) it lies on (web/PROTOCOL.md `ridges`).
+    /// They make the solve the control-point solve.
+    #[arg(long)]
+    ridges: Option<PathBuf>,
+    /// `CameraParams` JSON of the pose the ridge hints are paired at first (default the prior).
+    #[arg(long, requires = "ridges")]
+    ridge_camera: Option<PathBuf>,
     /// Use the prior-position solve whatever the number of correspondences.
     #[arg(long)]
     classic: bool,
@@ -146,9 +157,34 @@ pub fn run(a: Args) -> Res<()> {
         correspondences.len()
     );
 
+    #[derive(Deserialize)]
+    struct RidgeJson {
+        ridge: Vec<[f64; 3]>,
+        stroke: Vec<[f64; 2]>,
+    }
+    let ridges: Vec<RidgeHint> = match &a.ridges {
+        Some(p) => read_json::<Vec<RidgeJson>>(p)?
+            .into_iter()
+            .map(|r| RidgeHint {
+                ridge: r.ridge.iter().map(|w| LonLatAlt::new(w[0], w[1], w[2])).collect(),
+                stroke: r.stroke,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let ridge_camera = match &a.ridge_camera {
+        Some(p) => Some(monoplot::Camera::from(read_json::<CameraParams>(p)?)),
+        None => None,
+    };
     let opts = SessionOptions {
         ctrl: if a.classic {
             None
+        } else if !ridges.is_empty() {
+            // As the web solve: held on the ground unless the prior has a height.
+            Some(ctrl::CtrlOptions {
+                height: prior.alt.map_or(HeightMode::Ground, |_| HeightMode::Prior),
+                ..ctrl::CtrlOptions::default()
+            })
         } else {
             ctrl::options_for(
                 correspondences.len(),
@@ -161,9 +197,11 @@ pub fn run(a: Args) -> Res<()> {
     let mut session = Session::new(terrain, intrinsics, width, height, prior, &ZeroGeoid, opts)?;
     let skyline_empty = skyline_px.is_empty();
     session.set_skyline(skyline_px);
+    let n_ridges = ridges.len();
+    session.set_ridge_hints(ridges, ridge_camera);
     let ctrl1_radius = a
         .location_radius
-        .filter(|_| !a.classic && (1..=2).contains(&correspondences.len()) && !skyline_empty);
+        .filter(|_| !a.classic && n_ridges == 0 && (1..=2).contains(&correspondences.len()) && !skyline_empty);
     let (result, secs) = timed(|| {
         if let Some(radius_m) = ctrl1_radius {
             session.add_correspondences(&correspondences);
