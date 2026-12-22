@@ -4,10 +4,17 @@
 //! is an ellipse long along the ridge (the pairing is only as good as the current pose, and a
 //! silhouette slides along its crest) and short across it, so [`crate::ctrl::solve_ctrl`]
 //! takes from it the across-ridge information only.
+//!
+//! Pairing once, at a pose that is wrong, leaves the ridge's curvature in the pairs (tens of
+//! pixels across the ridge at the true pose), so [`solve_with_ridges`] repeats it: the
+//! ridge's world points stay fixed, are re-projected at each solved pose, re-paired with the
+//! stroke and solved again (an ICP loop), until the pose stops moving.
 
 use crate::camera::Camera;
+use crate::ctrl::{solve_ctrl, CtrlInput, CtrlOptions, CtrlResult};
 use crate::horizon::{Panorama, RidgePoint};
 use crate::solve::{ControlPoint, MapEllipse};
+use crate::MonoplotError;
 use geo_util::{EnuFrame, LonLatAlt};
 
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +25,10 @@ pub struct RidgeHintOptions {
     pub sigma_across_m: f64,
     /// Image spacing (px) of the control points along the stroke.
     pub spacing_px: f64,
+    /// Most pair-and-solve rounds of [`solve_with_ridges`].
+    pub max_rounds: usize,
+    /// [`solve_with_ridges`] stops once a round moves the camera less than this (m).
+    pub converged_m: f64,
 }
 
 impl Default for RidgeHintOptions {
@@ -26,6 +37,8 @@ impl Default for RidgeHintOptions {
             sigma_along_m: 300.0,
             sigma_across_m: 30.0,
             spacing_px: 40.0,
+            max_rounds: 5,
+            converged_m: 1.0,
         }
     }
 }
@@ -39,10 +52,28 @@ pub struct RidgeSample {
     pub bearing_deg: f64,
 }
 
+/// A near-ridge hint: a ridge's world points (in run order) and the photo stroke (px) it
+/// was dragged onto.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RidgeHint {
+    pub ridge: Vec<LonLatAlt>,
+    pub stroke: Vec<[f64; 2]>,
+}
+
+/// World points of a ridge run of `pano`, in run order.
+pub fn ridge_world_points(pano: &Panorama, run: &[RidgePoint]) -> Vec<LonLatAlt> {
+    run.iter().filter_map(|p| pano.ridge_world(p)).collect()
+}
+
 /// The points of a ridge run that `cam` sees in frame, with their pixels, world positions
 /// and the ridge's map bearing (from the neighbouring points).
 pub fn ridge_samples(cam: &Camera, pano: &Panorama, run: &[RidgePoint]) -> Vec<RidgeSample> {
-    let world: Vec<LonLatAlt> = run.iter().filter_map(|p| pano.ridge_world(p)).collect();
+    project_ridge(cam, &ridge_world_points(pano, run))
+}
+
+/// The points of a ridge (world points in run order) that `cam` sees in frame, with their
+/// pixels and the ridge's map bearing (from the neighbouring points).
+pub fn project_ridge(cam: &Camera, world: &[LonLatAlt]) -> Vec<RidgeSample> {
     (0..world.len())
         .filter_map(|i| {
             let px = cam.project(world[i]).filter(|&p| cam.in_frame(p))?;
@@ -82,6 +113,52 @@ pub fn ridge_control_points(
             })
         })
         .collect()
+}
+
+/// Control points of `hints` paired at `cam`.
+pub fn hint_control_points(cam: &Camera, hints: &[RidgeHint], opts: &RidgeHintOptions) -> Vec<ControlPoint> {
+    hints
+        .iter()
+        .flat_map(|h| ridge_control_points(&project_ridge(cam, &h.ridge), &h.stroke, opts))
+        .collect()
+}
+
+/// [`solve_ctrl`] with near-ridge hints: pairs `hints` at `drawn` (the pose the ridges were
+/// drawn at), solves with their control points added to `input.control`, and re-pairs at
+/// each solution and solves again from it, for up to [`RidgeHintOptions::max_rounds`] rounds
+/// or until a round moves the camera less than [`RidgeHintOptions::converged_m`]. The first
+/// round also starts from `input.starts` and `drawn`. Returns the last solution and the
+/// ridge control points it used.
+pub fn solve_with_ridges(
+    input: &CtrlInput<'_>,
+    drawn: &Camera,
+    hints: &[RidgeHint],
+    ropts: &RidgeHintOptions,
+    opts: &CtrlOptions,
+) -> Result<(CtrlResult, Vec<ControlPoint>), MonoplotError> {
+    let mut cam = drawn.clone();
+    let mut starts: Vec<Camera> = input.starts.iter().cloned().chain([drawn.clone()]).collect();
+    let mut last = None;
+    for _ in 0..ropts.max_rounds.max(1) {
+        let ridge = hint_control_points(&cam, hints, ropts);
+        let control: Vec<ControlPoint> = input.control.iter().cloned().chain(ridge.iter().cloned()).collect();
+        let r = solve_ctrl(
+            &CtrlInput {
+                control: &control,
+                starts: &starts,
+                ..*input
+            },
+            opts,
+        )?;
+        let moved = r.solved.camera.frame().geodetic_to_enu(cam.position).norm();
+        cam = r.solved.camera.clone();
+        starts = vec![cam.clone()];
+        last = Some((r, ridge));
+        if hints.is_empty() || moved < ropts.converged_m {
+            break;
+        }
+    }
+    Ok(last.expect("at least one round"))
 }
 
 /// Points every `step` px along a polyline, from its start (its end included when a step

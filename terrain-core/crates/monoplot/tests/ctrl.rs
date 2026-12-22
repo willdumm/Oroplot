@@ -10,7 +10,10 @@ use monoplot::ctrl::{
 };
 use monoplot::horizon::{skyline_row, HorizonOptions, Panorama, RidgePoint};
 use monoplot::project::unproject;
-use monoplot::ridgehint::{ridge_control_points, ridge_samples, RidgeHintOptions, RidgeSample};
+use monoplot::ridgehint::{
+    hint_control_points, ridge_samples, ridge_world_points, solve_with_ridges, RidgeHint, RidgeHintOptions,
+    RidgeSample,
+};
 use monoplot::solve::{solve, SolveInput};
 use monoplot::{
     Camera, ControlPoint, MapEllipse, Orientation, PosePrior, PoseSigma, PositionMode, Session,
@@ -560,7 +563,7 @@ fn ridge_hints_pull_an_offset_prior_back() {
         .collect();
     let (pano, runs) = ridge_runs_at(&prior);
     // The drag: each drawn run with the edge nearest it (mean |dy| over shared columns).
-    let mut hints: Vec<(&Vec<RidgePoint>, Vec<[f64; 2]>)> = Vec::new();
+    let mut hints: Vec<RidgeHint> = Vec::new();
     for run in &runs {
         let d = ridge_samples(&prior, &pano, run);
         let fit = |e: &Vec<RidgeSample>| {
@@ -581,7 +584,10 @@ fn ridge_hints_pull_an_offset_prior_back() {
             .filter(|&(_, f)| f < 60.0)
             .min_by(|a, b| a.1.total_cmp(&b.1))
         {
-            hints.push((run, e.iter().map(|s| s.px).collect()));
+            hints.push(RidgeHint {
+                ridge: ridge_world_points(&pano, run),
+                stroke: e.iter().map(|s| s.px).collect(),
+            });
         }
     }
     let sky = skyline();
@@ -594,24 +600,15 @@ fn ridge_hints_pull_an_offset_prior_back() {
     sky_only.sigma.horizontal_m = 1000.0;
     let e0 = solve_ctrl(&sky_only, &opts).map(|r| errors(&r.solved.camera, &truth()));
     println!("{} hints; skyline only {e0:?}", hints.len());
-    let mut cam = prior.clone();
-    let mut e = errors(&cam, &truth());
-    for it in 0..5 {
-        let control: Vec<ControlPoint> = hints
-            .iter()
-            .flat_map(|(run, stroke)| {
-                ridge_control_points(&ridge_samples(&cam, &pano, run), stroke, &RidgeHintOptions::default())
-            })
-            .collect();
-        let starts = [cam.clone()];
-        let mut with = input(&prior, &control, &sky, &h, &so, &t);
-        with.sigma.horizontal_m = 1000.0;
-        with.starts = &starts;
-        let r = solve_ctrl(&with, &opts).unwrap();
-        cam = r.solved.camera.clone();
-        e = errors(&cam, &truth());
-        println!("it {it}: {} points, {e:?}, weakest {:.1} m", control.len(), r.weakest.sigma_m);
-    }
+    let ropts = RidgeHintOptions::default();
+    // Pairing once at the prior is not enough: the ridge's curvature stays in the pairs.
+    let once = hint_control_points(&prior, &hints, &ropts);
+    let mut once_in = input(&prior, &once, &sky, &h, &so, &t);
+    once_in.sigma.horizontal_m = 1000.0;
+    let e1 = solve_ctrl(&once_in, &opts).map(|r| errors(&r.solved.camera, &truth()));
+    let (r, ridge) = solve_with_ridges(&sky_only, &prior, &hints, &ropts, &opts).unwrap();
+    let e = errors(&r.solved.camera, &truth());
+    println!("paired once {e1:?}; re-paired {e:?}, {} ridge points, weakest {:.1} m", ridge.len(), r.weakest.sigma_m);
     assert!(hints.len() >= 2);
     assert!(e.0 < 15.0, "{e:?}");
 }
