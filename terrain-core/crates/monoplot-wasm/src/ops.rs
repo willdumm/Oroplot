@@ -46,7 +46,7 @@ const PREFETCH_GROUND_MARGIN_M: f64 = 1_200.0;
 const PREFETCH_GROUND_STEP_M: f64 = 100.0;
 const PREFETCH_GROUND_TILES: usize = 200;
 /// Decoded-tile cache of the terrain (512 px f32 tiles are 1 MiB each).
-const DECODED_CACHE_BYTES: usize = 384 << 20;
+const DECODED_CACHE_BYTES: usize = 768 << 20;
 
 pub type Res<T> = Result<T, String>;
 

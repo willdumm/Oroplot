@@ -60,11 +60,16 @@ pub struct Terrain {
     max_zoom: u8,
     pub lod: LodPolicy,
     cache: Mutex<LruCache<TileId, CachedTile>>,
-    /// Max-height pyramids of tiles (see [`maxmip`]), built on first use.
+    /// Max-height pyramids of tiles (see [`maxmip`]), built on first use and kept for
+    /// [`PYRAMIDS_PER_TILE`] times as many tiles as `cache`.
     pyramids: Mutex<LruCache<TileId, Option<Arc<MaxPyramid>>>>,
     fetch_errors: AtomicUsize,
     loads: AtomicUsize,
 }
+
+/// Max-height pyramids cached per decoded tile the cache holds: a panorama's march bounds
+/// many more tiles than it samples, and 8 pyramids take a sixth of a tile's memory.
+const PYRAMIDS_PER_TILE: NonZeroUsize = NonZeroUsize::new(8).unwrap();
 
 impl Terrain {
     /// `sources` are tried in order; put high-resolution regional archives
@@ -101,7 +106,7 @@ impl Terrain {
                 ..LodPolicy::default()
             },
             cache: Mutex::new(LruCache::new(capacity)),
-            pyramids: Mutex::new(LruCache::new(capacity)),
+            pyramids: Mutex::new(LruCache::new(capacity.saturating_mul(PYRAMIDS_PER_TILE))),
             fetch_errors: AtomicUsize::new(0),
             loads: AtomicUsize::new(0),
         })
@@ -125,12 +130,7 @@ impl Terrain {
         if let Some(t) = self.cache.lock().unwrap().get(&id) {
             return t.clone();
         }
-        // A tile dropped from the cache may still be held by its max pyramid.
-        let kept = match self.pyramids.lock().unwrap().peek(&id) {
-            Some(Some(p)) => Some(p.tile().clone()),
-            _ => None,
-        };
-        let loaded = kept.or_else(|| self.load(id).map(Arc::new));
+        let loaded = self.load(id).map(Arc::new);
         self.cache.lock().unwrap().put(id, loaded.clone());
         loaded
     }
@@ -164,7 +164,7 @@ impl Terrain {
         if let Some(p) = self.pyramids.lock().unwrap().get(&id) {
             return p.clone();
         }
-        let p = self.tile(id).map(|t| Arc::new(MaxPyramid::new(t)));
+        let p = self.tile(id).map(|t| Arc::new(MaxPyramid::new(&t)));
         self.pyramids.lock().unwrap().put(id, p.clone());
         p
     }

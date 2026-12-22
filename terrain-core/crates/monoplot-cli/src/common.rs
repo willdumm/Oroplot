@@ -29,8 +29,9 @@ pub struct TerrainArgs {
     /// Use the synthetic test range centred near LON,LAT instead of a DEM.
     #[arg(long, value_name = "LON,LAT", allow_hyphen_values = true)]
     pub synthetic: Option<String>,
-    /// Decoded tile cache size in MiB.
-    #[arg(long, default_value_t = 512)]
+    /// Decoded tile cache size in MiB. A panorama from an aircraft samples ~1400 tiles
+    /// (1 MiB each); a cache smaller than that decodes them again at every render.
+    #[arg(long, default_value_t = 1536)]
     pub cache_mb: usize,
 }
 

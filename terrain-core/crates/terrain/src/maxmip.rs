@@ -11,14 +11,19 @@ use std::sync::Arc;
 
 /// A tile and its block maxima.
 pub struct MaxPyramid {
-    tile: Arc<ElevationTile>,
-    /// `levels[k - 1]`: maxima of the (size >> k)² blocks of 2^k × 2^k pixels, row-major,
-    /// for k = 1..=log2(size). Empty when the tile size is not a power of two.
+    size: u32,
+    /// `levels[k - MIN_LEVEL]`: maxima of the (size >> k)² blocks of 2^k × 2^k pixels,
+    /// row-major, for k = MIN_LEVEL..=log2(size). Empty when the tile size is not a power of two.
     levels: Vec<Vec<f32>>,
 }
 
+/// Finest level kept: blocks of 8 × 8 pixels. The levels from here up take 2% of the tile's
+/// memory, so the pyramids of far more tiles stay cached than tiles do; a finer bound would
+/// save few samples and cost as much memory as the tile it avoids loading.
+pub const MIN_LEVEL: u32 = 3;
+
 impl MaxPyramid {
-    pub fn new(tile: Arc<ElevationTile>) -> Self {
+    pub fn new(tile: &ElevationTile) -> Self {
         let mut levels: Vec<Vec<f32>> = Vec::new();
         let size = tile.size as usize;
         if size.is_power_of_two() {
@@ -38,33 +43,20 @@ impl MaxPyramid {
                 levels.push(next);
                 n = m;
             }
+            levels.drain(..levels.len().min(MIN_LEVEL as usize - 1));
         }
-        Self { tile, levels }
+        Self { size: tile.size, levels }
     }
 
-    /// Number of block levels above the pixels (log2 of the tile size).
-    pub fn depth(&self) -> u32 {
-        self.levels.len() as u32
-    }
-
-    /// Maximum of block (`ci`, `cj`) at level `k` (`k = 0` is the pixel itself).
+    /// Maximum of block (`ci`, `cj`) at level `k >= MIN_LEVEL`; `None` above the top level.
     #[inline]
-    pub fn cell(&self, k: u32, ci: u32, cj: u32) -> f32 {
-        if k == 0 {
-            self.tile.get(ci, cj)
-        } else {
-            let n = self.tile.size >> k;
-            self.levels[k as usize - 1][(cj * n + ci) as usize]
-        }
+    pub fn cell(&self, k: u32, ci: u32, cj: u32) -> Option<f32> {
+        let n = self.size >> k;
+        Some(self.levels.get((k - MIN_LEVEL) as usize)?[(cj * n + ci) as usize])
     }
 
     pub fn bytes(&self) -> usize {
         self.levels.iter().map(|l| l.len() * 4).sum()
-    }
-
-    /// The tile the pyramid was built from.
-    pub fn tile(&self) -> &Arc<ElevationTile> {
-        &self.tile
     }
 }
 
@@ -133,7 +125,7 @@ impl<'a> MaxSampler<'a> {
         }
         // (i1 >> k) - (i0 >> k) >= (i1 - i0) >> k, so no k below bit_length(span) - 1 fits.
         let span = (i1 - i0).max(j1 - j0) as u64;
-        let mut k = (64 - span.leading_zeros()).saturating_sub(1);
+        let mut k = (64 - span.leading_zeros()).saturating_sub(1).max(MIN_LEVEL);
         while (i1 >> k) - (i0 >> k) > 1 || (j1 >> k) - (j0 >> k) > 1 {
             k += 1;
         }
@@ -163,10 +155,10 @@ impl<'a> MaxSampler<'a> {
                     absent = true;
                     continue;
                 };
-                if k > p.depth() {
+                let Some(h) = p.cell(k, x, y) else {
                     return f32::INFINITY;
-                }
-                m = m.max(p.cell(k, x, y));
+                };
+                m = m.max(h);
             }
         }
         if absent {
@@ -208,9 +200,9 @@ mod tests {
             (mercator_y(46.0) * 1024.0) as u32,
         );
         let tile = t.tile(id).unwrap();
-        let p = MaxPyramid::new(tile.clone());
-        assert_eq!(p.depth(), 8);
-        for k in [1u32, 3, 8] {
+        let p = MaxPyramid::new(&tile);
+        assert_eq!(p.cell(9, 0, 0), None);
+        for k in [3u32, 5, 8] {
             let b = 1u32 << k;
             for (ci, cj) in [(0, 0), ((256 >> k) - 1, 0), (0, (256 >> k) / 2)] {
                 let mut m = f32::NEG_INFINITY;
@@ -219,7 +211,7 @@ mod tests {
                         m = m.max(tile.get(i, j));
                     }
                 }
-                assert_eq!(p.cell(k, ci, cj), m, "k {k} cell {ci},{cj}");
+                assert_eq!(p.cell(k, ci, cj), Some(m), "k {k} cell {ci},{cj}");
             }
         }
     }
@@ -245,9 +237,6 @@ mod tests {
                 }
             }
             assert!(bound >= m, "{w}x{h}: bound {bound} < max {m}");
-            if w == 1 && h == 1 {
-                assert_eq!(bound, m, "2x2 pixels are bounded exactly");
-            }
         }
         // Wider than one tile: no bound.
         assert_eq!(ms.rect_max(z, ci, ci + 600, cj, cj), f32::INFINITY);
