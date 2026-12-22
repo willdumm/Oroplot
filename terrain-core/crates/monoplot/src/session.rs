@@ -7,6 +7,7 @@ use crate::ctrl1::{self, Ctrl1Input, Ctrl1Options, Ctrl1Result};
 use crate::horizon::{self, HorizonOptions, Panorama};
 use crate::location::{self, LocationOptions, LocationResult};
 use crate::project::{self, LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun};
+use crate::ridgehint::{self, RidgeHint, RidgeHintOptions};
 use crate::solve::{
     self, ControlPoint, Correspondence, PosePrior, PositionMode, SolveInput, SolveOptions,
     SolvedCamera,
@@ -32,6 +33,8 @@ pub struct SessionOptions {
     /// information; docs/methods.md §5) instead of [`solve::solve`]. `None` (the
     /// default) keeps the old solve.
     pub ctrl: Option<CtrlOptions>,
+    /// Near-ridge hints (used with [`SessionOptions::ctrl`] only).
+    pub ridge: RidgeHintOptions,
 }
 
 impl Default for SessionOptions {
@@ -43,6 +46,7 @@ impl Default for SessionOptions {
             solve: SolveOptions::default(),
             project: ProjectOptions::default(),
             ctrl: None,
+            ridge: RidgeHintOptions::default(),
         }
     }
 }
@@ -56,6 +60,9 @@ pub struct Session {
     prior_camera: Camera,
     skyline: Vec<[f64; 2]>,
     correspondences: Vec<Correspondence>,
+    ridge_hints: Vec<RidgeHint>,
+    /// The ridge hints' control points as the last solve paired them.
+    ridge_control: Vec<ControlPoint>,
     prior_panorama: Option<Arc<Panorama>>,
     camera_panorama: Option<Arc<Panorama>>,
     solution: Option<SolvedCamera>,
@@ -99,6 +106,8 @@ impl Session {
             prior_camera,
             skyline: Vec::new(),
             correspondences: Vec::new(),
+            ridge_hints: Vec::new(),
+            ridge_control: Vec::new(),
             prior_panorama: None,
             camera_panorama: None,
             solution: None,
@@ -133,6 +142,17 @@ impl Session {
 
     pub fn correspondences(&self) -> &[Correspondence] {
         &self.correspondences
+    }
+
+    /// Sets the near-ridge hints, used by solves with [`SessionOptions::ctrl`] (see
+    /// [`ridgehint::solve_with_ridges`]).
+    pub fn set_ridge_hints(&mut self, hints: Vec<RidgeHint>) {
+        self.ridge_hints = hints;
+    }
+
+    /// The ridge hints' control points as the last solve paired them.
+    pub fn ridge_control(&self) -> &[ControlPoint] {
+        &self.ridge_control
     }
 
     /// Sets the photo skyline (pixel points, e.g. from a sky mask).
@@ -285,20 +305,29 @@ impl Session {
             .map(|c| self.resolve(c))
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(copts) = self.opts.ctrl {
-            let starts: Vec<Camera> = start.into_iter().collect();
-            let result = ctrl::solve_ctrl(
-                &CtrlInput {
-                    terrain: &self.terrain,
-                    prior: &self.prior_camera,
-                    sigma: self.prior.sigma,
-                    control: &control,
-                    skyline: &self.skyline,
-                    horizon: &self.opts.horizon,
-                    solve: &self.opts.solve,
-                    starts: &starts,
-                },
-                &copts,
-            )?;
+            let input = CtrlInput {
+                terrain: &self.terrain,
+                prior: &self.prior_camera,
+                sigma: self.prior.sigma,
+                control: &control,
+                skyline: &self.skyline,
+                horizon: &self.opts.horizon,
+                solve: &self.opts.solve,
+                starts: &[],
+            };
+            let result = if self.ridge_hints.is_empty() {
+                let starts: Vec<Camera> = start.into_iter().collect();
+                self.ridge_control.clear();
+                ctrl::solve_ctrl(&CtrlInput { starts: &starts, ..input }, &copts)?
+            } else {
+                // The ridges are paired first at the start (the pose they were drawn at, as
+                // a rule) or the prior.
+                let drawn = start.unwrap_or_else(|| self.prior_camera.clone());
+                let (r, ridge) =
+                    ridgehint::solve_with_ridges(&input, &drawn, &self.ridge_hints, &self.opts.ridge, &copts)?;
+                self.ridge_control = ridge;
+                r
+            };
             let solved = result.solved.clone();
             self.ctrl_result = Some(result);
             return Ok(self.solution.insert(solved));

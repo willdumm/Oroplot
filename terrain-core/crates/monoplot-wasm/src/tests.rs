@@ -541,3 +541,59 @@ fn two_control_points_need_the_skyline() {
     args["skyline"] = json!([]);
     assert_eq!(run(&c, "solve", args).unwrap()["solver"], json!("classic"));
 }
+
+/// A rendered ridge dragged onto the edge the photo shows: `render` gives the ridge's world
+/// points, `solve` takes them back with the stroke and pairs them by image column.
+#[test]
+fn ridge_hints_reach_the_point_solver() {
+    let c = core();
+    let mut truth = camera(Some(40.0), -2.0);
+    truth["lon"] = json!(LON - 250.0 / (111_195.0 * LAT.to_radians().cos()));
+    truth["lat"] = json!(LAT + 150.0 / 111_195.0);
+    let prior = camera(Some(40.5), -2.0);
+    let shown = run(&c, "render", json!({"camera": prior})).unwrap();
+    let photo = run(&c, "render", json!({"camera": truth})).unwrap();
+    for l in shown["ridges"].as_array().unwrap() {
+        assert_eq!(l["pts"].as_array().unwrap().len(), l["world"].as_array().unwrap().len());
+    }
+    // Each drawn ridge with the photo ridge at the most similar distance.
+    let ridges: Vec<Value> = shown["ridges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["pts"].as_array().unwrap().len() >= 5)
+        .filter_map(|l| {
+            let d = l["dist_m"].as_f64().unwrap();
+            let e = photo["ridges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["pts"].as_array().unwrap().len() >= 5)
+                .min_by(|a, b| {
+                    let f = |e: &Value| (e["dist_m"].as_f64().unwrap() / d).ln().abs();
+                    f(a).total_cmp(&f(b))
+                })?;
+            ((e["dist_m"].as_f64().unwrap() / d).ln().abs() < 0.1)
+                .then(|| json!({"ridge": l["world"], "stroke": e["pts"]}))
+        })
+        .collect();
+    assert!(!ridges.is_empty());
+    let skyline: Vec<[f64; 2]> = photo["skyline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .step_by(4)
+        .filter_map(|(x, v)| v.as_f64().map(|y| [x as f64 + 0.5, y]))
+        .collect();
+    let args = json!({"prior": prior, "skyline": skyline, "control": [], "ridges": ridges,
+                      "yaw_search_deg": 25.0, "altitude": "ground"});
+    let r = run(&c, "solve", args).unwrap();
+    assert_eq!(r["solver"], json!("points"));
+    let n = r["ridge_points"].as_array().unwrap().len();
+    let d = |k: &str| r["camera"][k].as_f64().unwrap() - truth[k].as_f64().unwrap();
+    let off = (d("lon") * LAT.to_radians().cos()).hypot(d("lat")) * 111_195.0;
+    println!("{} ridges, {n} ridge points, off by {off:.0} m", ridges.len());
+    assert!(n >= 2, "{r}");
+    assert!(off < 30.0, "off by {off} m: {r}");
+}

@@ -88,6 +88,15 @@ wins, and coarser zooms fill gaps. Each entry is:
     moves most with a map error. `map_ellipse` (optional):
     `{sigma_along_m, sigma_across_m, bearing_deg}` (bearing clockwise from north), an elongated
     map uncertainty in place of `map_sigma_m`, e.g. for a point sampled along a ridge.
+  - `ridges` (optional): near-ridge hints, `[{ridge: [[lon, lat, alt], …], stroke: [[x, y], …]}]`:
+    a ridge line from `render` (its `world` points) dragged onto the edge the photo shows
+    (`stroke`, a pixel polyline along it). The solve pairs the stroke with the ridge by image
+    column (a point every 40 px, map σ 300 m along the ridge and 30 m across it), solves,
+    re-projects the ridge at the solution and pairs and solves again, until the camera
+    moves < 1 m (at most 5 rounds); the first pairing is at the prior. Ridge hints make
+    `"auto"` use the control-point solve, held on the ground unless the height is known
+    (prior `alt`) or searched. The result's `ridge_points` (`[{px, lon, lat, alt}]`) are the
+    pairs of the last round, for drawing.
   - `yaw_search_deg`: half-width of the heading search around the prior yaw.
   - `pitch_search_deg` (optional, default 35, max 60): half-width of the pitch search around
     the prior pitch. The page cannot know how far up a photo looks, so it sends pitch 0.
@@ -122,9 +131,10 @@ wins, and coarser zooms fill gaps. Each entry is:
     misfits, adds it to each point's own and re-solves; `extra_map_sigma_m` reports it (0 when
     the points fit within their σ, null for the classic solve).
 - `render {camera}` → `{skyline: Array<number|null>, ridges: [{pts: [[x, y],
-  …], dist_m}], }`: what the terrain model looks like from `camera`. The skyline
-  has one row per column, and the ridge lines are visible ridge crests as pixel
-  polylines with a representative distance.
+  …], world: [[lon, lat, alt], …], dist_m}], }`: what the terrain model looks like from
+  `camera`. The skyline has one row per column, and the ridge lines are visible ridge crests
+  as pixel polylines with a representative distance; `world` gives each point's position
+  (sent back as a near-ridge hint's `ridge`).
 - `project {camera, geojson, drape}` → `{features: [{id, kind:
   "point"|"line"|"polygon", runs: [{pts: [[x, y], …], visible: bool}]}]}`:
   map drawings projected into the photo. Lines and polygon rings are split

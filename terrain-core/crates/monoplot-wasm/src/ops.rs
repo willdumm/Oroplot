@@ -8,7 +8,8 @@ use monoplot::ctrl1::{self, Ctrl1Options};
 use monoplot::location::LocationOptions;
 use nalgebra::Vector3;
 use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
-use monoplot::horizon::{self, skyline_row};
+use monoplot::horizon::{self, skyline_row, RidgePoint};
+use monoplot::ridgehint::RidgeHint;
 use monoplot::project::{project_line, project_point, unproject, Occlusion, ProjectOptions};
 use monoplot::{
     Correspondence, HorizonOptions, LineOptions, MapEllipse, Panorama, PosePrior, PoseSigma, Session,
@@ -339,7 +340,7 @@ impl Core {
             .collect();
         let ridges: Vec<Value> = ridge_lines(&pano, &cam)
             .into_iter()
-            .map(|r| json!({ "pts": r.pts, "dist_m": r.dist_m.round() }))
+            .map(|r| json!({ "pts": r.pts, "world": r.world, "dist_m": r.dist_m.round() }))
             .collect();
         Ok(json!({ "skyline": skyline, "ridges": ridges }))
     }
@@ -381,6 +382,23 @@ impl Core {
         let control: Vec<Control> = match args.get("control") {
             None | Some(Value::Null) => Vec::new(),
             Some(c) => parse(c)?,
+        };
+        // Near-ridge hints: a rendered ridge (its `world` points from `render`) dragged
+        // onto the photo edge `stroke` (px).
+        #[derive(Deserialize)]
+        struct RidgeJson {
+            ridge: Vec<[f64; 3]>,
+            stroke: Vec<[f64; 2]>,
+        }
+        let ridges: Vec<RidgeHint> = match args.get("ridges") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(r) => parse::<Vec<RidgeJson>>(r)?
+                .into_iter()
+                .map(|r| RidgeHint {
+                    ridge: r.ridge.iter().map(|w| LonLatAlt::new(w[0], w[1], w[2])).collect(),
+                    stroke: r.stroke,
+                })
+                .collect(),
         };
         let yaw_known = prior_json.yaw.is_some();
         let search = match args.get("yaw_search_deg").and_then(Value::as_f64) {
@@ -454,6 +472,12 @@ impl Core {
             _ => None,
         };
         opts.ctrl = match args.get("solver").and_then(Value::as_str) {
+            // Ridge hints are solved by the point solver only; held on the ground unless the
+            // height is known or searched (a ridge says little about it).
+            None | Some("auto") if !ridges.is_empty() => Some(ctrl::CtrlOptions {
+                height: height_known.unwrap_or(HeightMode::Ground),
+                ..ctrl::CtrlOptions::default()
+            }),
             None | Some("auto") if control.len() == 2 && radius.is_some() => None,
             None | Some("auto") => {
                 ctrl::options_for(control.len(), !skyline.is_empty(), height_known)
@@ -465,6 +489,7 @@ impl Core {
         // One or two points with a skyline and a search radius: the points are in the
         // location search from the start (docs/methods.md §5).
         let ctrl1_height = (matches!(args.get("solver").and_then(Value::as_str), None | Some("auto"))
+            && ridges.is_empty()
             && (1..=2).contains(&control.len())
             && !skyline.is_empty()
             && radius.is_some())
@@ -600,6 +625,7 @@ impl Core {
             }
         }
         session.add_correspondences(&corr);
+        session.set_ridge_hints(ridges);
         let mut weakest_m = None;
         let mut extra_map_sigma_m = None;
         let mut debug_trials: Vec<[f64; 7]> = Vec::new();
@@ -720,6 +746,7 @@ impl Core {
             "places": places,
             "position_sigma_m": weakest_m,
             "extra_map_sigma_m": extra_map_sigma_m,
+            "ridge_points": session.ridge_control().iter().map(|c| json!({ "px": c.px, "lon": c.world.lon, "lat": c.world.lat, "alt": c.world.alt })).collect::<Vec<_>>(),
             "point_misfits": session.point_misfits().iter().map(|&(px, sigma_px)| json!({ "px": px, "sigma_px": sigma_px })).collect::<Vec<_>>(),
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),
         }))
@@ -999,6 +1026,8 @@ fn geometry_parts(g: &Value) -> Option<(Kind, Vec<Vec<Coord>>)> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RidgeLine {
     pub pts: Vec<[f64; 2]>,
+    /// `[lon, lat, alt]` of each point (a near-ridge hint sends them back to `solve`).
+    pub world: Vec<[f64; 3]>,
     pub dist_m: f64,
 }
 
@@ -1069,28 +1098,35 @@ pub fn ridge_lines(pano: &Panorama, cam: &Camera) -> Vec<RidgeLine> {
     let mut out = Vec::new();
     for chain in done {
         let mut run: Vec<[f64; 2]> = Vec::new();
+        let mut world: Vec<[f64; 3]> = Vec::new();
         let mut dists: Vec<f64> = Vec::new();
-        let mut flush = |run: &mut Vec<[f64; 2]>, dists: &mut Vec<f64>| {
+        let mut flush = |run: &mut Vec<[f64; 2]>, world: &mut Vec<[f64; 3]>, dists: &mut Vec<f64>| {
             if run.len() >= RIDGE_MIN_POINTS {
                 dists.sort_by(f64::total_cmp);
                 out.push(RidgeLine {
                     pts: std::mem::take(run),
+                    world: std::mem::take(world),
                     dist_m: dists[dists.len() / 2],
                 });
             }
             run.clear();
+            world.clear();
             dists.clear();
         };
         for &(az, el, d) in &chain.pts {
-            match cam.enu_dir_to_pixel(&az_el_to_enu(az, el)) {
-                Some(px) if cam.in_frame(px) => {
+            let px = cam.enu_dir_to_pixel(&az_el_to_enu(az, el)).filter(|&p| cam.in_frame(p));
+            match (px, pano.ridge_world(&RidgePoint { az, el, d })) {
+                (Some(px), Some(w)) => {
                     run.push([round1(px[0]), round1(px[1])]);
+                    // ~0.1 m.
+                    let r6 = |v: f64| (v * 1e6).round() / 1e6;
+                    world.push([r6(w.lon), r6(w.lat), round1(w.alt)]);
                     dists.push(d);
                 }
-                _ => flush(&mut run, &mut dists),
+                _ => flush(&mut run, &mut world, &mut dists),
             }
         }
-        flush(&mut run, &mut dists);
+        flush(&mut run, &mut world, &mut dists);
     }
     out
 }
