@@ -9,6 +9,7 @@ use clap::Args as ClapArgs;
 use image::{imageops, Rgb, RgbImage};
 use monoplot::camera::{az_el, az_el_to_enu};
 use monoplot::horizon::{render_depth, skyline_row};
+use monoplot::ridgehint::ridge_lines;
 use monoplot::{Camera, HorizonOptions, Panorama};
 use std::path::PathBuf;
 use terrain::{RayCastOptions, Terrain};
@@ -38,6 +39,11 @@ pub struct Args {
     /// Output CSV of the hits: `id,u,v,lon,lat,height,slant` (rays that miss are left out).
     #[arg(long, requires = "cast_pixels")]
     cast_out: Option<PathBuf>,
+    /// Output JSON of the ridgelines the camera sees, as the web UI draws them:
+    /// `[{pts: [[x, y], …], world: [[lon, lat, alt], …], dist_m}]`. A line's `world` with a
+    /// stroke along the photo edge is a `solve --ridges` hint.
+    #[arg(long)]
+    ridges_out: Option<PathBuf>,
 }
 
 /// Ray-casts each pixel listed in `input` (`id,u,v` rows) to the terrain; writes the hits to `out`.
@@ -169,6 +175,14 @@ pub fn run(a: Args) -> Res<()> {
             &HorizonOptions::for_camera(&cam),
         )
     });
+    if let Some(out) = &a.ridges_out {
+        let lines: Vec<serde_json::Value> = ridge_lines(&pano, &cam)
+            .into_iter()
+            .map(|r| serde_json::json!({ "pts": r.pts, "world": r.world, "dist_m": r.dist_m.round() }))
+            .collect();
+        std::fs::write(out, serde_json::to_string(&lines)?)?;
+        println!("ridges: {} lines -> {}", lines.len(), out.display());
+    }
     let alpha = a.alpha.clamp(0.0, 1.0);
     let (mut model, t_depth) = timed(|| {
         if a.photo.is_some() && alpha == 0.0 {

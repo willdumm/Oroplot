@@ -8,7 +8,8 @@
 mod ops;
 mod store;
 
-pub use ops::{detect, ridge_lines, CameraJson, Core, RidgeLine, SourceConfig};
+pub use monoplot::ridgehint::{ridge_lines, RidgeLine};
+pub use ops::{detect, CameraJson, Core, SourceConfig};
 pub use store::{StoreSource, TilePool, TileStore};
 #[cfg(feature = "threads")]
 pub use wasm_bindgen_rayon::init_thread_pool;

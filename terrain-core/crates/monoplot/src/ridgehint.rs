@@ -10,12 +10,13 @@
 //! ridge's world points stay fixed, are re-projected at each solved pose, re-paired with the
 //! stroke and solved again (an ICP loop), until the pose stops moving.
 
-use crate::camera::Camera;
+use crate::camera::{az_el_to_enu, Camera};
 use crate::ctrl::{solve_ctrl, CtrlInput, CtrlOptions, CtrlResult};
 use crate::horizon::{Panorama, RidgePoint};
 use crate::solve::{ControlPoint, MapEllipse};
 use crate::MonoplotError;
 use geo_util::{EnuFrame, LonLatAlt};
+use std::f64::consts::TAU;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RidgeHintOptions {
@@ -236,4 +237,112 @@ mod tests {
         assert_eq!(pts.len(), 2);
         assert!(pts.iter().all(|p| p.map_ellipse.is_some()));
     }
+}
+
+/// A ridge crest as pixels: a ridgeline the web UI draws over the photo and lets the user
+/// drag (its `world` points become a [`RidgeHint`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RidgeLine {
+    pub pts: Vec<[f64; 2]>,
+    /// `[lon, lat, alt]` of each point (a near-ridge hint sends them back to the solver).
+    pub world: Vec<[f64; 3]>,
+    pub dist_m: f64,
+}
+
+/// Largest elevation-angle change (rad) between adjacent azimuth bins of one ridge.
+const RIDGE_MAX_DEL: f64 = 0.01;
+/// Largest distance ratio between adjacent azimuth bins of one ridge.
+const RIDGE_MAX_DIST_RATIO: f64 = 1.1;
+const RIDGE_MIN_POINTS: usize = 3;
+
+struct Chain {
+    pts: Vec<(f64, f64, f64)>, // (az, el, d)
+    last_bin: usize,
+}
+
+/// Chains the panorama's ridge points into polylines: points in adjacent
+/// azimuth bins join when their elevation angle and distance are close.
+/// Each chain is projected into the camera and split where it leaves the frame.
+pub fn ridge_lines(pano: &Panorama, cam: &Camera) -> Vec<RidgeLine> {
+    let step = TAU / pano.bins as f64;
+    let bin_of = |az: f64| ((az / step).round() as usize) % pano.bins;
+    let mut done: Vec<Chain> = Vec::new();
+    let mut active: Vec<Chain> = Vec::new();
+    let ridges = pano.ridges();
+    let mut i = 0;
+    while i < ridges.len() {
+        let bin = bin_of(ridges[i].az);
+        let mut j = i;
+        while j < ridges.len() && bin_of(ridges[j].az) == bin {
+            j += 1;
+        }
+        let (finished, mut keep): (Vec<Chain>, Vec<Chain>) = std::mem::take(&mut active)
+            .into_iter()
+            .partition(|c| c.last_bin + 1 < bin);
+        done.extend(finished);
+        let mut extended = vec![false; keep.len()];
+        let mut fresh = Vec::new();
+        for p in &ridges[i..j] {
+            let cost = |c: &Chain| {
+                let &(_, el, d) = c.pts.last().unwrap();
+                let ratio = (p.d / d).max(d / p.d);
+                ((p.el - el).abs() <= RIDGE_MAX_DEL && ratio <= RIDGE_MAX_DIST_RATIO)
+                    .then(|| (p.el - el).abs() / RIDGE_MAX_DEL + (ratio - 1.0) / 0.1)
+            };
+            let best = keep
+                .iter()
+                .enumerate()
+                .filter(|(k, c)| !extended[*k] && c.last_bin + 1 == bin)
+                .filter_map(|(k, c)| cost(c).map(|v| (k, v)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            match best {
+                Some((k, _)) => {
+                    keep[k].pts.push((p.az, p.el, p.d));
+                    keep[k].last_bin = bin;
+                    extended[k] = true;
+                }
+                None => fresh.push(Chain {
+                    pts: vec![(p.az, p.el, p.d)],
+                    last_bin: bin,
+                }),
+            }
+        }
+        keep.extend(fresh);
+        active = keep;
+        i = j;
+    }
+    done.extend(active);
+
+    let mut out = Vec::new();
+    for chain in done {
+        let mut run: Vec<[f64; 2]> = Vec::new();
+        let mut world: Vec<[f64; 3]> = Vec::new();
+        let mut dists: Vec<f64> = Vec::new();
+        let mut flush = |run: &mut Vec<[f64; 2]>, world: &mut Vec<[f64; 3]>, dists: &mut Vec<f64>| {
+            if run.len() >= RIDGE_MIN_POINTS {
+                dists.sort_by(f64::total_cmp);
+                out.push(RidgeLine {
+                    pts: std::mem::take(run),
+                    world: std::mem::take(world),
+                    dist_m: dists[dists.len() / 2],
+                });
+            }
+            run.clear();
+            world.clear();
+            dists.clear();
+        };
+        for &(az, el, d) in &chain.pts {
+            let px = cam.enu_dir_to_pixel(&az_el_to_enu(az, el)).filter(|&p| cam.in_frame(p));
+            match (px, pano.ridge_world(&RidgePoint { az, el, d })) {
+                (Some(px), Some(w)) => {
+                    run.push(px);
+                    world.push([w.lon, w.lat, w.alt]);
+                    dists.push(d);
+                }
+                _ => flush(&mut run, &mut world, &mut dists),
+            }
+        }
+        flush(&mut run, &mut world, &mut dists);
+    }
+    out
 }
