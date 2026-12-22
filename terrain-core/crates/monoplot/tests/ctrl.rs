@@ -8,8 +8,9 @@ use monoplot::ctrl::{
     information_at, observability, options_for, p2p_vertical, p3p, solve_ctrl, CtrlInput, CtrlOptions,
     HeightMode, Source,
 };
-use monoplot::horizon::{skyline_row, HorizonOptions, Panorama};
+use monoplot::horizon::{skyline_row, HorizonOptions, Panorama, RidgePoint};
 use monoplot::project::unproject;
+use monoplot::ridgehint::{ridge_control_points, ridge_samples, RidgeHintOptions, RidgeSample};
 use monoplot::solve::{solve, SolveInput};
 use monoplot::{
     Camera, ControlPoint, MapEllipse, Orientation, PosePrior, PoseSigma, PositionMode, Session,
@@ -535,3 +536,82 @@ fn map_ellipse_covariance_follows_the_bearing() {
     assert!((w.sigma_across_m - 10f64.hypot(30.0)).abs() < 1e-9);
 }
 
+
+/// The panorama at `cam` and its ridge runs within 12 km.
+fn ridge_runs_at(cam: &Camera) -> (Panorama, Vec<Vec<RidgePoint>>) {
+    let pano = Panorama::render(&range(), cam.position, cam.refraction_k, &HorizonOptions::for_camera(cam));
+    let runs = pano.ridge_runs(12_000.0, 0.08, 8.0 / cam.intrinsics.fy, 5);
+    (pano, runs)
+}
+
+/// Near-ridge hints from a prior 300 m off: each ridge drawn at the prior is dragged onto
+/// the photo edge nearest it in the image (as a user would). The ridge's world points stay
+/// fixed; at each solved pose they are projected again and re-paired with the stroke by
+/// column (ICP), and the solve with them and the skyline converges near the truth.
+#[test]
+fn ridge_hints_pull_an_offset_prior_back() {
+    let t = range();
+    let prior = prior_at([300.0, -200.0, 0.0], [1.0, 0.5, 0.0]);
+    let (tp, truns) = ridge_runs_at(&truth());
+    let edges: Vec<Vec<RidgeSample>> = truns
+        .iter()
+        .map(|r| ridge_samples(&truth(), &tp, r))
+        .filter(|s| s.len() >= 5)
+        .collect();
+    let (pano, runs) = ridge_runs_at(&prior);
+    // The drag: each drawn run with the edge nearest it (mean |dy| over shared columns).
+    let mut hints: Vec<(&Vec<RidgePoint>, Vec<[f64; 2]>)> = Vec::new();
+    for run in &runs {
+        let d = ridge_samples(&prior, &pano, run);
+        let fit = |e: &Vec<RidgeSample>| {
+            let dys: Vec<f64> = d
+                .iter()
+                .filter_map(|s| {
+                    e.iter()
+                        .filter(|q| (q.px[0] - s.px[0]).abs() < 6.0)
+                        .map(|q| (q.px[1] - s.px[1]).abs())
+                        .min_by(f64::total_cmp)
+                })
+                .collect();
+            (dys.len() >= 3).then(|| dys.iter().sum::<f64>() / dys.len() as f64)
+        };
+        if let Some((e, _)) = edges
+            .iter()
+            .filter_map(|e| fit(e).map(|f| (e, f)))
+            .filter(|&(_, f)| f < 60.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            hints.push((run, e.iter().map(|s| s.px).collect()));
+        }
+    }
+    let sky = skyline();
+    let (h, so) = (HorizonOptions::default(), SolveOptions::default());
+    let opts = CtrlOptions {
+        height: HeightMode::Ground,
+        ..CtrlOptions::default()
+    };
+    let mut sky_only = input(&prior, &[], &sky, &h, &so, &t);
+    sky_only.sigma.horizontal_m = 1000.0;
+    let e0 = solve_ctrl(&sky_only, &opts).map(|r| errors(&r.solved.camera, &truth()));
+    println!("{} hints; skyline only {e0:?}", hints.len());
+    let mut cam = prior.clone();
+    let mut e = errors(&cam, &truth());
+    for it in 0..5 {
+        let control: Vec<ControlPoint> = hints
+            .iter()
+            .flat_map(|(run, stroke)| {
+                ridge_control_points(&ridge_samples(&cam, &pano, run), stroke, &RidgeHintOptions::default())
+            })
+            .collect();
+        let starts = [cam.clone()];
+        let mut with = input(&prior, &control, &sky, &h, &so, &t);
+        with.sigma.horizontal_m = 1000.0;
+        with.starts = &starts;
+        let r = solve_ctrl(&with, &opts).unwrap();
+        cam = r.solved.camera.clone();
+        e = errors(&cam, &truth());
+        println!("it {it}: {} points, {e:?}, weakest {:.1} m", control.len(), r.weakest.sigma_m);
+    }
+    assert!(hints.len() >= 2);
+    assert!(e.0 < 15.0, "{e:?}");
+}

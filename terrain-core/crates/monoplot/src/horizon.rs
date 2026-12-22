@@ -263,6 +263,70 @@ impl Panorama {
             .collect()
     }
 
+    /// Ridge points nearer than `dmax` (m), linked across adjacent azimuth bins into runs, one
+    /// silhouette edge each, in azimuth order. A point continues a run into the next bin with
+    /// the point there whose distance is within the fraction `max_rel_d` and whose elevation
+    /// is closest, within `max_del` (radians). Runs of fewer than `min_points` are dropped.
+    pub fn ridge_runs(&self, dmax: f64, max_rel_d: f64, max_del: f64, min_points: usize) -> Vec<Vec<RidgePoint>> {
+        let near: Vec<Vec<HorizonStep>> = self
+            .ridges
+            .iter()
+            .map(|r| r.iter().copied().filter(|s| (s.d as f64) < dmax).collect())
+            .collect();
+        // Bins cover the full circle (empty outside a sector), so runs may cross north.
+        let next_bin = |b: usize| (b + 1) % self.bins;
+        // next[b][k]: the index in bin b + 1 that point k of bin b continues to.
+        let mut next: Vec<Vec<Option<usize>>> = near.iter().map(|r| vec![None; r.len()]).collect();
+        let mut has_prev: Vec<Vec<bool>> = near.iter().map(|r| vec![false; r.len()]).collect();
+        for b in 0..self.bins {
+            let nb = next_bin(b);
+            for (k, p) in near[b].iter().enumerate() {
+                let best = near[nb]
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| !has_prev[nb][j])
+                    .filter(|(_, q)| ((q.d / p.d) as f64 - 1.0).abs() < max_rel_d)
+                    .map(|(j, q)| (j, ((q.el - p.el) as f64).abs()))
+                    .filter(|&(_, de)| de < max_del)
+                    .min_by(|x, y| x.1.total_cmp(&y.1));
+                if let Some((j, _)) = best {
+                    next[b][k] = Some(j);
+                    has_prev[nb][j] = true;
+                }
+            }
+        }
+        let mut runs = Vec::new();
+        for b in 0..self.bins {
+            for k in 0..near[b].len() {
+                if has_prev[b][k] {
+                    continue;
+                }
+                let mut run = Vec::new();
+                let (mut bb, mut kk) = (b, k);
+                loop {
+                    let s = near[bb][kk];
+                    run.push(RidgePoint { az: self.bin_azimuth(bb), el: s.el as f64, d: s.d as f64 });
+                    match next[bb][kk] {
+                        Some(j) => (bb, kk) = (next_bin(bb), j),
+                        None => break,
+                    }
+                }
+                if run.len() >= min_points {
+                    runs.push(run);
+                }
+            }
+        }
+        runs
+    }
+
+    /// The terrain point a ridge point sees: its ground distance along its azimuth, at the
+    /// height of the sight line there.
+    pub fn ridge_world(&self, p: &RidgePoint) -> Option<LonLatAlt> {
+        let (lon, lat) = self.sphere.destination(p.az, p.d);
+        let alt = self.sphere.ray_height(p.az, p.el, p.d)?;
+        Some(LonLatAlt::new(lon, lat, alt))
+    }
+
     /// Highest elevation angle of terrain nearer than ground distance `d` along `az`.
     pub fn max_el_before(&self, az: f64, d: f64) -> Option<f64> {
         let p = &self.profiles[self.nearest_bin(az)];

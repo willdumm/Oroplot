@@ -1,0 +1,162 @@
+//! Near-ridge hints: a ridgeline drawn over the photo (one run of [`Panorama::ridge_runs`] at
+//! the current pose) dragged onto the edge the photo shows. Each stroke sample becomes a
+//! control point paired with the ridge sample in the same image column; its map uncertainty
+//! is an ellipse long along the ridge (the pairing is only as good as the current pose, and a
+//! silhouette slides along its crest) and short across it, so [`crate::ctrl::solve_ctrl`]
+//! takes from it the across-ridge information only.
+
+use crate::camera::Camera;
+use crate::horizon::{Panorama, RidgePoint};
+use crate::solve::{ControlPoint, MapEllipse};
+use geo_util::{EnuFrame, LonLatAlt};
+
+#[derive(Debug, Clone, Copy)]
+pub struct RidgeHintOptions {
+    /// Map σ (m) along the ridge.
+    pub sigma_along_m: f64,
+    /// Map σ (m) across the ridge: how far the silhouette of a rounded crest moves.
+    pub sigma_across_m: f64,
+    /// Image spacing (px) of the control points along the stroke.
+    pub spacing_px: f64,
+}
+
+impl Default for RidgeHintOptions {
+    fn default() -> Self {
+        Self {
+            sigma_along_m: 300.0,
+            sigma_across_m: 30.0,
+            spacing_px: 40.0,
+        }
+    }
+}
+
+/// A ridge point as `cam` sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RidgeSample {
+    pub px: [f64; 2],
+    pub world: LonLatAlt,
+    /// Map bearing (°, clockwise from north) of the ridge here.
+    pub bearing_deg: f64,
+}
+
+/// The points of a ridge run that `cam` sees in frame, with their pixels, world positions
+/// and the ridge's map bearing (from the neighbouring points).
+pub fn ridge_samples(cam: &Camera, pano: &Panorama, run: &[RidgePoint]) -> Vec<RidgeSample> {
+    let world: Vec<LonLatAlt> = run.iter().filter_map(|p| pano.ridge_world(p)).collect();
+    (0..world.len())
+        .filter_map(|i| {
+            let px = cam.project(world[i]).filter(|&p| cam.in_frame(p))?;
+            let (a, b) = (world[i.saturating_sub(1)], world[(i + 1).min(world.len() - 1)]);
+            let v = EnuFrame::new(a).geodetic_to_enu(b);
+            (v.x != 0.0 || v.y != 0.0).then(|| RidgeSample {
+                px,
+                world: world[i],
+                bearing_deg: v.x.atan2(v.y).to_degrees(),
+            })
+        })
+        .collect()
+}
+
+/// Control points from a photo `stroke` (a polyline along the edge the photo shows) paired
+/// with ridge `samples` (in run order): one every [`RidgeHintOptions::spacing_px`] along the
+/// stroke, paired with the ridge interpolated to the same image column; stroke samples
+/// outside the ridge's columns are skipped.
+pub fn ridge_control_points(
+    samples: &[RidgeSample],
+    stroke: &[[f64; 2]],
+    opts: &RidgeHintOptions,
+) -> Vec<ControlPoint> {
+    resample(stroke, opts.spacing_px)
+        .into_iter()
+        .filter_map(|px| {
+            let (world, bearing_deg) = ridge_at_column(samples, px[0])?;
+            Some(ControlPoint {
+                px,
+                world,
+                map_sigma_m: 0.0,
+                map_ellipse: Some(MapEllipse {
+                    sigma_along_m: opts.sigma_along_m,
+                    sigma_across_m: opts.sigma_across_m,
+                    bearing_deg,
+                }),
+            })
+        })
+        .collect()
+}
+
+/// Points every `step` px along a polyline, from its start (its end included when a step
+/// lands short of it by more than half).
+fn resample(line: &[[f64; 2]], step: f64) -> Vec<[f64; 2]> {
+    let Some(&first) = line.first() else {
+        return Vec::new();
+    };
+    let mut out = vec![first];
+    let mut since = 0.0;
+    for w in line.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let mut t = step - since;
+        while t <= len {
+            let f = t / len;
+            out.push([a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])]);
+            t += step;
+        }
+        since = (since + len) % step;
+    }
+    let last = line[line.len() - 1];
+    if since > 0.5 * step && out.last() != Some(&last) {
+        out.push(last);
+    }
+    out
+}
+
+/// The ridge's world point and bearing at image column `x`, interpolated between the two
+/// samples around it (the first such segment in run order).
+fn ridge_at_column(samples: &[RidgeSample], x: f64) -> Option<(LonLatAlt, f64)> {
+    samples.windows(2).find_map(|w| {
+        let (a, b) = (&w[0], &w[1]);
+        let (x0, x1) = (a.px[0], b.px[0]);
+        if (x - x0) * (x - x1) > 0.0 || x0 == x1 {
+            return None;
+        }
+        let f = (x - x0) / (x1 - x0);
+        let lerp = |p: f64, q: f64| p + f * (q - p);
+        let world = LonLatAlt::new(
+            lerp(a.world.lon, b.world.lon),
+            lerp(a.world.lat, b.world.lat),
+            lerp(a.world.alt, b.world.alt),
+        );
+        let db = (b.bearing_deg - a.bearing_deg + 540.0).rem_euclid(360.0) - 180.0;
+        Some((world, (a.bearing_deg + f * db).rem_euclid(360.0)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resample_spaces_points_along_the_line() {
+        let p = resample(&[[0.0, 0.0], [25.0, 0.0], [25.0, 32.0]], 10.0);
+        assert_eq!(p.len(), 7, "{p:?}");
+        assert_eq!(p[3], [25.0, 5.0]);
+        assert_eq!(p[6], [25.0, 32.0]);
+    }
+
+    #[test]
+    fn ridge_is_interpolated_by_column() {
+        let s = |x: f64, lon: f64, bearing_deg: f64| RidgeSample {
+            px: [x, 100.0],
+            world: LonLatAlt::new(lon, 46.0, 1000.0),
+            bearing_deg,
+        };
+        let samples = [s(100.0, 8.0, 350.0), s(200.0, 8.1, 10.0)];
+        let (w, b) = ridge_at_column(&samples, 150.0).unwrap();
+        assert!((w.lon - 8.05).abs() < 1e-12);
+        assert!(b.min(360.0 - b) < 1e-9, "{b}");
+        assert!(ridge_at_column(&samples, 250.0).is_none());
+        let pts = ridge_control_points(&samples, &[[90.0, 120.0], [210.0, 120.0]], &RidgeHintOptions::default());
+        assert_eq!(pts.len(), 2);
+        assert!(pts.iter().all(|p| p.map_ellipse.is_some()));
+    }
+}

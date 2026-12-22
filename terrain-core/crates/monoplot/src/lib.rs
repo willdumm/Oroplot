@@ -12,6 +12,7 @@ pub mod lm;
 pub mod location;
 mod par;
 pub mod project;
+pub mod ridgehint;
 pub mod session;
 pub mod skyline_fast;
 pub mod solve;
