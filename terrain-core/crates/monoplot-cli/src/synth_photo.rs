@@ -88,6 +88,7 @@ pub fn run(a: Args) -> Res<()> {
                         lat: p.lat,
                         alt: p.alt,
                         map_sigma_m: 0.0,
+                        map_ellipse: None,
                     });
                 }
             }

@@ -443,13 +443,14 @@ const MAX_EXTRA_MAP_SIGMA_M: f64 = 1000.0;
 /// The largest factor [`CtrlOptions::balance_skyline`] scales the skyline σ by.
 const MAX_SKYLINE_SCALE: f64 = 64.0;
 
-/// A control point with its map σ and its neighbours on the terrain, [`MAP_STEP_M`] east
+/// A control point with its map covariance and its neighbours on the terrain, [`MAP_STEP_M`] east
 /// and north.
 #[derive(Debug, Clone, Copy)]
 struct MapPoint {
     point: ControlPoint,
-    /// σ (m) of the map position: the point's own, or the solve's default.
-    sigma_m: f64,
+    /// Covariance (m², east and north) of the map position: the point's own, or the
+    /// solve's default σ on both axes.
+    cov: Matrix2<f64>,
     neighbours: [LonLatAlt; 2],
 }
 
@@ -465,14 +466,9 @@ impl MapPoint {
             };
             LonLatAlt::new(q.lon, q.lat, point.world.alt + dh)
         });
-        let sigma_m = if point.map_sigma_m > 0.0 {
-            point.map_sigma_m
-        } else {
-            default_sigma_m
-        };
         Self {
             point,
-            sigma_m,
+            cov: point.map_cov_en(default_sigma_m),
             neighbours,
         }
     }
@@ -498,16 +494,27 @@ impl MapPoint {
         Some((d, j))
     }
 
-    /// The pixel covariance σ_px² I + σ_map² J Jᵀ of a residual with derivative `j`.
+    /// Whether the map position is exact (no map covariance).
+    fn exact(&self) -> bool {
+        self.cov == Matrix2::zeros()
+    }
+
+    /// Adds `extra_m` in quadrature to the map σ on both axes.
+    fn widen(&mut self, extra_m: f64) {
+        self.cov += Matrix2::identity() * extra_m * extra_m;
+    }
+
+    /// The pixel covariance σ_px² I + J (Σ_map + σ_extra² I) Jᵀ of a residual with
+    /// derivative `j`.
     fn pixel_cov(&self, j: &Matrix2<f64>, pixel_sigma: f64, extra_sigma_m: f64) -> Matrix2<f64> {
-        let s2 = self.sigma_m.powi(2) + extra_sigma_m.powi(2);
-        Matrix2::identity() * pixel_sigma * pixel_sigma + j * j.transpose() * s2
+        let map = self.cov + Matrix2::identity() * extra_sigma_m * extra_sigma_m;
+        Matrix2::identity() * pixel_sigma * pixel_sigma + j * map * j.transpose()
     }
 
     /// The matrix that whitens this point's pixel residual as seen from `cam`.
     fn whitener(&self, cam: &Camera, pixel_sigma: f64) -> Matrix2<f64> {
         let iso = Matrix2::identity() / pixel_sigma;
-        if self.sigma_m <= 0.0 {
+        if self.exact() {
             return iso;
         }
         let Some((_, j)) = self.residual(cam) else {
@@ -526,7 +533,7 @@ impl MapPoint {
             return f64::INFINITY;
         };
         let d = Vector2::new(p[0] - self.point.px[0], p[1] - self.point.px[1]);
-        if self.sigma_m <= 0.0 {
+        if self.exact() {
             return d.norm();
         }
         (self.whitener(cam, pixel_sigma) * d).norm() * pixel_sigma
@@ -1900,13 +1907,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
             let control: Vec<ControlPoint> = input
                 .control
                 .iter()
-                .map(|c| {
-                    let own = if c.map_sigma_m > 0.0 { c.map_sigma_m } else { opts.map_sigma_m };
-                    ControlPoint {
-                        map_sigma_m: own.hypot(extra),
-                        ..*c
-                    }
-                })
+                .map(|c| c.widened(extra, opts.map_sigma_m))
                 .collect();
             let mut r = solve_ctrl(
                 &CtrlInput {
@@ -1943,7 +1944,7 @@ pub fn solve_ctrl(input: &CtrlInput<'_>, opts: &CtrlOptions) -> Result<CtrlResul
     };
     let (best, pano) = if extra > 0.0 {
         for c in &mut solver.control {
-            c.sigma_m = c.sigma_m.hypot(extra);
+            c.widen(extra);
         }
         let h = Hypothesis {
             camera: best.camera.clone(),
@@ -2143,6 +2144,7 @@ pub fn suggest_point(
                 px,
                 world,
                 map_sigma_m,
+                map_ellipse: None,
             };
             let whiten = MapPoint::new(terrain, point, map_sigma_m).whitener(cam, pixel_sigma);
             let f = |x: &DVector<f64>| {
@@ -2220,6 +2222,7 @@ mod tests {
                     px,
                     world,
                     map_sigma_m: 20.0,
+                    map_ellipse: None,
                 };
                 (point, MapPoint::new(&t, point, 0.0).whitener(&reference, 2.0))
             })
@@ -2299,6 +2302,7 @@ mod tests {
                     px: cam.project(world).unwrap(),
                     world,
                     map_sigma_m: 0.0,
+                    map_ellipse: None,
                 };
                 exact.push(MapPoint::new(&t, point, 0.0));
                 let a = (4 * i + k) as f64 * 2.4;
@@ -2338,6 +2342,7 @@ mod tests {
                     px: truth.project(world)?,
                     world,
                     map_sigma_m: 0.0,
+                    map_ellipse: None,
                 })
             })
             .collect();

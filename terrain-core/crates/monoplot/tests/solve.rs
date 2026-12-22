@@ -52,6 +52,7 @@ fn control_points(cam: &Camera, n_cols: usize, n_rows: usize) -> Vec<ControlPoin
                     px,
                     world,
                     map_sigma_m: 0.0,
+                    map_ellipse: None,
                 });
             }
         }
@@ -321,6 +322,7 @@ fn session_skyline_then_interactive_refine() {
             lat: c.world.lat,
             alt: c.world.alt,
             map_sigma_m: 0.0,
+            map_ellipse: None,
         };
         let start = Instant::now();
         session.refine(&[corr]).unwrap();
@@ -374,6 +376,7 @@ fn session_model_pixel_and_map_correspondences() {
         lon: c.world.lon,
         lat: c.world.lat,
         map_sigma_m: 0.0,
+        map_ellipse: None,
     });
     session.refine(&corrs).unwrap();
     let sol = session.solution().unwrap();

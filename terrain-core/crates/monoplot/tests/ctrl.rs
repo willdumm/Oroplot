@@ -12,7 +12,7 @@ use monoplot::horizon::{skyline_row, HorizonOptions, Panorama};
 use monoplot::project::unproject;
 use monoplot::solve::{solve, SolveInput};
 use monoplot::{
-    Camera, ControlPoint, Orientation, PosePrior, PoseSigma, PositionMode, Session,
+    Camera, ControlPoint, MapEllipse, Orientation, PosePrior, PoseSigma, PositionMode, Session,
     SessionOptions, SolveOptions,
 };
 use nalgebra::{Matrix3, Vector3};
@@ -55,6 +55,7 @@ fn points(at: &[(f64, f64)]) -> Vec<ControlPoint> {
                 px,
                 world,
                 map_sigma_m: 0.0,
+                map_ellipse: None,
             })
         })
         .collect()
@@ -247,6 +248,7 @@ fn two_points_next_to_the_camera_recover_the_position() {
                 px: cam.project(world)?,
                 world,
                 map_sigma_m: 0.0,
+                map_ellipse: None,
             })
         })
         .collect();
@@ -339,6 +341,7 @@ fn session_keeps_the_old_solve_by_default() {
             lat: c.world.lat,
             alt: c.world.alt,
             map_sigma_m: c.map_sigma_m,
+            map_ellipse: None,
         })
         .collect();
     let session = |ctrl: Option<CtrlOptions>| {
@@ -455,3 +458,80 @@ fn map_sigma_estimate_leaves_a_blunder_out() {
     assert!(!r.solved.quality.inliers[0]);
     assert!(dh < 60.0, "{dh} m");
 }
+
+/// Eight points each moved 100 m on the map, each along its own bearing, as a point paired
+/// with the wrong sample along a ridge is. With a round 5 m map σ the moves bias the pose;
+/// with a map ellipse long along each point's move (the ridge) and 5 m across it, the
+/// solve takes only the across-ridge information and recovers the pose.
+#[test]
+fn map_ellipse_discounts_moves_along_the_ridge() {
+    let t = range();
+    let exact = points(&[
+        (150.0, 100.0),
+        (350.0, 200.0),
+        (550.0, 250.0),
+        (750.0, 200.0),
+        (950.0, 130.0),
+        (1150.0, 70.0),
+        (1300.0, 40.0),
+        (1300.0, 100.0),
+    ]);
+    assert_eq!(exact.len(), 8);
+    let moved = |ellipse: bool| -> Vec<ControlPoint> {
+        exact
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let bearing = i as f64 * 137.5;
+                let (s, co) = bearing.to_radians().sin_cos();
+                let q = geo_util::EnuFrame::new(c.world).enu_to_geodetic(&Vector3::new(100.0 * s, 100.0 * co, 0.0));
+                let world = geo_util::LonLatAlt::new(q.lon, q.lat, t.elevation(q.lon, q.lat).unwrap());
+                let map_ellipse = ellipse.then_some(MapEllipse {
+                    sigma_along_m: 200.0,
+                    sigma_across_m: 5.0,
+                    bearing_deg: bearing,
+                });
+                ControlPoint { world, map_sigma_m: 5.0, map_ellipse, ..*c }
+            })
+            .collect()
+    };
+    let prior = prior_at([150.0, -100.0, 0.0], [5.0, 1.0, 0.0]);
+    let (h, so) = (HorizonOptions::default(), SolveOptions::default());
+    let opts = CtrlOptions {
+        height: HeightMode::Unknown,
+        estimate_map_sigma: false,
+        ..CtrlOptions::default()
+    };
+    let solve_with = |ellipse: bool| {
+        let control = moved(ellipse);
+        let r = solve_ctrl(&input(&prior, &control, &[], &h, &so, &t), &opts).unwrap();
+        let e = errors(&r.solved.camera, &truth());
+        println!("ellipse {ellipse}: {e:?}, weakest {:.1} m, inliers {:?}", r.weakest.sigma_m, r.solved.quality.inliers);
+        (e, r.weakest.sigma_m)
+    };
+    let ((round_dh, _, _), _) = solve_with(false);
+    let ((dh, dz, dor), sigma) = solve_with(true);
+    assert!(round_dh > 200.0, "round {round_dh} m");
+    // Within the solve's own σ (the points, 2-6 km away, fix the position only to tens of
+    // metres once the along-ridge information is discounted).
+    assert!(dh < 2.0 * sigma && dh < 0.25 * round_dh, "{dh} m, σ {sigma} m, round {round_dh} m");
+    assert!(dz < 5.0 && dor < 0.5, "{dz} m, {dor}°");
+}
+
+#[test]
+fn map_ellipse_covariance_follows_the_bearing() {
+    let e = MapEllipse {
+        sigma_along_m: 200.0,
+        sigma_across_m: 10.0,
+        bearing_deg: 90.0,
+    };
+    let c = e.cov_en();
+    assert!((c[(0, 0)] - 40000.0).abs() < 1e-6 && (c[(1, 1)] - 100.0).abs() < 1e-6 && c[(0, 1)].abs() < 1e-6);
+    let c = MapEllipse { bearing_deg: 45.0, ..e }.cov_en();
+    assert!((c[(0, 1)] - 0.5 * (40000.0 - 100.0)).abs() < 1e-6, "{c}");
+    let p = ControlPoint { map_ellipse: Some(e), ..points(&[(950.0, 130.0)])[0] };
+    assert_eq!(p.map_sigma_max_m(), 200.0);
+    let w = p.widened(30.0, 0.0).map_ellipse.unwrap();
+    assert!((w.sigma_across_m - 10f64.hypot(30.0)).abs() < 1e-9);
+}
+

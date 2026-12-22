@@ -14,7 +14,7 @@ use crate::horizon::Panorama;
 use crate::lm::{self, huber, LmOptions};
 use crate::yaw_fft;
 use geo_util::{EnuFrame, LonLatAlt, VerticalDatum};
-use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
+use nalgebra::{DMatrix, DVector, Matrix2, Matrix3, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
@@ -64,6 +64,9 @@ pub enum Correspondence {
         /// See [`ControlPoint::map_sigma_m`].
         #[serde(default)]
         map_sigma_m: f64,
+        /// See [`ControlPoint::map_ellipse`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        map_ellipse: Option<MapEllipse>,
     },
     /// A photo pixel matched to a feature of known height (DEM datum).
     PixelToLonLatAlt {
@@ -74,6 +77,9 @@ pub enum Correspondence {
         /// See [`ControlPoint::map_sigma_m`].
         #[serde(default)]
         map_sigma_m: f64,
+        /// See [`ControlPoint::map_ellipse`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        map_ellipse: Option<MapEllipse>,
     },
     /// A photo pixel aligned with a pixel of a rendered model overlay.
     PixelToModelPixel {
@@ -92,6 +98,77 @@ pub struct ControlPoint {
     /// 0 for an exact point, or to take [`crate::ctrl::CtrlOptions::map_sigma_m`].
     #[serde(default)]
     pub map_sigma_m: f64,
+    /// An elongated map uncertainty in place of [`ControlPoint::map_sigma_m`]: a point
+    /// sampled from a ridge whose silhouette the photo shows is known well across the
+    /// ridge and poorly along it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_ellipse: Option<MapEllipse>,
+}
+
+/// A horizontal map uncertainty with σ `sigma_along_m` along the bearing `bearing_deg`
+/// (clockwise from north) and `sigma_across_m` across it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapEllipse {
+    pub sigma_along_m: f64,
+    pub sigma_across_m: f64,
+    pub bearing_deg: f64,
+}
+
+impl MapEllipse {
+    /// The covariance (m²) in east, north.
+    pub fn cov_en(&self) -> Matrix2<f64> {
+        let (s, c) = self.bearing_deg.to_radians().sin_cos();
+        let along = Vector2::new(s, c);
+        let across = Vector2::new(c, -s);
+        along * along.transpose() * self.sigma_along_m.powi(2)
+            + across * across.transpose() * self.sigma_across_m.powi(2)
+    }
+
+    /// This ellipse with `extra_m` added in quadrature to both axes.
+    pub fn widened(&self, extra_m: f64) -> Self {
+        Self {
+            sigma_along_m: self.sigma_along_m.hypot(extra_m),
+            sigma_across_m: self.sigma_across_m.hypot(extra_m),
+            ..*self
+        }
+    }
+}
+
+impl ControlPoint {
+    /// An exact point, or one that takes the solve's default map σ.
+    pub fn new(px: [f64; 2], world: LonLatAlt) -> Self {
+        Self { px, world, map_sigma_m: 0.0, map_ellipse: None }
+    }
+
+    /// The map covariance (m², east and north): the ellipse's, else `map_sigma_m`
+    /// (or `default_sigma_m` when that is 0) on both axes.
+    pub fn map_cov_en(&self, default_sigma_m: f64) -> Matrix2<f64> {
+        match self.map_ellipse {
+            Some(e) => e.cov_en(),
+            None => {
+                let s = if self.map_sigma_m > 0.0 { self.map_sigma_m } else { default_sigma_m };
+                Matrix2::identity() * s * s
+            }
+        }
+    }
+
+    /// The largest map σ (m) over horizontal directions, for code that takes one σ.
+    pub fn map_sigma_max_m(&self) -> f64 {
+        self.map_ellipse
+            .map_or(self.map_sigma_m, |e| e.sigma_along_m.max(e.sigma_across_m))
+    }
+
+    /// This point with `extra_m` added in quadrature to its map σ (`default_sigma_m` when
+    /// it has none of its own).
+    pub fn widened(&self, extra_m: f64, default_sigma_m: f64) -> Self {
+        match self.map_ellipse {
+            Some(e) => Self { map_ellipse: Some(e.widened(extra_m)), ..*self },
+            None => {
+                let own = if self.map_sigma_m > 0.0 { self.map_sigma_m } else { default_sigma_m };
+                Self { map_sigma_m: own.hypot(extra_m), ..*self }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

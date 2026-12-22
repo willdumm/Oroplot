@@ -22,7 +22,7 @@ pub use horizon::{HorizonOptions, Panorama, RidgePoint};
 pub use project::{LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun, Visibility};
 pub use session::{Session, SessionOptions};
 pub use solve::{
-    ControlPoint, Correspondence, PosePrior, PoseSigma, PositionMode, SolveOptions, SolveQuality,
+    ControlPoint, Correspondence, MapEllipse, PosePrior, PoseSigma, PositionMode, SolveOptions, SolveQuality,
     SolvedCamera,
 };
 

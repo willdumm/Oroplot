@@ -11,7 +11,7 @@ use monoplot::camera::{az_el_to_enu, Camera, Intrinsics, Orientation};
 use monoplot::horizon::{self, skyline_row};
 use monoplot::project::{project_line, project_point, unproject, Occlusion, ProjectOptions};
 use monoplot::{
-    Correspondence, HorizonOptions, LineOptions, Panorama, PosePrior, PoseSigma, Session,
+    Correspondence, HorizonOptions, LineOptions, MapEllipse, Panorama, PosePrior, PoseSigma, Session,
     SessionOptions, Visibility,
 };
 use serde::{Deserialize, Serialize};
@@ -356,6 +356,10 @@ impl Core {
             /// for an exact point.
             #[serde(default)]
             map_sigma_m: f64,
+            /// An elongated map uncertainty (a point sampled from a ridge), in place of
+            /// `map_sigma_m`.
+            #[serde(default)]
+            map_ellipse: Option<MapEllipse>,
         }
         let prior_json: CameraJson = parse(&args["prior"])?;
         // The photo's own GPS fix (EXIF), when it has one: a soft prior on the ranking of the
@@ -411,12 +415,14 @@ impl Core {
                     lat: c.lat,
                     alt,
                     map_sigma_m: c.map_sigma_m,
+                    map_ellipse: c.map_ellipse,
                 },
                 None => Correspondence::PixelToLonLat {
                     px: c.px,
                     lon: c.lon,
                     lat: c.lat,
                     map_sigma_m: c.map_sigma_m,
+                    map_ellipse: c.map_ellipse,
                 },
             })
             .collect();

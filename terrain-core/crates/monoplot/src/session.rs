@@ -225,7 +225,13 @@ impl Session {
 
     fn resolve(&self, c: &Correspondence) -> Result<ControlPoint, MonoplotError> {
         match *c {
-            Correspondence::PixelToLonLat { px, lon, lat, map_sigma_m } => {
+            Correspondence::PixelToLonLat {
+                px,
+                lon,
+                lat,
+                map_sigma_m,
+                map_ellipse,
+            } => {
                 let alt = self
                     .terrain
                     .elevation(lon, lat)
@@ -234,6 +240,7 @@ impl Session {
                     px,
                     world: LonLatAlt::new(lon, lat, alt),
                     map_sigma_m,
+                    map_ellipse,
                 })
             }
             Correspondence::PixelToLonLatAlt {
@@ -242,10 +249,12 @@ impl Session {
                 lat,
                 alt,
                 map_sigma_m,
+                map_ellipse,
             } => Ok(ControlPoint {
                 px,
                 world: LonLatAlt::new(lon, lat, alt),
                 map_sigma_m,
+                map_ellipse,
             }),
             Correspondence::PixelToModelPixel {
                 photo_px,
@@ -263,6 +272,7 @@ impl Session {
                     px: photo_px,
                     world,
                     map_sigma_m: 0.0,
+                    map_ellipse: None,
                 })
             }
         }
@@ -455,7 +465,7 @@ impl Session {
             .filter_map(|c| self.resolve(c).ok())
             .map(|p| {
                 let d = cam.apparent_enu(p.world).norm();
-                let (su, sv) = ctrl1::point_sigma(&opts, p.map_sigma_m, cam.intrinsics.fy, d);
+                let (su, sv) = ctrl1::point_sigma(&opts, p.map_sigma_max_m(), cam.intrinsics.fy, d);
                 let e = cam.project(p.world).map_or(f64::INFINITY, |q| (q[0] - p.px[0]).hypot(q[1] - p.px[1]));
                 (e, su.max(sv))
             })

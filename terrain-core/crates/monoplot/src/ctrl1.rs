@@ -508,11 +508,11 @@ impl<'a> Lv<'a> {
                 .collect();
             r.extend(self.orientation_prior(&o));
             let d = self.to_anchor(s.en, z).norm();
-            let (su, sv) = point_sigma(opts, i.points[0].map_sigma_m, f, d);
+            let (su, sv) = point_sigma(opts, i.points[0].map_sigma_max_m(), f, d);
             r.extend([cauchy(s.uv[0] / su, 3.0), cauchy(s.uv[1] / sv, 3.0)]);
             match (self.second_misfit(&o, s.en, z), self.cx.second()) {
                 (Some((e, d)), Some(c)) => {
-                    let (su, sv) = point_sigma(opts, c.map_sigma_m, f, d);
+                    let (su, sv) = point_sigma(opts, c.map_sigma_max_m(), f, d);
                     r.extend([cauchy(e[0] / su, 3.0), cauchy(e[1] / sv, 3.0)]);
                 }
                 _ => r.extend([0.0; 2]),
@@ -629,7 +629,7 @@ fn joint(
             Some(p) => {
                 let (dx, dy) = (p[0] - c.px[0], p[1] - c.px[1]);
                 let d = cam.apparent_enu(c.world).norm();
-                let (su, sv) = point_sigma(opts, c.map_sigma_m, i.prior.intrinsics.fy, d);
+                let (su, sv) = point_sigma(opts, c.map_sigma_max_m(), i.prior.intrinsics.fy, d);
                 j.point_px = j.point_px.max(dx.hypot(dy));
                 let q = (dx / su).powi(2) + (dy / sv).powi(2);
                 // Student-t in two dimensions: quadratic for small errors, capped growth.
@@ -1078,7 +1078,7 @@ mod tests {
             .find(|w| cam.project(*w).is_some_and(|p| cam.in_frame(p)) && occlusion_px(&t, &cam, *w, 0.0) == 0.0)
             .unwrap();
         let px = cam.project(world).unwrap();
-        (t, cam, sky, ControlPoint { px, world, map_sigma_m: 0.0 })
+        (t, cam, sky, ControlPoint::new(px, world))
     }
 
     fn quick() -> Ctrl1Options {
@@ -1146,7 +1146,7 @@ mod tests {
         .unwrap();
         s.set_skyline(sky);
         let w = p.world;
-        s.add_correspondences(&[Correspondence::PixelToLonLatAlt { px: p.px, lon: w.lon, lat: w.lat, alt: w.alt, map_sigma_m: 0.0 }]);
+        s.add_correspondences(&[Correspondence::PixelToLonLatAlt { px: p.px, lon: w.lon, lat: w.lat, alt: w.alt, map_sigma_m: 0.0, map_ellipse: None }]);
         let r = s.search_ctrl1(&quick()).unwrap();
         let solved = s.solution().unwrap();
         let best = &r.places[0].camera;
@@ -1164,7 +1164,7 @@ mod tests {
         assert!(m[0].0 < 3.0 * m[0].1, "{m:?}");
         let (lon, lat) = cam.sphere().destination(0.0, 300.0);
         s.clear_correspondences();
-        s.add_correspondences(&[Correspondence::PixelToLonLat { px: p.px, lon, lat, map_sigma_m: 0.0 }]);
+        s.add_correspondences(&[Correspondence::PixelToLonLat { px: p.px, lon, lat, map_sigma_m: 0.0, map_ellipse: None }]);
         let m = s.point_misfits();
         assert!(m[0].0 > 5.0 * m[0].1, "{m:?}");
     }
@@ -1179,7 +1179,7 @@ mod tests {
             let r = pano.skyline().into_iter().find(|r| r.az > 0.7).unwrap();
             let (lon, lat) = cam.sphere().destination(r.az, r.d);
             let world = LonLatAlt::new(lon, lat, input.terrain.elevation(lon, lat).unwrap());
-            let point = ControlPoint { px: cam.project(world).unwrap(), world, map_sigma_m: 0.0 };
+            let point = ControlPoint::new(cam.project(world).unwrap(), world);
             let points = [point];
             let input = Ctrl1Input { points: &points, ..*input };
             let opts = Ctrl1Options { sites: 19, ..Ctrl1Options::default() };
@@ -1205,7 +1205,7 @@ mod tests {
                 })
                 .find(|w| cam.project(*w).is_some_and(|p| cam.in_frame(p)) && occlusion_px(t, cam, *w, 0.0) == 0.0)
                 .unwrap();
-            let points = [input.points[0], ControlPoint { px: cam.project(second).unwrap(), world: second, map_sigma_m: 0.0 }];
+            let points = [input.points[0], ControlPoint::new(cam.project(second).unwrap(), second)];
             let input = Ctrl1Input { points: &points, ..*input };
             let r = search_ctrl1(&input, &quick()).unwrap();
             let b = &r.places[0];

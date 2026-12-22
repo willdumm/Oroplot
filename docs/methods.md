@@ -210,7 +210,11 @@ noise and exact map positions.
 
 Map errors. Each point carries a map σ (`ControlPoint::map_sigma_m`, m per horizontal
 axis): its pixel covariance is σ_px² I + σ_map² J Jᵀ, J the projection's derivative along
-the DEM surface, so a map error weighs on near points and hardly on far ones. It enters the
+the DEM surface, so a map error weighs on near points and hardly on far ones. A point may
+instead carry a map ellipse (`ControlPoint::map_ellipse`: σ along a bearing and across it),
+whose 2×2 covariance Σ_map replaces σ_map² I: σ_px² I + J Σ_map Jᵀ. A point sampled from a
+ridge whose silhouette the photo shows is known across the ridge but not along it, so a pairing
+with the wrong sample along the ridge costs little. The map error enters the
 residual weights, the inlier test and the covariances that decide which priors are kept.
 The web app sets it from the map zoom of each click (4 screen pixels in metres, at least
 3 m; a pick in the 3D view from its distance and the view's angular pixel size). With ≥ 2
@@ -294,7 +298,8 @@ exactly (yaw and pitch slaved to the point, roll free); the skyline misfit ranks
 the best are solved jointly (skyline, point, priors) and re-rendered, and the last few are
 polished at full resolution. Distinct places (> 60 m apart, at most 3) come back with
 softmax weights. The point's pixel σ is its click noise widened by its map σ over the
-distance (half of it vertically), a cheaper form of the J Jᵀ term above. The kept solution
+distance (half of it vertically), a cheaper form of the J Jᵀ term above (for an ellipse,
+its larger σ). The kept solution
 is evaluated in place: its quality and a covariance with the position free come from one
 zero-iteration pass of the prior-position solve at the best place.
 

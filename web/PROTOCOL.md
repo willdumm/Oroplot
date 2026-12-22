@@ -81,11 +81,13 @@ wins, and coarser zooms fill gaps. Each entry is:
   - `prior`: a Camera JSON whose `alt` may be `null` (= ground + 1.6 m) and
     whose `yaw` may be `null` (= unknown heading: search the full 360°).
   - `skyline`: `[[x, y], …]` points (e.g. every 4th detected column).
-  - `control`: `[{px: [x, y], lon, lat, alt: number|null, map_sigma_m?}]` (may be
+  - `control`: `[{px: [x, y], lon, lat, alt: number|null, map_sigma_m?, map_ellipse?}]` (may be
     empty; a null `alt` means on the ground). `map_sigma_m` (optional, default 0 = exact) is the
     σ (m, per horizontal axis) of the map position; the page derives it from the zoom of the
     map click (or the distance of a 3D-view click). It downweights near points, whose image
-    moves most with a map error.
+    moves most with a map error. `map_ellipse` (optional):
+    `{sigma_along_m, sigma_across_m, bearing_deg}` (bearing clockwise from north), an elongated
+    map uncertainty in place of `map_sigma_m`, e.g. for a point sampled along a ridge.
   - `yaw_search_deg`: half-width of the heading search around the prior yaw.
   - `pitch_search_deg` (optional, default 35, max 60): half-width of the pitch search around
     the prior pitch. The page cannot know how far up a photo looks, so it sends pitch 0.
