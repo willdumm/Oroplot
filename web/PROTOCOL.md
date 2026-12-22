@@ -91,13 +91,16 @@ wins, and coarser zooms fill gaps. Each entry is:
   - `ridges` (optional): near-ridge hints, `[{ridge: [[lon, lat, alt], …], stroke: [[x, y], …]}]`:
     a ridge line from `render` (its `world` points) dragged onto the edge the photo shows
     (`stroke`, a pixel polyline along it). The solve pairs the stroke with the ridge by image
-    column (a point every 40 px, map σ 300 m along the ridge and 30 m across it), solves,
+    column (a point every 40 px, map σ 300 m along the ridge and 10 m across it), solves,
     re-projects the ridge at the solution and pairs and solves again, until the camera
-    moves < 1 m (at most 5 rounds); the first pairing is at `ridge_camera` (optional Camera JSON:
+    moves < 3 m (at most 20 rounds, then the best-fitting one is returned); a stroke left
+    with hardly a column in common with its ridge is paired as if slid back over it. The first pairing is at `ridge_camera` (optional Camera JSON:
     the pose the ridges are shown at), else at the prior. Ridge hints make
     `"auto"` use the control-point solve, held on the ground unless the height is known
     (prior `alt`) or searched. The result's `ridge_points` (`[{px, lon, lat, alt}]`) are the
-    pairs of the last round, for drawing.
+    pairs of the returned round, for drawing, and `ridge_fits` (null without hints) is
+    `{converged, rounds, hints: [{samples, paired, rms_px}]}`: per hint, its stroke samples,
+    those with the ridge in their column at the solution, and their RMS vertical distance from it.
   - `yaw_search_deg`: half-width of the heading search around the prior yaw.
   - `pitch_search_deg` (optional, default 35, max 60): half-width of the pitch search around
     the prior pitch. The page cannot know how far up a photo looks, so it sends pitch 0.

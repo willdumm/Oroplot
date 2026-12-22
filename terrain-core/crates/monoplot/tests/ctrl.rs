@@ -606,9 +606,11 @@ fn ridge_hints_pull_an_offset_prior_back() {
     let mut once_in = input(&prior, &once, &sky, &h, &so, &t);
     once_in.sigma.horizontal_m = 1000.0;
     let e1 = solve_ctrl(&once_in, &opts).map(|r| errors(&r.solved.camera, &truth()));
-    let (r, ridge) = solve_with_ridges(&sky_only, &prior, &hints, &ropts, &opts).unwrap();
+    let s = solve_with_ridges(&sky_only, &prior, &hints, &ropts, &opts).unwrap();
+    let r = &s.result;
     let e = errors(&r.solved.camera, &truth());
-    println!("paired once {e1:?}; re-paired {e:?}, {} ridge points, weakest {:.1} m", ridge.len(), r.weakest.sigma_m);
+    println!("paired once {e1:?}; re-paired {e:?}, {} ridge points, {} rounds, weakest {:.1} m", s.control.len(), s.rounds, r.weakest.sigma_m);
     assert!(hints.len() >= 2);
     assert!(e.0 < 15.0, "{e:?}");
+    assert!(s.converged && s.fits.len() == hints.len());
 }

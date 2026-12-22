@@ -757,6 +757,11 @@ impl Core {
             "position_sigma_m": weakest_m,
             "extra_map_sigma_m": extra_map_sigma_m,
             "ridge_points": session.ridge_control().iter().map(|c| json!({ "px": c.px, "lon": c.world.lon, "lat": c.world.lat, "alt": c.world.alt })).collect::<Vec<_>>(),
+            "ridge_fits": session.ridge_solve().map(|r| json!({
+                "converged": r.converged,
+                "rounds": r.rounds,
+                "hints": r.fits.iter().map(|f| json!({ "samples": f.samples, "paired": f.paired, "rms_px": f.rms_px })).collect::<Vec<_>>(),
+            })),
             "point_misfits": session.point_misfits().iter().map(|&(px, sigma_px)| json!({ "px": px, "sigma_px": sigma_px })).collect::<Vec<_>>(),
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),
         }))

@@ -8,7 +8,9 @@
 //! Pairing once, at a pose that is wrong, leaves the ridge's curvature in the pairs (tens of
 //! pixels across the ridge at the true pose), so [`solve_with_ridges`] repeats it: the
 //! ridge's world points stay fixed, are re-projected at each solved pose, re-paired with the
-//! stroke and solved again (an ICP loop), until the pose stops moving.
+//! stroke and solved again (an ICP loop), until the pose stops moving. A stroke that a round
+//! left beside its ridge (hardly a column in common) is paired as if slid back over it:
+//! left out, it would no longer hold the pose, and a wrong pose could shed it for good.
 
 use crate::camera::{az_el_to_enu, Camera};
 use crate::ctrl::{solve_ctrl, CtrlInput, CtrlOptions, CtrlResult};
@@ -22,7 +24,8 @@ use std::f64::consts::TAU;
 pub struct RidgeHintOptions {
     /// Map σ (m) along the ridge.
     pub sigma_along_m: f64,
-    /// Map σ (m) across the ridge: how far the silhouette of a rounded crest moves.
+    /// Map σ (m) across the ridge: about a cell of a z13 DEM. Much larger, and a near ridge
+    /// (30 m is 70 px at 0.7 km) hardly holds the pose: it drifts from round to round.
     pub sigma_across_m: f64,
     /// Image spacing (px) of the control points along the stroke.
     pub spacing_px: f64,
@@ -36,10 +39,10 @@ impl Default for RidgeHintOptions {
     fn default() -> Self {
         Self {
             sigma_along_m: 300.0,
-            sigma_across_m: 30.0,
+            sigma_across_m: 10.0,
             spacing_px: 40.0,
-            max_rounds: 5,
-            converged_m: 1.0,
+            max_rounds: 20,
+            converged_m: 3.0,
         }
     }
 }
@@ -61,6 +64,35 @@ pub struct RidgeHint {
     pub stroke: Vec<[f64; 2]>,
 }
 
+/// How a hint's ridge lies on its stroke at a pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HintFit {
+    /// Stroke samples (every [`RidgeHintOptions::spacing_px`]).
+    pub samples: usize,
+    /// Those with the ridge in their image column.
+    pub paired: usize,
+    /// RMS vertical distance (px) of the paired ones from the ridge (0 when none is).
+    pub rms_px: f64,
+}
+
+/// Result of [`solve_with_ridges`].
+#[derive(Debug, Clone)]
+pub struct RidgeSolve {
+    pub result: CtrlResult,
+    /// The ridge control points of the returned round.
+    pub control: Vec<ControlPoint>,
+    /// How each hint fits at the returned pose.
+    pub fits: Vec<HintFit>,
+    pub rounds: usize,
+    /// The pose stopped moving; otherwise it is the best-fitting of the rounds.
+    pub converged: bool,
+}
+
+/// Fewest pairs of a stroke with its ridge; with fewer the stroke is slid over it.
+const MIN_PAIRS: usize = 3;
+/// Misfit cap (px) of a stroke sample in the choice of round; an unpaired one counts as this.
+const FIT_CAP_PX: f64 = 20.0;
+
 /// World points of a ridge run of `pano`, in run order.
 pub fn ridge_world_points(pano: &Panorama, run: &[RidgePoint]) -> Vec<LonLatAlt> {
     run.iter().filter_map(|p| pano.ridge_world(p)).collect()
@@ -75,9 +107,13 @@ pub fn ridge_samples(cam: &Camera, pano: &Panorama, run: &[RidgePoint]) -> Vec<R
 /// The points of a ridge (world points in run order) that `cam` sees in frame, with their
 /// pixels and the ridge's map bearing (from the neighbouring points).
 pub fn project_ridge(cam: &Camera, world: &[LonLatAlt]) -> Vec<RidgeSample> {
+    project_points(cam, world, |p| cam.in_frame(p))
+}
+
+fn project_points(cam: &Camera, world: &[LonLatAlt], keep: impl Fn([f64; 2]) -> bool) -> Vec<RidgeSample> {
     (0..world.len())
         .filter_map(|i| {
-            let px = cam.project(world[i]).filter(|&p| cam.in_frame(p))?;
+            let px = cam.project(world[i]).filter(|&p| keep(p))?;
             let (a, b) = (world[i.saturating_sub(1)], world[(i + 1).min(world.len() - 1)]);
             let v = EnuFrame::new(a).geodetic_to_enu(b);
             (v.x != 0.0 || v.y != 0.0).then(|| RidgeSample {
@@ -116,31 +152,77 @@ pub fn ridge_control_points(
         .collect()
 }
 
-/// Control points of `hints` paired at `cam`.
+/// Control points of `hints` paired at `cam`. A stroke that shares fewer than [`MIN_PAIRS`]
+/// samples' columns with its ridge is paired as if moved sideways to the ridge's middle.
 pub fn hint_control_points(cam: &Camera, hints: &[RidgeHint], opts: &RidgeHintOptions) -> Vec<ControlPoint> {
     hints
         .iter()
-        .flat_map(|h| ridge_control_points(&project_ridge(cam, &h.ridge), &h.stroke, opts))
+        .flat_map(|h| {
+            let pts = ridge_control_points(&project_ridge(cam, &h.ridge), &h.stroke, opts);
+            if pts.len() >= MIN_PAIRS {
+                return pts;
+            }
+            let slid = slid_control_points(cam, h, opts);
+            if slid.len() > pts.len() { slid } else { pts }
+        })
         .collect()
+}
+
+/// [`ridge_control_points`] of a hint with the stroke moved sideways so that its middle
+/// column is the ridge's (the ridge may be out of frame); the points keep the stroke's pixels.
+fn slid_control_points(cam: &Camera, hint: &RidgeHint, opts: &RidgeHintOptions) -> Vec<ControlPoint> {
+    let samples = project_points(cam, &hint.ridge, |_| true);
+    let mid = |xs: &mut dyn Iterator<Item = f64>| {
+        let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        0.5 * (lo + hi)
+    };
+    let dx = mid(&mut samples.iter().map(|s| s.px[0])) - mid(&mut hint.stroke.iter().map(|p| p[0]));
+    if !dx.is_finite() {
+        return Vec::new();
+    }
+    let stroke: Vec<[f64; 2]> = hint.stroke.iter().map(|p| [p[0] + dx, p[1]]).collect();
+    let mut pts = ridge_control_points(&samples, &stroke, opts);
+    for p in &mut pts {
+        p.px[0] -= dx;
+    }
+    pts
+}
+
+/// How `hint` fits at `cam`, and its samples' mean misfit (px) capped at [`FIT_CAP_PX`].
+fn hint_fit(cam: &Camera, hint: &RidgeHint, opts: &RidgeHintOptions) -> (HintFit, f64) {
+    let ridge = project_ridge(cam, &hint.ridge);
+    let samples = resample(&hint.stroke, opts.spacing_px);
+    let dy: Vec<f64> = samples
+        .iter()
+        .filter_map(|p| Some(cam.project(ridge_at_column(&ridge, p[0])?.0)?[1] - p[1]))
+        .collect();
+    let (n, paired) = (samples.len(), dy.len());
+    let capped = dy.iter().map(|d| d.abs().min(FIT_CAP_PX)).sum::<f64>() + (n - paired) as f64 * FIT_CAP_PX;
+    let fit = HintFit {
+        samples: n,
+        paired,
+        rms_px: (dy.iter().map(|d| d * d).sum::<f64>() / paired.max(1) as f64).sqrt(),
+    };
+    (fit, capped / n.max(1) as f64)
 }
 
 /// [`solve_ctrl`] with near-ridge hints: pairs `hints` at `drawn` (the pose the ridges were
 /// drawn at), solves with their control points added to `input.control`, and re-pairs at
 /// each solution and solves again from it, for up to [`RidgeHintOptions::max_rounds`] rounds
 /// or until a round moves the camera less than [`RidgeHintOptions::converged_m`]. The first
-/// round also starts from `input.starts` and `drawn`. Returns the last solution and the
-/// ridge control points it used.
+/// round also starts from `input.starts` and `drawn`. Returns the converged round, or without
+/// one the round whose solution fits the skyline, points and strokes best.
 pub fn solve_with_ridges(
     input: &CtrlInput<'_>,
     drawn: &Camera,
     hints: &[RidgeHint],
     ropts: &RidgeHintOptions,
     opts: &CtrlOptions,
-) -> Result<(CtrlResult, Vec<ControlPoint>), MonoplotError> {
+) -> Result<RidgeSolve, MonoplotError> {
     let mut cam = drawn.clone();
     let mut starts: Vec<Camera> = input.starts.iter().cloned().chain([drawn.clone()]).collect();
-    let mut last = None;
-    for _ in 0..ropts.max_rounds.max(1) {
+    let mut best: Option<(f64, RidgeSolve)> = None;
+    for round in 1..=ropts.max_rounds.max(1) {
         let ridge = hint_control_points(&cam, hints, ropts);
         let control: Vec<ControlPoint> = input.control.iter().cloned().chain(ridge.iter().cloned()).collect();
         let r = solve_ctrl(
@@ -154,12 +236,20 @@ pub fn solve_with_ridges(
         let moved = r.solved.camera.frame().geodetic_to_enu(cam.position).norm();
         cam = r.solved.camera.clone();
         starts = vec![cam.clone()];
-        last = Some((r, ridge));
-        if hints.is_empty() || moved < ropts.converged_m {
-            break;
+        let (fits, misfits): (Vec<HintFit>, Vec<f64>) = hints.iter().map(|h| hint_fit(&cam, h, ropts)).unzip();
+        let score = r.score_px + misfits.iter().sum::<f64>() / misfits.len().max(1) as f64;
+        let converged = hints.is_empty() || moved < ropts.converged_m;
+        let solve = RidgeSolve { result: r, control: ridge, fits, rounds: round, converged };
+        if converged {
+            return Ok(solve);
+        }
+        if best.as_ref().is_none_or(|b| score < b.0) {
+            best = Some((score, solve));
         }
     }
-    Ok(last.expect("at least one round"))
+    let (_, mut solve) = best.expect("at least one round");
+    solve.rounds = ropts.max_rounds.max(1);
+    Ok(solve)
 }
 
 /// Points every `step` px along a polyline, from its start (its end included when a step
@@ -212,6 +302,7 @@ fn ridge_at_column(samples: &[RidgeSample], x: f64) -> Option<(LonLatAlt, f64)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::camera::{Intrinsics, Orientation};
 
     #[test]
     fn resample_spaces_points_along_the_line() {
@@ -236,6 +327,29 @@ mod tests {
         let pts = ridge_control_points(&samples, &[[90.0, 120.0], [210.0, 120.0]], &RidgeHintOptions::default());
         assert_eq!(pts.len(), 2);
         assert!(pts.iter().all(|p| p.map_ellipse.is_some()));
+    }
+
+    #[test]
+    fn stroke_beside_its_ridge_is_slid_over_it() {
+        let cam = Camera::new(
+            LonLatAlt::new(8.0, 46.0, 1000.0),
+            Orientation::new(0.0, 0.0, 0.0),
+            Intrinsics::from_35mm_equivalent(28.0, 1000, 800),
+            1000,
+            800,
+        );
+        let ridge: Vec<LonLatAlt> = (0..=20).map(|i| LonLatAlt::new(7.995 + 0.0005 * i as f64, 46.02, 1000.0)).collect();
+        let seen = project_ridge(&cam, &ridge);
+        let (x0, x1) = (seen[0].px[0], seen[seen.len() - 1].px[0]);
+        let stroke = vec![[x1 + 50.0, 420.0], [x1 + 50.0 + (x1 - x0), 420.0]];
+        let hint = RidgeHint { ridge, stroke: stroke.clone() };
+        let opts = RidgeHintOptions { spacing_px: 20.0, ..Default::default() };
+        assert!(ridge_control_points(&seen, &stroke, &opts).is_empty());
+        let pts = hint_control_points(&cam, &[hint.clone()], &opts);
+        assert!(pts.len() >= MIN_PAIRS);
+        assert!(pts.iter().all(|p| p.px[0] >= stroke[0][0] - 1e-6 && p.px[1] == 420.0));
+        let (fit, misfit) = hint_fit(&cam, &hint, &opts);
+        assert_eq!((fit.paired, misfit), (0, FIT_CAP_PX));
     }
 }
 

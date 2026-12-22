@@ -639,6 +639,7 @@ function showResult(r) {
     ['FOV', `${fmt(c.hfov_deg, 1)}°`],
     ['Misfit', `${fmt(r.misfit_px, 1)} px`],
     ...(r.extra_map_sigma_m > 0 ? [['Map error', `about ${fmt(r.extra_map_sigma_m, 0)} m beyond the clicks (from the points' misfits)`]] : []),
+    ...(r.ridge_fits?.hints || []).map((h, i) => [`Ridge R${i + 1}`, h.paired ? `${fmt(h.rms_px, 1)} px off, over ${h.paired} of ${h.samples} samples` : 'not under its stroke']),
     // inliers: control points kept when there are any, else the skyline points the engine used (it subsamples).
     [S.control.length ? 'Control points kept' : 'Skyline points used', r.inliers == null ? '-' : S.control.length ? `${r.inliers} / ${S.control.length}` : String(r.inliers)],
     ['Time', r.ms != null ? `${(r.ms / 1000).toFixed(1)} s solving, ${((r.fetch_ms || 0) / 1000).toFixed(1)} s fetching terrain` : '-'],
@@ -650,7 +651,13 @@ function showResult(r) {
   // wrong place found by the search) disagrees with it, or the point itself is wrong.
   // px is null when the point is behind the camera.
   const bad = (r.point_misfits || []).map((m, i) => ({ ...m, i })).filter(m => m.px == null || (m.px > 5 * m.sigma_px && m.px > 10));
-  if (bad.length) {
+  // A ridge that does not reach its stroke at the solution: usually the wrong ridgeline was dragged.
+  const badRidges = (r.ridge_fits?.hints || []).map((h, i) => ({ ...h, i })).filter(h => h.paired < 3 || h.rms_px > 25);
+  if (badRidges.length) {
+    notify(`Low confidence: ridge ${badRidges.map(h => `R${h.i + 1}`).join(', ')} does not fit the edge it was dragged to. It may be a different ridge: delete it and solve again, or drag another line.`, 'warn');
+  } else if (r.ridge_fits && !r.ridge_fits.converged) {
+    notify('Low confidence: the ridge pairing did not settle; this is the best pose it passed through. Check the overlay, then solve again from here or add another ridge.', 'warn');
+  } else if (bad.length) {
     const list = bad.map(m => `point ${m.i + 1} by ${m.px == null ? 'a lot (it is behind the camera)' : `${fmt(m.px, 0)} px`}, against a σ of ${fmt(m.sigma_px, 0)} px`).join('; ');
     notify(`Low confidence: the solution misses ${list}. The search may have found the wrong place, or the point's map location or pixel is off. Check the points, narrow the search radius, or add a point further away.`, 'warn');
   } else if (r.misfit_px > 8 || frac < 0.5) {

@@ -7,7 +7,7 @@ use crate::ctrl1::{self, Ctrl1Input, Ctrl1Options, Ctrl1Result};
 use crate::horizon::{self, HorizonOptions, Panorama};
 use crate::location::{self, LocationOptions, LocationResult};
 use crate::project::{self, LineOptions, Occlusion, ProjectOptions, Projected, ScreenRun};
-use crate::ridgehint::{self, RidgeHint, RidgeHintOptions};
+use crate::ridgehint::{self, RidgeHint, RidgeHintOptions, RidgeSolve};
 use crate::solve::{
     self, ControlPoint, Correspondence, PosePrior, PositionMode, SolveInput, SolveOptions,
     SolvedCamera,
@@ -63,8 +63,8 @@ pub struct Session {
     ridge_hints: Vec<RidgeHint>,
     /// Where the ridge hints are paired first (the pose the ridges are shown at).
     ridge_camera: Option<Camera>,
-    /// The ridge hints' control points as the last solve paired them.
-    ridge_control: Vec<ControlPoint>,
+    /// The last solve with ridge hints.
+    ridge_solve: Option<RidgeSolve>,
     prior_panorama: Option<Arc<Panorama>>,
     camera_panorama: Option<Arc<Panorama>>,
     solution: Option<SolvedCamera>,
@@ -110,7 +110,7 @@ impl Session {
             correspondences: Vec::new(),
             ridge_hints: Vec::new(),
             ridge_camera: None,
-            ridge_control: Vec::new(),
+            ridge_solve: None,
             prior_panorama: None,
             camera_panorama: None,
             solution: None,
@@ -157,7 +157,12 @@ impl Session {
 
     /// The ridge hints' control points as the last solve paired them.
     pub fn ridge_control(&self) -> &[ControlPoint] {
-        &self.ridge_control
+        self.ridge_solve.as_ref().map_or(&[], |r| &r.control)
+    }
+
+    /// The last solve with ridge hints: how each fits and whether the pairing converged.
+    pub fn ridge_solve(&self) -> Option<&RidgeSolve> {
+        self.ridge_solve.as_ref()
     }
 
     /// Sets the photo skyline (pixel points, e.g. from a sky mask).
@@ -322,7 +327,7 @@ impl Session {
             };
             let result = if self.ridge_hints.is_empty() {
                 let starts: Vec<Camera> = start.into_iter().collect();
-                self.ridge_control.clear();
+                self.ridge_solve = None;
                 ctrl::solve_ctrl(&CtrlInput { starts: &starts, ..input }, &copts)?
             } else {
                 let drawn = self
@@ -330,10 +335,9 @@ impl Session {
                     .clone()
                     .or(start)
                     .unwrap_or_else(|| self.prior_camera.clone());
-                let (r, ridge) =
+                let r =
                     ridgehint::solve_with_ridges(&input, &drawn, &self.ridge_hints, &self.opts.ridge, &copts)?;
-                self.ridge_control = ridge;
-                r
+                self.ridge_solve.insert(r).result.clone()
             };
             let solved = result.solved.clone();
             self.ctrl_result = Some(result);

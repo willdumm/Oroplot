@@ -255,6 +255,16 @@ pub fn run(a: Args) -> Res<()> {
         q.inliers.iter().filter(|&&i| i).count(),
         q.inliers.len()
     );
+    if let Some(r) = session.ridge_solve() {
+        println!(
+            "ridges: {} after {} rounds",
+            if r.converged { "converged" } else { "NOT converged, best round kept" },
+            r.rounds
+        );
+        for (i, f) in r.fits.iter().enumerate() {
+            println!("         hint {i}: rms {:.2} px, ridge under {}/{} stroke samples", f.rms_px, f.paired, f.samples);
+        }
+    }
     let sd = |i: usize| solved.covariance[i][i].max(0.0).sqrt();
     println!(
         "sigma: yaw {:.3} pitch {:.3} roll {:.3} deg, east {:.2} north {:.2} up {:.2} m",
