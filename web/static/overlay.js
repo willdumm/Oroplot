@@ -38,13 +38,15 @@ function halo(ctx, k, color, width, draw) {
 
 /**
  * ctx has an identity transform; `s` maps working px to canvas px; `unit` is device px per
- * nominal line-width unit (dpr on screen, larger for big exports).
+ * nominal line-width unit (dpr on screen, larger for big exports). `o.ox`, `o.oy`: canvas px of the photo's
+ * top left corner, for a zoomed view.
  */
 export function paintOverlay(ctx, s, st, o) {
   const { W, H } = st;
   const k = o.unit / s;
   ctx.save();
-  ctx.setTransform(s, 0, 0, s, 0, 0);
+  ctx.setTransform(s, 0, 0, s, o.ox || 0, o.oy || 0);
+  ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
 
   // Model (skyline + ridges), optionally clipped for swipe compare.
   if (o.showModel && st.model && o.modelOpacity > 0) {

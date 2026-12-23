@@ -43,7 +43,7 @@ export class MapView {
     try { const b = localStorage.getItem(BASE_KEY); if (BASES.some((x) => x.id === b)) this.#base = b; } catch { /* storage unavailable */ }
     m.addControl(this.#switcher(), 'top-left');
     m.addControl(new ml.ScaleControl(), 'bottom-left');
-    m.addControl(new ml.AttributionControl({ compact: false, customAttribution: [MAPTERHORN] }), 'bottom-right');
+    m.addControl(new ml.AttributionControl({ compact: true, customAttribution: [MAPTERHORN] }), 'bottom-right');
 
     this.#camMarker = new ml.Marker({ element: el('cam-marker', CAM_SVG), draggable: true });
     this.#handleMarker = new ml.Marker({ element: el('heading-handle'), draggable: true });
@@ -67,6 +67,7 @@ export class MapView {
 
     m.on('load', () => this.#onLoad());
     m.on('zoom', () => this.#refreshCones());
+    m.on('resize', () => this.#refreshCones()); // their size follows the pane's
     m.on('error', (e) => {
       if (this.#errored || this.#ready) return;
       if (e?.error && !m.isStyleLoaded()) { this.#errored = true; this.#h.onError?.('The base map could not be loaded. Check your connection.'); }

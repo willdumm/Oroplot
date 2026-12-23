@@ -1,10 +1,11 @@
 // Direct manipulation of a camera pose on the photo: camera maths plus pointer, wheel and keyboard handling.
+// (Zooming and panning the view, which leave the pose alone, are view.js.)
 // Camera JSON as in PROTOCOL.md: {lon, lat, alt, yaw, pitch, roll, hfov_deg, width, height}; yaw is the compass
 // bearing, pitch up is positive, roll clockwise is positive. World frame here: x east, y north, z up.
 import { DEG, R_EARTH, clamp, wrap180, wrap360, destination } from './geo.js';
 
 // ---------- camera maths ----------
-function basis(cam) {
+export function basis(cam) {
   const y = cam.yaw * DEG, p = cam.pitch * DEG, r = cam.roll * DEG;
   const sy = Math.sin(y), cy = Math.cos(y), sp = Math.sin(p), cp = Math.cos(p);
   const f = [sy * cp, cy * cp, sp];
@@ -84,9 +85,9 @@ export function zoomFov(hfov, factor, lo = 5, hi = 120) {
 
 // ---------- gestures ----------
 /**
- * Attaches pointer / wheel / keyboard handlers to `el` (the photo overlay).
+ * Attaches pointer / wheel / keyboard handlers to `el` (the photo overlay). The wheel changes the FOV only with Alt held.
  * opts: {
- *   deadZone?(): bool (ignore the first 4 px of a drag), getCamera(): Camera|null, setCamera(cam, final), isActive(): bool, size(): {W, H} working image size,
+ *   deadZone?(): bool (ignore the first 4 px of a drag), getCamera(): Camera|null, setCamera(cam, final), isActive(): bool, toWork(e): [x, y, css px per working px],
  *   mode(): 'look'|'move', keyTarget: element that takes keyboard focus, keys: false to leave keyboard handling
  *   to another instance on the same keyTarget
  * }
@@ -105,22 +106,17 @@ export class PoseControl {
     if (opts.keys !== false) kt.addEventListener('keydown', (e) => this.#key(e));
   }
 
-  #px(e) {
-    const r = this.el.getBoundingClientRect(), { W, H } = this.o.size();
-    return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H];
+  /** Drop the drag in progress and go back to the pose it started from. */
+  cancel() {
+    const g = this.g, moved = this.moved;
+    this.ptrs.clear(); this.g = null; this.moved = false;
+    if (g && moved) this.o.setCamera(g.cam, true);
   }
-  #scale() { const r = this.el.getBoundingClientRect(), { W } = this.o.size(); return W / r.width; }
 
   #begin() {
     const cam = this.o.getCamera();
     if (!cam) { this.g = null; return; }
-    const pts = [...this.ptrs.values()];
-    if (pts.length >= 2) {
-      const [a, b] = pts, ang = Math.atan2(b.y - a.y, b.x - a.x);
-      this.g = { kind: 'pinch', cam, dist: Math.hypot(b.x - a.x, b.y - a.y), ang };
-      return;
-    }
-    const p = pts[0], e = p.ev;
+    const p = [...this.ptrs.values()][0], e = p.ev;
     const kind = e.shiftKey ? 'roll' : (e.altKey || this.o.mode() === 'move') ? 'move' : 'look';
     const { width: W, height: H } = cam;
     this.g = { kind, cam, p0: [p.px, p.py], cx: p.cx, cy: p.cy, a0: Math.atan2(p.py - H / 2, p.px - W / 2) };
@@ -130,7 +126,7 @@ export class PoseControl {
   #down(e) {
     if (!this.o.isActive() || (e.pointerType === 'mouse' && e.button !== 0)) return;
     this.el.setPointerCapture(e.pointerId);
-    const [px, py] = this.#px(e);
+    const [px, py] = this.o.toWork(e);
     this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, px, py, ev: e });
     this.o.keyTarget?.focus?.({ preventScroll: true });
     this.#begin();
@@ -141,22 +137,16 @@ export class PoseControl {
     const p = this.ptrs.get(e.pointerId);
     if (!p || !this.g) return;
     if (!this.moved && this.o.deadZone?.() && Math.hypot(e.clientX - p.cx, e.clientY - p.cy) < 4) return; // a click while picking must not nudge the pose
-    p.x = e.clientX; p.y = e.clientY; [p.px, p.py] = this.#px(e); p.ev = e;
+    p.x = e.clientX; p.y = e.clientY; const [wx, wy, scale] = this.o.toWork(e); p.px = wx; p.py = wy; p.ev = e;
     const g = this.g, cam0 = g.cam;
     let cam = null;
-    if (g.kind === 'pinch') {
-      const [a, b] = [...this.ptrs.values()];
-      if (!b) return;
-      const dist = Math.hypot(b.x - a.x, b.y - a.y), ang = Math.atan2(b.y - a.y, b.x - a.x);
-      let da = (ang - g.ang) / DEG; da = wrap180(da);
-      cam = { ...cam0, hfov_deg: zoomFov(cam0.hfov_deg, dist / Math.max(g.dist, 1)), roll: wrap180(cam0.roll - da) };
-    } else if (g.kind === 'look') {
+    if (g.kind === 'look') {
       cam = { ...cam0, ...grabYawPitch(cam0, g.d, p.px, p.py) };
     } else if (g.kind === 'roll') {
       const { width: W, height: H } = cam0, a = Math.atan2(p.py - H / 2, p.px - W / 2);
       cam = { ...cam0, roll: wrap180(cam0.roll - wrap180((a - g.a0) / DEG)) };
     } else {
-      const k = (e.shiftKey ? 0.1 : 1) * this.#scale(); // metres per screen px (working px scaled)
+      const k = (e.shiftKey ? 0.1 : 1) / scale; // metres per screen px: one per working px
       const dx = e.clientX - g.cx, dy = e.clientY - g.cy;
       cam = { ...cam0, ...moveCamera(cam0, -dx * k, dy * k) };
     }
@@ -167,16 +157,12 @@ export class PoseControl {
   #up(e) {
     if (!this.ptrs.delete(e.pointerId)) return;
     if (this.moved) this.o.setCamera(this.o.getCamera(), true);
-    if (this.ptrs.size) {
-      // One finger of a pinch lifted: continue as a look drag from the current pose.
-      const p = [...this.ptrs.values()][0]; p.cx = p.x; p.cy = p.y;
-      this.#begin();
-    } else this.g = null;
+    this.g = null;
     this.moved = false;
   }
 
   #wheel(e) {
-    if (!this.o.isActive()) return;
+    if (!e.altKey || !this.o.isActive()) return;
     const cam = this.o.getCamera();
     if (!cam) return;
     e.preventDefault();

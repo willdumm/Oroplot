@@ -1,4 +1,4 @@
-// Monoplot front-end: wires the photo panel, map panel and engine worker together.
+// Monoplot front-end: wires the photo, terrain and map panes, the sidebar and the engine worker together.
 import { Engine, IS_MOCK } from './client.js';
 import { loadPhoto } from './photo.js';
 import { MapView } from './mapview.js';
@@ -6,7 +6,8 @@ import { paintOverlay, hitTest, hitRidge } from './overlay.js';
 import { SourcesPanel } from './sources.js';
 import { clamp, distColor, fmtDist, wrap180, wrap360 } from './geo.js';
 import { initTerrainUI } from './terrainui.js';
-import { offsetEN, enOffset } from './posecontrol.js';
+import { PoseControl, offsetEN, enOffset } from './posecontrol.js';
+import { PaneView } from './view.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE_KEY = 'monoplot.features.v1';
@@ -31,7 +32,8 @@ const S = {
   // Near-ridge hints: {ridge: [[lon, lat, alt], …] (render's world points), stroke: [[x, y], …], dist_m}.
   ridgeHints: [],
   photoMode: null, // null | 'erase' | 'guide' | 'ctrl-photo' | 'ridge'
-  mapMode: 'view', blinkOff: false, step: 1, unlocked: 1, done: new Set(),
+  mapMode: 'view', poseMode: false, moveMode: false, blinkOff: false, solving: false,
+  result: null, // {text, low}: the last solve in one line
 };
 
 // ---------- small UI helpers ----------
@@ -40,9 +42,10 @@ function notify(msg, kind = 'warn', ms = 0) {
   const n = $('notice');
   clearTimeout(noticeTimer);
   if (!msg) { n.hidden = true; return; }
-  n.textContent = msg; n.className = `notice ${kind}`; n.hidden = false;
+  $('noticeText').textContent = msg; n.className = `notice ${kind}`; n.hidden = false;
   if (ms) noticeTimer = setTimeout(() => { n.hidden = true; }, ms);
 }
+$('noticeClose').addEventListener('click', () => notify(''));
 const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '-' : v.toFixed(d));
 function fillKv(dl, pairs) {
   dl.replaceChildren();
@@ -87,31 +90,114 @@ const call = (op, args, opts) => {
   return engine.request(op, args, opts);
 };
 
-// ---------- steps ----------
-function setStep(n) {
-  S.step = n;
-  document.querySelectorAll('.step').forEach((el) => { el.hidden = Number(el.dataset.step) !== n; });
-  document.querySelectorAll('#steps button').forEach((b) => {
-    const k = Number(b.dataset.step);
-    b.classList.toggle('active', k === n);
-    b.classList.toggle('done', S.done.has(k));
-    b.disabled = k > S.unlocked;
-  });
-  T3?.stepChanged();
+// ---------- what is possible now ----------
+/** Everything in the sidebar that depends on the state: what is enabled, what the buttons say, what comes next. */
+function syncUI() {
+  const p = !!S.photo, loc = p && !!S.prior, n = S.ridgeHints.length;
+  $('placeBtn').disabled = !p;
+  $('solveBtn').disabled = !(loc && S.rows) || S.solving;
+  $('solveBtn').textContent = n ? `Solve with ${n} ridge${n > 1 ? 's' : ''}` : S.camera && !S.camera.manual ? 'Solve again' : 'Solve camera';
+  $('resolveBtn').hidden = !(S.camera && S.rows); $('resolveBtn').disabled = S.solving;
+  $('ridgeAdd').disabled = !S.model?.ridges?.length; $('ctrlAdd').disabled = !loc; $('poseBtn').disabled = !loc;
+  for (const id of ['guideBtn', 'eraseBtn', 'restoreBtn']) $(id).disabled = !S.rows;
+  $('detectBtn').hidden = !p || !!S.rows; // only after a failed detection: "Start over" gives the detected line back
+  $('exportBtn').disabled = !p;
+  $('dropHint').hidden = p; $('legend').hidden = !S.model; $('photoBox').hidden = !p;
+  $('ridgeHint').textContent = !S.camera ? 'After a solve, for ridgelines that miss the photo.'
+    : !n ? 'Click a coloured line that misses, then trace the edge it belongs on.'
+    : n === 1 ? 'One ridge alone can pull a good pose away. Match one or two more, at least one of them near.'
+    : S.ridgeHints.every((h) => h.dist_m > 3000) ? 'All of these are far away. A near ridge pins the position better.' : 'Ready to solve again.';
+  const adjusted = Object.values(S.tune).some((v) => Math.abs(v || 0) > 1e-6);
+  $('resultBox').hidden = !S.result;
+  if (S.result) {
+    $('resultLine').textContent = S.result.text + (adjusted ? ' · adjusted by hand' : '');
+    $('resultLine').classList.toggle('bad', S.result.low);
+  }
+  $('nextHint').textContent = !p ? 'Open a photo to begin.' : !loc ? 'Next: click the map where the photo was taken.'
+    : !S.rows ? '' : !S.camera ? 'Check the orange skyline, then solve.' : '';
+  $('nextHint').hidden = !$('nextHint').textContent;
 }
-function finishStep(n, goNext = false) {
-  S.done.add(n);
-  S.unlocked = Math.max(S.unlocked, n + 1);
-  setStep(goNext ? n + 1 : S.step);
+
+// ---------- panes ----------
+const work = $('work');
+/** Shows or hides the panes beside the photo. */
+function setPanes({ map: m = !$('mapPane').hidden, terrain: t = !$('terrPane').hidden }) {
+  $('mapPane').hidden = !m; $('terrPane').hidden = !t;
+  $('aside').hidden = $('divider').hidden = !(m || t);
+  work.classList.toggle('split', m || t);
+  $('mapBtn').setAttribute('aria-pressed', String(m)); $('terrBtn').setAttribute('aria-pressed', String(t));
+  if (!m && S.mapMode !== 'view' && !(S.mapMode === 'pick' && t)) cancelAll();
+  if (t && linked) terrView.set(photoView);
+  T3?.refresh();
 }
-$('steps').addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (b && !b.disabled) setStep(Number(b.dataset.step));
+$('mapBtn').addEventListener('click', () => setPanes({ map: $('mapPane').hidden }));
+$('terrBtn').addEventListener('click', () => setPanes({ terrain: $('terrPane').hidden }));
+$('sideBtn').addEventListener('click', () => {
+  const hide = document.body.classList.toggle('no-side');
+  $('sideBtn').setAttribute('aria-pressed', String(!hide));
 });
+/** Splits the window sideways or into rows, whichever shows the photo larger. */
+function layoutPanes() {
+  const w = work.clientWidth, h = work.clientHeight, a = S.photo ? S.photo.W / S.photo.H : 4 / 3;
+  work.classList.toggle('stack', Math.min(w / a, h / 2) > Math.min(w / 2 / a, h));
+}
+new ResizeObserver(layoutPanes).observe(work);
+$('divider').addEventListener('pointerdown', (e) => { e.preventDefault(); $('divider').setPointerCapture(e.pointerId); });
+$('divider').addEventListener('pointermove', (e) => {
+  if (!$('divider').hasPointerCapture(e.pointerId)) return;
+  const r = work.getBoundingClientRect();
+  const f = work.classList.contains('stack') ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
+  work.style.setProperty('--split', clamp(f * 100, 15, 85).toFixed(1));
+});
+$('divider').addEventListener('dblclick', () => work.style.removeProperty('--split'));
+addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#layers')) $('layers').open = false; });
+
+// ---------- modes ----------
+// At most one is on: a photo tool, a map tool, or adjusting the pose. Without one, dragging pans the view.
+const MODE_TEXT = {
+  guide: 'Stroke roughly along the real skyline where the line is wrong.',
+  erase: 'Brush over trees, clouds and anything that is not the skyline.',
+  'ctrl-photo': 'Click a recognisable spot in the photo.',
+  pose: 'Drag turns the camera. Shift+drag rolls, Alt+drag moves, Alt+wheel changes the view angle. Arrows nudge.',
+  place: 'Click the map where the photo was taken.',
+  pick: 'Now click the same spot on the map or the 3D terrain.',
+  point: 'Click the map to add points.',
+  line: 'Click the map to add vertices, double-click to finish.',
+  polygon: 'Click the map to add corners, double-click to finish.',
+  delete: 'Click a drawing on the map or in the photo to delete it.',
+};
+function syncModes() {
+  const m = S.photoMode || (S.poseMode ? 'pose' : S.mapMode === 'view' ? null : S.mapMode), draft = m === 'line' || m === 'polygon';
+  $('modebar').hidden = !m;
+  $('modeText').textContent = m === 'ridge'
+    ? (ridgePick ? 'Now hold and trace the edge where the photo shows this ridge.' : 'Click a coloured ridgeline in the photo.') : MODE_TEXT[m] || '';
+  $('brushRow').hidden = m !== 'erase'; $('moveBtn').hidden = m !== 'pose'; $('finishBtn').hidden = !draft;
+  $('modeDone').textContent = draft || m === 'pick' || (m === 'ridge' && ridgePick) ? 'Cancel' : 'Done';
+  const press = (id, on) => $(id).setAttribute('aria-pressed', String(on));
+  press('guideBtn', m === 'guide'); press('eraseBtn', m === 'erase'); press('ridgeAdd', m === 'ridge');
+  press('ctrlAdd', m === 'ctrl-photo' || m === 'pick'); press('poseBtn', m === 'pose'); press('placeBtn', m === 'place'); press('moveBtn', S.moveMode);
+  document.querySelectorAll('#drawTools [data-tool]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === m)));
+  $('tuneBox').hidden = m !== 'pose';
+  for (const el of [stage, $('terrSurface')]) {
+    el.classList.toggle('posing', m === 'pose');
+    el.classList.toggle('picking', el === stage ? m === 'ctrl-photo' : m === 'pick');
+  }
+  stage.classList.toggle('erasing', m === 'erase'); stage.classList.toggle('tool', m === 'guide' || m === 'ridge');
+}
+/** Turns a mode on (or off, when it already is). `kind`: 'photoMode' | 'mapMode' | 'poseMode'. */
+function toggleMode(kind, value) {
+  const was = S[kind] === value;
+  cancelAll();
+  if (was) return;
+  if (kind === 'mapMode') { setPanes({ map: true }); setMapMode(value); } else { S[kind] = value; syncModes(); paint(); }
+  work.focus({ preventScroll: true });
+}
+$('modeDone').addEventListener('click', cancelAll);
 
 // ---------- photo panel ----------
-const photoCanvas = $('photoCanvas'), overlay = $('overlayCanvas'), stage = $('stage');
-let paintQueued = false;
+// ---------- photo panel ----------
+const photoCanvas = $('photoCanvas'), overlay = $('overlayCanvas'), stage = $('stage'), lines = $('t3dLines');
+let paintQueued = false, photoDirty = false, sharpen = 0, photoMoving = false, ridgePick = null, linked = true;
 const showOpts = () => ({
   showSkyline: $('showSky').checked,
   showModel: $('showModel').checked && !S.blinkOff && !S.posing, // stale while a pose gesture is in progress
@@ -125,35 +211,78 @@ function paint() {
   paintQueued = true;
   requestAnimationFrame(() => {
     paintQueued = false;
-    T3?.syncVis();
     if (!S.photo) return;
-    paintOn(overlay, photoCanvas.getBoundingClientRect().width, S.photoMode === 'erase' && eraserPos ? { x: eraserPos, r: Number($('brushSize').value) } : null);
-    const lines = T3?.linesCanvas(); // the 3D pane of the side-by-side view shows the same lines
-    if (lines) paintOn(lines, lines.getBoundingClientRect().width, null, { swipe: 1 });
+    if (photoDirty) { photoDirty = false; paintPhoto(); }
+    paintOn(overlay, photoView, S.photoMode === 'erase' && eraserPos != null ? { x: eraserPos, r: Number($('brushSize').value) } : null);
+    if (!$('terrPane').hidden) paintOn(lines, terrView, null, { swipe: 1 });
   });
 }
-function paintOn(cv, width, eraser, extra) {
-  const { W, H } = S.photo, dpr = window.devicePixelRatio || 1;
-  const cw = Math.max(1, Math.round(width * dpr)), ch = Math.max(1, Math.round((width * H / W) * dpr));
+/** Sizes a canvas to its pane and returns [context, view rectangle, device pixel ratio], cleared; null while the pane has no size. */
+function paneContext(cv, view) {
+  const r = view.rect(), dpr = window.devicePixelRatio || 1; if (!r) return null;
+  const cw = Math.round(view.el.clientWidth * dpr), ch = Math.round(view.el.clientHeight * dpr);
   if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, cw, ch);
-  paintOverlay(ctx, cw / W, {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cw, ch);
+  return [ctx, r, dpr];
+}
+function paintPhoto() {
+  const c = paneContext(photoCanvas, photoView); if (!c || !$('showPhoto').checked) return;
+  const [g, r, dpr] = c, src = r.k * dpr > 1 ? S.photo.full : S.photo.work; // full resolution once the working size is enlarged
+  // Smooth scaling of a full-size photo can take a good part of a second without a GPU: only once the view rests.
+  g.imageSmoothingQuality = photoMoving ? 'low' : 'high';
+  clearTimeout(sharpen);
+  if (photoMoving) sharpen = setTimeout(() => { photoMoving = false; photoDirty = true; paint(); }, 200);
+  g.drawImage(src, r.left * dpr, r.top * dpr, r.width * dpr, r.height * dpr);
+}
+function paintOn(cv, view, eraser, extra) {
+  const c = paneContext(cv, view); if (!c) return;
+  const [ctx, r, dpr] = c, { W, H } = S.photo;
+  paintOverlay(ctx, r.k * dpr, {
     W, H, detected: S.rows, hints: S.hints, stroke: guideStroke, model: S.model, proj: S.proj, control: S.control,
     pendingControl: S.pending, hoverId: S.hover, ridgeHints: S.ridgeHints, ridgeDrag, ridgeHover,
-  }, { ...showOpts(), ...extra, unit: dpr, eraser });
+  }, { ...showOpts(), ...extra, unit: dpr, eraser, ox: r.left * dpr, oy: r.top * dpr });
 }
-new ResizeObserver(paint).observe(stage);
+
+// View zoom. The photo and the terrain move together unless unlinked.
+function viewChanged(view, fromUser) {
+  if (fromUser && linked && !$('terrPane').hidden) (view === photoView ? terrView : photoView).set(view);
+  view.el.classList.toggle('zoomed', view.z > 1);
+  if (view === photoView) photoDirty = photoMoving = true;
+  T3?.layout(); paint();
+}
+const viewSize = () => S.photo && { W: S.photo.W, H: S.photo.H };
+/** Alt+wheel changes the camera's view angle while adjusting the pose; every other wheel zooms the view. */
+const claimsWheel = (e) => S.poseMode && e.altKey;
+const photoView = new PaneView(stage, {
+  size: viewSize, onChange: viewChanged, claimsWheel, cancelTool: () => cancelStroke(),
+  claimsDrag: () => S.poseMode || S.photoMode === 'erase' || S.photoMode === 'guide' || (S.photoMode === 'ridge' && !!ridgePick),
+});
+const terrView = new PaneView($('terrSurface'), {
+  size: viewSize, onChange: viewChanged, claimsWheel, cancelTool: () => cancelStroke(), claimsDrag: () => S.poseMode,
+});
+for (const box of document.querySelectorAll('.zoombar')) {
+  const view = box.dataset.view === 'photo' ? photoView : terrView;
+  for (const [text, label, fn] of [['−', 'Zoom out', () => view.zoomBy(1 / 1.5)], ['+', 'Zoom in', () => view.zoomBy(1.5)], ['Fit', 'Show the whole photo', () => view.fit()]]) {
+    const b = document.createElement('button');
+    Object.assign(b, { type: 'button', className: 'btn small', textContent: text, title: label }); b.setAttribute('aria-label', label);
+    b.addEventListener('click', fn); box.append(b);
+  }
+}
+$('linkBtn').addEventListener('click', () => {
+  linked = !linked; $('linkBtn').setAttribute('aria-pressed', String(linked));
+  if (linked) terrView.set(photoView);
+});
 for (const id of ['showSky', 'showModel', 'showDraw', 'modelOpacity', 'swipe']) $(id).addEventListener('input', paint);
-$('showPhoto').addEventListener('input', () => { photoCanvas.style.visibility = $('showPhoto').checked ? '' : 'hidden'; });
+$('showPhoto').addEventListener('input', () => { photoDirty = true; paint(); });
 
 let blinkTimer = null;
 $('blinkBtn').addEventListener('click', () => {
   const on = $('blinkBtn').getAttribute('aria-pressed') !== 'true';
   $('blinkBtn').setAttribute('aria-pressed', String(on));
   clearInterval(blinkTimer); S.blinkOff = false;
-  if (on) blinkTimer = setInterval(() => { S.blinkOff = !S.blinkOff; paint(); }, 600);
-  paint();
+  if (on) blinkTimer = setInterval(() => { S.blinkOff = !S.blinkOff; T3?.layout(); paint(); }, 600);
+  T3?.layout(); paint();
 });
 
 function buildLegend() {
@@ -168,16 +297,12 @@ function buildLegend() {
   }
 }
 buildLegend();
-$('compareBar').hidden = true;
 
-// Pointer position -> working-image px
-function toWork(e) {
-  const r = photoCanvas.getBoundingClientRect(), { W, H } = S.photo;
-  return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H, r.width / W];
-}
+// Pointer position on the photo -> working-image px
+const toWork = (e) => photoView.toWork(e);
 
 // Eraser: erased columns stay empty (and lose their hints) until Restore or a fresh Detect.
-let eraserPos = null, erasing = false;
+let eraserPos = null, erasing = false, beforeErase = null;
 function eraseAt(x) {
   if (!S.rows) return;
   const r = Number($('brushSize').value);
@@ -209,36 +334,30 @@ function finishGuide() {
 }
 // Ridge: click a model ridgeline, then trace the edge the photo shows for it. Two gestures, so
 // that the way from the misplaced line to the edge is not part of the stroke.
-let ridgeDrag = null, ridgeHover = null, ridgePick = null;
+let ridgeDrag = null, ridgeHover = null;
 function finishRidge() {
   const d = ridgeDrag; ridgeDrag = null;
   const xs = d.stroke.map((p) => p[0]);
   if (Math.max(...xs) - Math.min(...xs) < 15) {
-    notify('Hold and trace a longer stretch of the edge, sideways across the photo, for the highlighted ridge.', 'warn'); paint(); return;
+    notify('Trace a longer stretch of the edge, sideways across the photo, for the highlighted ridge.', 'warn'); paint(); return;
   }
   S.ridgeHints.push({ ridge: d.ridge.world, stroke: d.stroke, dist_m: d.ridge.dist_m });
   ridgePick = null; ridgeHover = null;
-  notify('Ridge added. Click another coloured line to match one more, or press Solve again.', 'info');
-  syncControls();
+  notify(''); syncModes(); syncControls();
 }
 overlay.addEventListener('pointerdown', (e) => {
+  if (!S.photo) return;
   if (S.photoMode === 'ridge') {
-    const [x, y, k] = toWork(e);
-    if (ridgePick) {
-      overlay.setPointerCapture(e.pointerId);
-      ridgeDrag = { ridge: ridgePick, stroke: [[x, y]] }; paint(); return;
-    }
-    const r = hitRidge(S.model, x, y, 14 / k);
-    if (!r) { notify('Click one of the coloured ridgelines first.', 'info'); return; }
-    ridgePick = ridgeHover = r;
-    notify('Now hold and trace the edge where the photo shows this ridge. (Press "Match a ridge" twice to pick another line.)', 'info');
-    paint(); return;
+    if (!ridgePick) return; // the line is picked by a click
+    overlay.setPointerCapture(e.pointerId);
+    const [x, y] = toWork(e); ridgeDrag = { ridge: ridgePick, stroke: [[x, y]] }; paint(); return;
   }
   if (S.photoMode === 'guide') {
     overlay.setPointerCapture(e.pointerId);
     const [x, y] = toWork(e); guideStroke = [[x, y]]; paint(); return;
   }
   if (S.photoMode !== 'erase') return;
+  beforeErase = { rows: S.rows.slice(), erased: S.erased.slice(), hints: S.hints.slice() };
   erasing = true; overlay.setPointerCapture(e.pointerId);
   eraserPos = toWork(e)[0]; eraseAt(eraserPos); paint();
 });
@@ -262,37 +381,54 @@ overlay.addEventListener('pointermove', (e) => {
   if (id !== S.hover) setHover(id);
 });
 overlay.addEventListener('pointerup', () => { erasing = false; if (guideStroke) finishGuide(); if (ridgeDrag) finishRidge(); });
-overlay.addEventListener('pointercancel', () => { guideStroke = null; ridgeDrag = null; erasing = false; paint(); });
-overlay.addEventListener('pointerleave', () => { eraserPos = null; erasing = false; if (S.hover) setHover(null); paint(); });
+
+/** Forgets the stroke or pose drag in progress: a second finger came down to move the view. */
+function cancelStroke() {
+  if (erasing && beforeErase) Object.assign(S, beforeErase);
+  guideStroke = null; ridgeDrag = null; erasing = false; poseControls.forEach((c) => c.cancel()); paint();
+}
+overlay.addEventListener('pointercancel', cancelStroke);
+overlay.addEventListener('pointerleave', () => { eraserPos = null; if (S.hover) setHover(null); paint(); });
 overlay.addEventListener('click', (e) => {
   if (!S.photo) return;
   const [x, y, k] = toWork(e);
-  if (S.photoMode === 'ctrl-photo') {
-    S.pending = [x, y]; S.photoMode = null; stage.classList.remove('picking');
-    setMapMode('pick'); syncPicking();
-    notify('Now click the same spot on the map or on the 3D view.', 'info');
-    paint();
-  } else if (S.pending && T3?.pickFromOverlay(e)) { // 3D only: the overlay sits on the 3D view
-    /* picked */
+  if (S.photoMode === 'ridge') {
+    if (ridgePick) return;
+    ridgePick = ridgeHover = hitRidge(S.model, x, y, 14 / k);
+    notify(ridgePick ? '' : 'Click one of the coloured ridgelines.', 'info', 3000);
+    syncModes(); paint();
+  } else if (S.photoMode === 'ctrl-photo') {
+    if (x < 0 || y < 0 || x > S.photo.W || y > S.photo.H) return;
+    S.pending = [x, y]; S.photoMode = null;
+    if ($('mapPane').hidden && $('terrPane').hidden) setPanes({ map: true });
+    setMapMode('pick'); paint();
   } else if (S.mapMode === 'delete') {
     const id = hitTest(S.proj, x, y, 12 / k);
     if (id) deleteFeature(id);
   }
 });
 
-function setPhotoMode(m) {
-  S.photoMode = m;
-  stage.classList.toggle('erasing', m === 'erase');
-  stage.classList.toggle('guiding', m === 'guide' || m === 'ridge');
-  $('ridgeAdd').setAttribute('aria-pressed', String(m === 'ridge'));
-  $('guideBtn').setAttribute('aria-pressed', String(m === 'guide'));
-  stage.classList.toggle('picking', m === 'ctrl-photo');
-  $('eraseBtn').setAttribute('aria-pressed', String(m === 'erase'));
-  $('ctrlAdd').classList.toggle('on', m === 'ctrl-photo');
-  eraserPos = null; guideStroke = null; ridgeDrag = null; ridgeHover = null; ridgePick = null; paint();
-}
-$('eraseBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'erase' ? null : 'erase'));
-$('guideBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'guide' ? null : 'guide'));
+$('eraseBtn').addEventListener('click', () => toggleMode('photoMode', 'erase'));
+$('guideBtn').addEventListener('click', () => toggleMode('photoMode', 'guide'));
+
+// Adjusting the pose by hand: drags on the photo or the terrain pane turn the camera.
+const poseOpts = {
+  getCamera: currentCamera, setCamera: setPose,
+  isActive: () => S.poseMode && !!S.photo && !!S.camera,
+  mode: () => (S.moveMode ? 'move' : 'look'), keyTarget: work,
+};
+const poseControls = [
+  new PoseControl(overlay, { ...poseOpts, toWork }),
+  new PoseControl(lines, { ...poseOpts, toWork: (e) => terrView.toWork(e), keys: false }),
+];
+$('poseBtn').addEventListener('click', async () => {
+  if (S.poseMode) { cancelAll(); return; }
+  if (!(await ensureCamera())) return;
+  toggleMode('poseMode', true); updateAgl(); $('tuneBox').scrollIntoView({ block: 'nearest' });
+  // Something has to show the pose while it is dragged (the model lines only follow afterwards).
+  if ($('terrPane').hidden && Number($('t3dBlend').value) === 0) setPanes({ terrain: true });
+});
+$('moveBtn').addEventListener('click', () => { S.moveMode = !S.moveMode; syncModes(); });
 $('restoreBtn').addEventListener('click', () => {
   if (!S.raw) return;
   S.rows = S.raw.slice(); S.hints.fill(null); S.erased.fill(0); paint();
@@ -300,18 +436,7 @@ $('restoreBtn').addEventListener('click', () => {
 
 // ---------- map ----------
 let map = null;
-function setMapMode(m) {
-  S.mapMode = m;
-  map?.setMode(m);
-  $('placeBtn').classList.toggle('on', m === 'place');
-  document.querySelectorAll('#drawTools [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === m));
-  $('draftRow').hidden = !(m === 'line' || m === 'polygon');
-  $('mapHint').textContent = {
-    place: 'Click where the photo was taken', pick: 'Click the matching spot', point: 'Click to add a point',
-    line: 'Click to add vertices, double-click to finish', polygon: 'Click to add corners, double-click to finish',
-    delete: 'Click a feature to delete it', view: '',
-  }[m];
-}
+function setMapMode(m) { S.mapMode = m; map?.setMode(m); syncModes(); }
 
 function setHover(id) {
   S.hover = id; map?.setHover(id); paint();
@@ -351,22 +476,23 @@ function placeCamera(lon, lat) {
   if (first) map?.flyTo(lon, lat, 11);
   syncLocation(false);
   checkGround();
+  T3?.refresh();
 }
 function syncLocation(pushToMap = true) {
   const p = S.prior;
   $('locPos').textContent = p ? `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}` : 'not set';
-  $('yawUnknown').checked = S.yawUnknown;
-  $('yawNum').disabled = S.yawUnknown;
   $('yawNum').value = S.yawUnknown ? '' : S.yaw.toFixed(0);
-  $('fovRange').value = S.hfov; $('fovNum').value = S.hfov.toFixed(1);
+  syncSearch();
+  $('fovNum').value = S.hfov.toFixed(1);
   $('altNum').value = S.alt == null ? '' : Math.round(S.alt);
-  $('toAlign').disabled = !p;
-  $('placeBtn').textContent = p ? 'Move camera (click map)' : 'Click map to place camera';
+  $('placeBtn').textContent = p ? 'Move' : 'Set on map';
   if (p && pushToMap) map?.updatePrior({ yaw: S.yawUnknown ? null : S.yaw, hfov: S.hfov });
-  if (p) { S.done.add(2); S.unlocked = Math.max(S.unlocked, 3); setStep(S.step); }
-  $('solveBtn').disabled = !(p && S.rows);
-  $('ctrlAdd').disabled = !p;
-  $('ridgeAdd').disabled = !p;
+  syncUI();
+}
+/** Without a heading, all directions are searched whatever is chosen. */
+function syncSearch() {
+  $('searchRange').disabled = S.yawUnknown;
+  if (S.yawUnknown) $('searchRange').value = 180;
 }
 let groundTok = 0, groundTimer;
 function checkGround() {
@@ -374,41 +500,34 @@ function checkGround() {
   groundTimer = setTimeout(async () => {
     if (!S.prior) return;
     const tok = ++groundTok;
-    $('locElev').textContent = 'checking…';
+    $('locElev').textContent = '';
     try {
       const r = await call('elevation', { lon: S.prior.lon, lat: S.prior.lat });
       if (tok !== groundTok) return;
       if (r.elev == null) {
-        $('locElev').textContent = 'no terrain data here';
+        $('locElev').textContent = '· no terrain data here';
         notify('This location is outside the terrain coverage. Move the camera marker onto land covered by the terrain data.', 'warn');
       } else {
-        $('locElev').textContent = `${Math.round(r.elev)} m`;
-        if ($('notice').textContent.includes('outside the terrain coverage')) notify('');
+        $('locElev').textContent = `· ground ${Math.round(r.elev)} m`;
+        if ($('noticeText').textContent.includes('outside the terrain coverage')) notify('');
       }
-    } catch (e) { if (tok === groundTok) $('locElev').textContent = '-'; }
+    } catch (e) { if (tok === groundTok) $('locElev').textContent = ''; }
   }, 250);
 }
-$('placeBtn').addEventListener('click', () => setMapMode(S.mapMode === 'place' ? 'view' : 'place'));
-$('yawUnknown').addEventListener('change', (e) => {
-  S.yawUnknown = e.target.checked;
-  if (!S.yawUnknown && S.yaw == null) S.yaw = 0;
-  syncLocation();
-});
+$('placeBtn').addEventListener('click', () => toggleMode('mapMode', 'place'));
 $('yawNum').addEventListener('input', (e) => {
   const v = parseFloat(e.target.value);
-  if (Number.isFinite(v)) { S.yaw = ((v % 360) + 360) % 360; S.yawUnknown = false; map?.updatePrior({ yaw: S.yaw }); }
+  S.yawUnknown = !Number.isFinite(v);
+  if (!S.yawUnknown) S.yaw = wrap360(v);
+  map?.updatePrior({ yaw: S.yawUnknown ? null : S.yaw }); syncSearch();
 });
-function setFov(v) {
-  if (!Number.isFinite(v)) return;
+$('fovNum').addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value); if (!Number.isFinite(v)) return;
   S.hfov = clamp(v, 10, 120);
-  $('fovRange').value = S.hfov; if (document.activeElement !== $('fovNum')) $('fovNum').value = S.hfov.toFixed(1);
-  $('fovSrc').textContent = 'Set manually.';
+  $('fovSrc').textContent = 'set by hand'; $('fovSrc').title = '';
   map?.updatePrior({ hfov: S.hfov });
-}
-$('fovRange').addEventListener('input', (e) => setFov(parseFloat(e.target.value)));
-$('fovNum').addEventListener('input', (e) => setFov(parseFloat(e.target.value)));
+});
 $('altNum').addEventListener('input', (e) => { const v = parseFloat(e.target.value); S.alt = Number.isFinite(v) ? v : null; });
-$('toAlign').addEventListener('click', () => { setMapMode('view'); setStep(3); });
 
 // ---------- photo loading ----------
 async function onFile(file) {
@@ -421,16 +540,11 @@ async function onFile(file) {
   let photo;
   try { photo = await loadPhoto(file); } catch (e) { notify(e.message, 'error'); return; }
   notify('');
+  cancelAll();
   S.photo = photo;
-  Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], ridgeHints: [], pending: null, hover: null });
+  Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], ridgeHints: [], pending: null, hover: null, result: null });
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
-  S.done = new Set([1]); S.unlocked = 2;
-  T3?.reset();
-  setPhotoMode(null);
-  photoCanvas.width = photo.W; photoCanvas.height = photo.H;
-  photoCanvas.getContext('2d').drawImage(photo.work, 0, 0);
-  stage.classList.remove('empty');
-  $('resultBox').hidden = true; $('compareBar').hidden = true;
+  layoutPanes(); T3?.reset(); photoView.fit(); terrView.fit();
   map?.setSolved(null); syncControls();
 
   const x = photo.exif;
@@ -442,10 +556,9 @@ async function onFile(file) {
     ['Heading', x.heading != null ? `${x.heading.toFixed(0)}°` : 'none in photo'],
     ['Focal (35mm)', x.f35 ? `${x.f35} mm` : 'none in photo'],
   ]);
-  $('photoInfo').hidden = false;
 
   S.hfov = x.hfov ? clamp(x.hfov, 10, 120) : DEFAULT_FOV;
-  $('fovSrc').textContent = x.hfov ? `From the photo's focal length (${x.f35} mm equivalent).` : `No focal length in the photo, using the default ${DEFAULT_FOV}°.`;
+  fovSource(x.hfov ? 'from the photo' : 'a guess', x.hfov ? `From the photo's focal length (${x.f35} mm equivalent).` : `No focal length in the photo, using the default ${DEFAULT_FOV}°.`);
   lensFov(photo);
   S.alt = x.alt;
   // The photo's own GPS fix: a soft prior for the solver, kept even if the marker is moved.
@@ -454,22 +567,18 @@ async function onFile(file) {
   if (x.gps) {
     S.prior = { lon: x.gps.lon, lat: x.gps.lat };
     map?.setPrior(priorForMap()); map?.flyTo(x.gps.lon, x.gps.lat, 11);
-    $('locPrompt').textContent = 'Using the GPS position stored in the photo. Drag the marker to correct it.';
-    setMapMode('view'); checkGround();
-    notify(x.heading == null ? 'The photo has no compass heading, so the engine will search all directions. Set a heading on the map if you know it.' : '', 'info');
+      checkGround();
   } else {
     S.prior = null; map?.setPrior(null);
-    $('locPrompt').textContent = 'No GPS in this photo. Click the map where the photo was taken.';
-    setMapMode('place');
-    notify('This photo has no GPS location. Click the map where it was taken.', 'info');
+    toggleMode('mapMode', 'place');
   }
-  $('locElev').textContent = '-';
+  $('locElev').textContent = '';
   syncLocation();
-  finishStep(1, false);
-  setStep(2);
-  $('detectBtn').disabled = false;
-  paint();
+  T3?.refresh();
+  runDetect(false);
 }
+/** Where the view angle comes from: a short note, with the details on hover. */
+function fovSource(short, long) { $('fovSrc').textContent = short; $('fovSrc').title = long; }
 /**
  * Refines the FOV from the lens focal and the engine's phone sensor table (`lens_focal`).
  * The 35 mm-equivalent FOV set on load stays when the engine is unavailable, the camera is
@@ -480,13 +589,13 @@ function lensFov(photo) {
   call('lens_focal', { width: photo.W, height: photo.H, ...photo.exif.lens }).then((r) => {
     if (!r || r.source !== 'table' || S.photo !== photo || S.hfov !== fov0) return;
     S.hfov = clamp(r.hfov_deg, 10, 120);
-    $('fovRange').value = S.hfov; $('fovNum').value = S.hfov.toFixed(1);
+    $('fovNum').value = S.hfov.toFixed(1);
     const zoom = r.lens.zoom > 1 ? `, ${r.lens.zoom}× digital zoom` : '';
-    $('fovSrc').textContent = `From the ${r.lens.model} ${r.lens.camera} camera's lens (${photo.exif.lens.focal_mm ?? '?'} mm on a ${r.lens.sensor_width_mm} mm wide sensor${zoom}).`;
+    fovSource('from the lens', `From the ${r.lens.model} ${r.lens.camera} camera's lens (${photo.exif.lens.focal_mm ?? '?'} mm on a ${r.lens.sensor_width_mm} mm wide sensor${zoom}).`);
     if (S.prior) map?.updatePrior({ hfov: S.hfov });
   }).catch(() => { /* keep the 35 mm-equivalent FOV */ });
 }
-$('fileInput').addEventListener('change', (e) => onFile(e.target.files[0]));
+$('fileInput').addEventListener('change', (e) => { onFile(e.target.files[0]); e.target.value = ''; }); // so the same file can be opened again
 let dragDepth = 0;
 addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.body.classList.add('dragging'); });
 addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
@@ -502,6 +611,7 @@ let detectSeq = 0;
 async function runDetect(withHints) {
   if (!S.photo) { notify('Choose a photo first.', 'warn'); return; }
   const seq = ++detectSeq, btn = $('detectBtn'); busy(btn, true);
+  $('skyInfo').textContent = '';
   $('progress').hidden = false; $('progress').textContent = withHints ? 'Re-detecting with your guide…' : 'Detecting skyline…';
   try {
     const { W, H, work } = S.photo;
@@ -513,12 +623,11 @@ async function runDetect(withHints) {
     if (!withHints) S.raw = r.rows;
     S.rows = r.rows.map((y, i) => (S.erased[i] ? null : y));
     const n = S.rows.filter((v) => v != null).length;
-    if (withHints) notify('Re-detected around your guide. Stroke again where it is still wrong; erase what is not the skyline.', 'info', 8000);
-    else if (r.uncertain) notify('The skyline looks uncertain (haze or cloud). Use Guide to stroke roughly along the real skyline, and erase where it is not visible.', 'warn');
-    else if (n < W * 0.2) notify('Little skyline was found. Guide it with a rough stroke, or try a photo with a clearer horizon.', 'warn');
-    else notify('Skyline detected. Where it is wrong, stroke roughly along the real skyline with Guide; erase trees, clouds and anything not visible. Then solve.', 'info', 10000);
-    $('eraseBtn').disabled = false; $('guideBtn').disabled = false; $('restoreBtn').disabled = false;
-    $('solveBtn').disabled = !S.prior;
+    $('skyInfo').textContent = `${Math.round((100 * n) / W)}% of the width${r.uncertain ? ', uncertain' : ''}`;
+    if (withHints) notify('');
+    else if (r.uncertain) notify('The skyline looks uncertain (haze or cloud). Use "Redraw part" to stroke roughly along the real skyline, and erase where it is not visible.', 'warn');
+    else if (n < W * 0.2) notify('Little skyline was found. Use "Redraw part" to stroke along it, or try a photo with a clearer horizon.', 'warn');
+    syncUI();
     paint();
   } catch (e) {
     notify(`Skyline detection failed: ${e.message}`, 'error');
@@ -533,11 +642,9 @@ $('detectBtn').addEventListener('click', () => runDetect(false));
 function finishControl(lon, lat, sigmaM) {
   if (!S.pending) return;
   S.control.push({ px: S.pending, lon, lat, sigmaM }); S.pending = null;
-  setMapMode('view'); syncPicking(); notify('');
+  setMapMode('view'); notify('');
   syncControls();
 }
-/** Crosshair on the 3D view while a control point waits for its world point. */
-function syncPicking() { T3?.syncPicking(); }
 function syncControls() {
   const ol = $('ctrlList'); ol.replaceChildren();
   S.control.forEach((c, i) => {
@@ -557,27 +664,14 @@ function syncControls() {
     b.addEventListener('click', () => { S.ridgeHints.splice(i, 1); syncControls(); });
     li.append(b); rl.append(li);
   });
-  $('ctrlCount').textContent = S.control.length;
-  $('ridgeCount').textContent = S.ridgeHints.length;
-  $('ridgeSolve').disabled = !S.ridgeHints.length;
   map?.setControls(S.control);
-  paint();
+  syncUI(); paint();
 }
 $('ridgeAdd').addEventListener('click', () => {
-  if (!S.photo) return;
-  if (S.photoMode === 'ridge') { cancelAll(); return; }
-  if (!S.model?.ridges?.length) { notify('Solve first: ridgelines are drawn over the photo once there is a pose.', 'warn'); return; }
-  setMapMode('view'); setPhotoMode('ridge');
+  toggleMode('photoMode', 'ridge');
   $('showModel').checked = true;
-  notify('Click a coloured ridgeline in the photo.', 'info');
 });
-$('ridgeSolve').addEventListener('click', () => { setPhotoMode(null); $('solveBtn').click(); });
-$('ctrlAdd').addEventListener('click', () => {
-  if (!S.photo) return;
-  if (S.photoMode === 'ctrl-photo') { cancelAll(); return; }
-  setMapMode('view'); setPhotoMode('ctrl-photo');
-  notify('Click a recognisable spot in the photo.', 'info');
-});
+$('ctrlAdd').addEventListener('click', () => { if (S.pending) cancelAll(); else toggleMode('photoMode', 'ctrl-photo'); });
 
 // ---------- solve ----------
 const controlArgs = () => S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.lat, alt: null, map_sigma_m: c.sigmaM || 0 }));
@@ -596,16 +690,16 @@ function skylinePoints() {
   for (let x = 0; x < S.rows.length; x += 4) if (S.rows[x] != null) pts.push([x, S.rows[x]]);
   return pts;
 }
-$('searchRange').addEventListener('input', (e) => { $('searchOut').textContent = e.target.value; });
 
 $('solveBtn').addEventListener('click', async () => {
-  if (!S.prior || !S.rows) return;
+  if (!S.prior || !S.rows || S.solving) return;
+  cancelAll();
   const skyline = skylinePoints();
   if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) {
     notify('There is too little skyline left to solve. Re-detect or restore erased columns.', 'warn'); return;
   }
-  const { W, H } = S.photo, btn = $('solveBtn'); busy(btn, true);
-  notify('');
+  const { W, H } = S.photo, photo = S.photo;
+  S.solving = true; syncUI();
   const prior = {
     lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, yaw: S.yawUnknown ? null : S.yaw,
     pitch: 0, roll: 0, hfov_deg: S.hfov, width: W, height: H,
@@ -620,12 +714,13 @@ $('solveBtn').addEventListener('click', async () => {
       yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
       altitude: $('altMode').value, location_radius_m: radius,
     }, { onProgress: (m) => { prog.textContent = m; } });
+    if (S.photo !== photo) return; // another photo was opened meanwhile
+    S.model = null; // drawn from the old pose; the refresh below brings the new one
     S.camera = { ...r.camera, width: W, height: H };
-    S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
+    S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
     showResult(r);
     map?.setSolved(S.camera); T3?.poseChanged(currentCamera());
-    $('compareBar').hidden = false; $('showModel').checked = true;
-    finishStep(3, false);
+    $('showModel').checked = true; T3?.refresh();
     scheduleRefresh({ render: true, project: true }, 0);
   } catch (e) {
     const msg = String(e.message || e);
@@ -634,7 +729,7 @@ $('solveBtn').addEventListener('click', async () => {
     } else {
       notify(`Alignment failed: ${msg}. Try correcting the camera position, setting the heading, erasing trees and clouds from the skyline, or adding control points.`, 'error');
     }
-  } finally { busy(btn, false); $('solveBtn').disabled = !(S.prior && S.rows); prog.hidden = true; }
+  } finally { S.solving = false; prog.hidden = true; syncUI(); }
 });
 
 function showResult(r) {
@@ -655,8 +750,8 @@ function showResult(r) {
     [S.control.length ? 'Control points kept' : 'Skyline points used', r.inliers == null ? '-' : S.control.length ? `${r.inliers} / ${S.control.length}` : String(r.inliers)],
     ['Time', r.ms != null ? `${(r.ms / 1000).toFixed(1)} s solving, ${((r.fetch_ms || 0) / 1000).toFixed(1)} s fetching terrain` : '-'],
   ]);
-  $('resultBox').hidden = false;
   buildTune();
+  let low = true;
   const frac = r.inliers == null || !S.control.length ? 1 : r.inliers / S.control.length;
   // A point missed by many times the error its click and map σ allow: the pose (often a
   // wrong place found by the search) disagrees with it, or the point itself is wrong.
@@ -672,10 +767,12 @@ function showResult(r) {
     const list = bad.map(m => `point ${m.i + 1} by ${m.px == null ? 'a lot (it is behind the camera)' : `${fmt(m.px, 0)} px`}, against a σ of ${fmt(m.sigma_px, 0)} px`).join('; ');
     notify(`Low confidence: the solution misses ${list}. The search may have found the wrong place, or the point's map location or pixel is off. Check the points, narrow the search radius, or add a point further away.`, 'warn');
   } else if (r.misfit_px > 8 || frac < 0.5) {
-    notify(`Low confidence: the model skyline only loosely matches (misfit ${fmt(r.misfit_px, 1)} px${S.control.length ? `, ${r.inliers} of ${S.control.length} control points kept` : ''}). Check the overlay, fix the skyline or location and solve again, or use the fine-tune sliders.`, 'warn');
+    notify(`Low confidence: the model skyline only loosely matches (misfit ${fmt(r.misfit_px, 1)} px${S.control.length ? `, ${r.inliers} of ${S.control.length} control points kept` : ''}). Check the overlay, fix the skyline or location and solve again, or adjust it by hand.`, 'warn');
   } else {
-    notify(`Solved. Misfit ${fmt(r.misfit_px, 1)} px. Compare the model with the photo and fine-tune if needed.`, 'info', 8000);
+    low = false; notify('');
   }
+  S.result = { low, text: `${low ? 'Low confidence' : 'Solved'} · ${S.control.length ? 'points' : 'misfit'} ${fmt(r.misfit_px, 1)} px${S.control.length ? ' off' : ''} · heading ${fmt(c.yaw, 0)}°` };
+  syncUI();
 }
 
 // ---------- fine-tune & refresh ----------
@@ -693,17 +790,21 @@ function buildTune() {
     const lab = document.createElement('label'); lab.textContent = t.label; lab.htmlFor = `tune-${t.k}`;
     const inp = document.createElement('input');
     Object.assign(inp, { type: 'range', id: `tune-${t.k}`, min: t.min, max: t.max, step: t.step, value: S.tune[t.k] ?? 0 });
-    const out = document.createElement('output'); out.htmlFor = inp.id;
-    const show = () => { out.textContent = `${(abs[t.k] + (S.tune[t.k] ?? 0)).toFixed(['alt', 'e', 'n'].includes(t.k) ? 0 : 1)}${t.unit}`; };
+    const num = document.createElement('input'), unit = document.createElement('span');
+    Object.assign(num, { type: 'number', step: t.step }); num.setAttribute('aria-label', `${t.label}, exact value`);
+    unit.textContent = t.unit.trim();
+    const show = () => { if (document.activeElement !== num) num.value = (abs[t.k] + (S.tune[t.k] ?? 0)).toFixed(['alt', 'e', 'n'].includes(t.k) ? 0 : 1); };
     show();
-    inp.addEventListener('input', () => {
-      S.tune[t.k] = Number(inp.value); show();
-      poseUpdated(true);
+    inp.addEventListener('input', () => { S.tune[t.k] = Number(inp.value); show(); poseUpdated(true); });
+    num.addEventListener('input', () => {
+      const v = parseFloat(num.value); if (!Number.isFinite(v)) return;
+      S.tune[t.k] = t.k === 'yaw' || t.k === 'roll' ? wrap180(v - abs[t.k]) : v - abs[t.k];
+      syncTune(); poseUpdated(true);
     });
-    inp.dataset.k = t.k;
     tuneUI[t.k] = { inp, show, t };
-    box.append(lab, inp, out);
+    box.append(lab, inp, num, unit);
   }
+  $('tuneReset').textContent = c.manual ? 'Reset to start' : 'Reset to solved';
 }
 // Show the tune offsets in the sliders (widening a range when a gesture went past it).
 function syncTune() {
@@ -712,13 +813,24 @@ function syncTune() {
     inp.min = Math.min(t.min, Math.floor(v)); inp.max = Math.max(t.max, Math.ceil(v)); inp.value = v; show();
   }
 }
+let aglTimer = 0, aglTok = 0;
+/** The camera's height over the engine's DEM (the one solving and picking use), while adjusting by hand. */
+function updateAgl() {
+  clearTimeout(aglTimer);
+  const tok = ++aglTok;
+  aglTimer = setTimeout(async () => {
+    const cam = currentCamera(); if (!cam || !S.poseMode) return;
+    const g = await call('elevation', { lon: cam.lon, lat: cam.lat }).then((r) => r.elev).catch(() => null);
+    if (tok === aglTok) $('t3dAgl').textContent = g == null ? '' : `${(cam.alt - g).toFixed(1)} m above ground`;
+  }, 200);
+}
 // Everything that follows the pose: map cone, 3D view, and (debounced) the engine's model lines.
 function poseUpdated(final) {
   const cam = currentCamera();
   map?.setSolved(cam);
   T3?.poseChanged(cam);
   S.posing = !final;
-  if (final) { syncPriorFromPose(cam); paint(); }
+  if (final) { syncPriorFromPose(cam); syncUI(); updateAgl(); paint(); }
   scheduleRefresh({ render: true, project: true });
 }
 /** Set the pose from a full Camera JSON (gestures, keys, the 3D panel). */
@@ -756,10 +868,10 @@ async function ensureCamera() {
   S.camera = { lon: S.prior.lon, lat: S.prior.lat, alt, yaw: S.yawUnknown ? 0 : S.yaw, pitch: 0, roll: 0, hfov_deg: S.hfov, width: W, height: H, manual: true };
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
   fillKv($('resultKv'), [['Pose', 'manual, from the GPS position and heading'], ['Altitude', `${fmt(alt, 0)} m`], ['Heading', S.yawUnknown ? 'unknown (north)' : `${fmt(S.yaw, 1)}°`], ['FOV', `${fmt(S.hfov, 1)}°`]]);
-  $('resultBox').hidden = false; $('compareBar').hidden = false;
-  buildTune(); map?.setSolved(S.camera);
+  S.result = { low: false, text: 'Not solved: starting pose' };
+  syncUI(); buildTune(); map?.setSolved(S.camera);
   scheduleRefresh({ render: true, project: true }, 0);
-  if (S.yawUnknown) notify('No heading known: the view starts facing north. Drag the photo to turn the 3D view until it matches.', 'info', 8000);
+  if (S.yawUnknown) notify('No heading known: the view starts facing north. Use "Adjust by hand" and drag until it matches.', 'info', 8000);
   return true;
 }
 $('tuneReset').addEventListener('click', resetPose);
@@ -769,13 +881,14 @@ function resetPose() {
   scheduleRefresh({ render: true, project: true }, 0);
 }
 /** Re-run the solver with the current pose as the prior and a narrow search. */
-async function resolveHere(btn) {
-  if (!S.camera || !S.rows) { notify('Detect the skyline first (and erase trees and clouds), then re-solve from here.', 'warn'); return; }
+async function resolveHere() {
+  if (!S.camera || !S.rows || S.solving) return;
   const skyline = skylinePoints();
   if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) { notify('There is too little skyline left to solve.', 'warn'); return; }
-  const cam = currentCamera(), { W, H } = S.photo;
-  busy(btn, true); notify('');
-  const prog = $('progress'); prog.hidden = false; prog.textContent = 'Re-solving from the current pose…';
+  cancelAll();
+  const cam = currentCamera(), { W, H } = S.photo, photo = S.photo;
+  S.solving = true; syncUI();
+  const prog = $('progress'); prog.hidden = false; prog.textContent = 'Refining from the current pose…';
   try {
     const r = await call('solve', {
       prior: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
@@ -785,14 +898,17 @@ async function resolveHere(btn) {
       // hints are solved by the point solver.
       solver: S.control.length >= 3 || S.ridgeHints.length ? 'auto' : 'classic',
     }, { onProgress: (m) => { prog.textContent = m; } });
+    if (S.photo !== photo) return;
+    S.model = null;
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
     showResult(r);
     poseUpdated(true);
     scheduleRefresh({ render: true, project: true }, 0);
-  } catch (e) { notify(`Re-solve failed: ${e.message}`, 'error'); }
-  finally { busy(btn, false); prog.hidden = true; }
+  } catch (e) { notify(`Refining failed: ${e.message}`, 'error'); }
+  finally { S.solving = false; prog.hidden = true; syncUI(); }
 }
+$('resolveBtn').addEventListener('click', resolveHere);
 
 // Debounced, coalescing refresh: at most one render/project in flight; the newest camera wins.
 const R = { render: false, project: false, timer: null, promise: null };
@@ -811,7 +927,7 @@ function runRefresh() {
         const doRender = R.render, doProject = R.project;
         R.render = R.project = false;
         if (!cam) break;
-        if (doRender) { S.model = await call('render', { camera: cam }, { onProgress: engineProgress }); paint(); }
+        if (doRender) { S.model = await call('render', { camera: cam }, { onProgress: engineProgress }); syncUI(); paint(); }
         if (doProject) {
           S.proj = S.features.features.length
             ? await call('project', { camera: cam, geojson: S.features, drape: true }, { onProgress: engineProgress })
@@ -847,7 +963,7 @@ function featuresChanged() {
   const f = S.features.features, n = (t) => f.filter((x) => x.geometry.type === t).length;
   $('featCount').textContent = f.length
     ? `${f.length} feature${f.length > 1 ? 's' : ''} (${n('Point')} point, ${n('LineString')} line, ${n('Polygon')} polygon). Hover one to highlight it in both views.`
-    : 'No drawings yet. Hover a feature to highlight it in both views.';
+    : 'Draw on the map; it appears in the photo.';
   if (S.hover && !f.some((x) => x.properties.id === S.hover)) setHover(null);
   scheduleRefresh({ project: true }, 60);
 }
@@ -866,20 +982,28 @@ $('drawTools').addEventListener('click', (e) => {
     if (S.features.features.length && confirm('Delete all drawings?')) { S.features.features = []; featuresChanged(); }
     return;
   }
-  const t = b.dataset.tool;
-  setPhotoMode(null);
-  setMapMode(S.mapMode === t ? 'view' : t);
+  toggleMode('mapMode', b.dataset.tool);
 });
 $('finishBtn').addEventListener('click', () => map?.finishDraft());
-$('cancelBtn').addEventListener('click', () => map?.cancelDraft());
 
+/** Back to plain viewing: every tool off, unfinished strokes and points dropped. */
 function cancelAll() {
-  S.pending = null; setPhotoMode(null); map?.cancelDraft(); setMapMode('view'); syncPicking(); notify(''); paint();
+  S.pending = null; S.photoMode = null; S.poseMode = false;
+  eraserPos = null; guideStroke = null; ridgeDrag = null; ridgeHover = null; ridgePick = null;
+  setMapMode('view'); notify(''); paint();
 }
 addEventListener('keydown', (e) => {
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) && document.activeElement.type !== 'range') return;
+  if (e.ctrlKey || e.metaKey || e.altKey || $('srcDialog').open) return;
   if (e.key === 'Escape') cancelAll();
   else if (e.key === 'Enter' && (S.mapMode === 'line' || S.mapMode === 'polygon')) map?.finishDraft();
+  else if (e.key === 'm') $('mapBtn').click();
+  else if (e.key === 't') $('terrBtn').click();
+  else if (e.key === 'c') $('sideBtn').click();
+  else if (e.key === '0') photoView.fit();
+  else if (S.poseMode) return; // +/- change the view angle there
+  else if (e.key === '+' || e.key === '=') photoView.zoomBy(1.25);
+  else if (e.key === '-') photoView.zoomBy(1 / 1.25);
 });
 
 // ---------- export ----------
@@ -914,14 +1038,10 @@ map?.setFeatures(S.features);
 featuresChanged();
 try {
   T3 = initTerrainUI({
-    S, $, notify, busy, paint,
-    getCamera: currentCamera,
-    setCamera: setPose,
-    ensureCamera, resetPose, resolveHere,
-    setStep, finishControl,
+    S, $, notify, getCamera: currentCamera, ensureCamera, finishControl, photoView, terrView,
+    wanted: () => !$('terrPane').hidden,
     unproject: (camera, px) => call('unproject', { camera, px }).then((r) => r.hit),
-    elevation: (lon, lat) => call('elevation', { lon, lat }).then((r) => r.elev),
   });
 } catch (e) { console.error('3D terrain view unavailable', e); }
-setStep(1);
 setMapMode('view');
+syncUI();

@@ -13,200 +13,180 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <h1>Monoplot</h1>
-    <p class="tagline">Draw map features into a photo of mountains.</p>
+<main id="work" class="work" tabindex="-1" aria-label="Views">
+  <section id="photoPane" class="pane" aria-label="Photo">
+    <div id="stage" class="surface">
+      <canvas id="photoCanvas"></canvas>
+      <canvas id="overlayCanvas"></canvas>
+    </div>
+    <div class="bars">
+      <div class="bar" role="group" aria-label="Views">
+        <button type="button" id="mapBtn" class="btn small" aria-pressed="false" title="Show the map beside the photo (M)">Map</button>
+        <button type="button" id="terrBtn" class="btn small" aria-pressed="false" title="Show the terrain model in 3D beside the photo (T)">3D terrain</button>
+        <details id="layers" class="pop">
+          <summary class="btn small">Layers</summary>
+          <div class="pop-body">
+            <label class="check"><input type="checkbox" id="showPhoto" checked> Photo</label>
+            <label class="check"><input type="checkbox" id="showSky" checked> <i class="sw sw-detected"></i>Detected skyline</label>
+            <label class="check"><input type="checkbox" id="showModel" checked> <i class="sw sw-model"></i>Model skyline and ridges</label>
+            <label class="check"><input type="checkbox" id="showDraw" checked> Drawings</label>
+            <label class="slide">Model opacity <input type="range" id="modelOpacity" min="0" max="1" step="0.05" value="0.9"></label>
+            <label class="slide" title="Show the model only left of a line">Swipe <input type="range" id="swipe" min="0" max="1" step="0.01" value="1"></label>
+            <label class="slide" title="Lay the 3D terrain over the photo">Terrain over photo <input type="range" id="t3dBlend" min="0" max="1" step="0.05" value="0"></label>
+            <button type="button" id="blinkBtn" class="btn small" aria-pressed="false">Blink model</button>
+          </div>
+        </details>
+        <button type="button" id="sideBtn" class="btn small" aria-pressed="true" aria-controls="sidebar" title="Show or hide the controls (C)">Controls</button>
+      </div>
+      <div class="zoombar bar" data-view="photo"></div>
+      <div id="modebar" class="bar modebar" role="status" hidden>
+        <span id="modeText"></span>
+        <label id="brushRow" class="slide" hidden>Brush <input id="brushSize" type="range" min="2" max="80" value="20"></label>
+        <button type="button" id="moveBtn" class="btn small" aria-pressed="false" title="Drag moves the camera instead of turning it (or hold Alt)" hidden>Move</button>
+        <button type="button" id="finishBtn" class="btn small primary" hidden>Finish</button>
+        <button type="button" id="modeDone" class="btn small" title="Esc">Done</button>
+      </div>
+    </div>
+    <div class="legend" id="legend" title="Model ridgelines are coloured by distance" hidden></div>
+    <div class="t3d-attrib" id="blendAttrib" hidden></div>
+    <label id="dropHint" class="drop-hint" for="fileInput">
+      <strong>Choose a photo of mountains</strong>
+      <span>or drop one anywhere. A view with a visible skyline works best.</span>
+      <span>It stays on this device: it is processed in your browser and never uploaded.</span>
+    </label>
+  </section>
+  <div id="divider" class="divider" role="separator" aria-label="Resize the views" hidden></div>
+  <div id="aside" class="aside" hidden>
+    <section id="terrPane" class="pane" aria-label="3D terrain" hidden>
+      <div id="terrSurface" class="surface"><canvas class="t3d-lines" id="t3dLines"></canvas></div>
+      <div class="bars">
+        <div class="bar">
+          <select id="t3dStyle" class="small" aria-label="Terrain style"></select>
+          <button type="button" id="linkBtn" class="btn small" aria-pressed="true" title="Zoom and pan the photo and the terrain together">Zoom with photo</button>
+          <span id="t3dStatus" class="hint"></span>
+        </div>
+        <div class="zoombar bar" data-view="terrain"></div>
+      </div>
+      <div class="t3d-attrib" id="t3dAttrib"></div>
+    </section>
+    <section id="mapPane" class="pane" aria-label="Map" hidden><div id="map" class="map"></div></section>
   </div>
-  <p class="privacy">
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>
-    Your photo stays on this device. It is processed in your browser and never uploaded.
-  </p>
-  <span id="engineStatus" class="chip" title="Terrain engine">engine: starting</span>
-  <button type="button" id="srcBtn" class="btn small" aria-haspopup="dialog">
-    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
-    Terrain sources
-  </button>
-</header>
-
-<nav id="steps" class="steps" aria-label="Steps">
-  <button type="button" data-step="1" class="active"><b>1</b> Photo</button>
-  <button type="button" data-step="2" disabled><b>2</b> Location</button>
-  <button type="button" data-step="3" disabled><b>3</b> Align</button>
-  <button type="button" data-step="4" disabled><b>4</b> Draw</button>
-</nav>
-
-<div id="notice" class="notice" role="status" hidden></div>
-
-<main class="layout">
-  <section class="controls card">
-    <!-- Step 1 -->
-    <div class="step" data-step="1">
-      <h2>1. Photo</h2>
-      <label class="btn primary file-btn">
-        Choose a photo
-        <input id="fileInput" type="file" accept="image/*,.heic,.heif,image/heic,image/heif" hidden>
-      </label>
-      <p class="hint">or drop one anywhere on this page. Landscape or portrait, a view with a visible skyline works best.</p>
-      <dl id="photoInfo" class="kv" hidden></dl>
-    </div>
-
-    <!-- Step 2 -->
-    <div class="step" data-step="2" hidden>
-      <h2>2. Location</h2>
-      <p id="locPrompt" class="hint"></p>
-      <div class="row">
-        <button type="button" id="placeBtn" class="btn">Click map to place camera</button>
-      </div>
-      <dl class="kv" id="locInfo">
-        <dt>Position</dt><dd id="locPos">not set</dd>
-        <dt>Ground</dt><dd id="locElev">-</dd>
-      </dl>
-      <div class="field">
-        <label>Heading</label>
-        <div class="row">
-          <label class="check"><input id="yawUnknown" type="checkbox"> unknown (search all headings)</label>
-        </div>
-        <div class="row">
-          <input id="yawNum" type="number" min="0" max="360" step="1" aria-label="Heading in degrees"> <span>° compass, drag the map handle to turn</span>
-        </div>
-      </div>
-      <div class="field">
-        <label for="fovRange">Field of view (horizontal)</label>
-        <div class="row">
-          <input id="fovRange" type="range" min="10" max="120" step="0.5">
-          <input id="fovNum" type="number" min="10" max="120" step="0.5" aria-label="Field of view in degrees"> °
-        </div>
-        <p id="fovSrc" class="hint"></p>
-      </div>
-      <div class="field">
-        <label for="altNum">Camera altitude <span class="hint">(optional, metres; blank = ground + 1.6 m)</span></label>
-        <input id="altNum" type="number" step="1" placeholder="auto">
-      </div>
-      <button type="button" id="toAlign" class="btn primary" disabled>Continue to align</button>
-    </div>
-
-    <!-- Step 3 -->
-    <div class="step" data-step="3" hidden>
-      <h2>3. Align</h2>
-      <div class="row">
-        <button type="button" id="detectBtn" class="btn">Detect skyline</button>
-        <button type="button" id="guideBtn" class="btn" disabled aria-pressed="false">Guide</button>
-        <button type="button" id="eraseBtn" class="btn" disabled aria-pressed="false">Eraser</button>
-        <button type="button" id="restoreBtn" class="btn" disabled>Restore</button>
-      </div>
-      <div class="row">
-        <label for="brushSize">Brush</label>
-        <input id="brushSize" type="range" min="2" max="80" value="20">
-        <span class="hint">Guide: stroke roughly along the real skyline where the line is wrong; the whole skyline is re-detected around your strokes. Eraser: clear trees, clouds and anything that is not the skyline (whole columns). Restore undoes both.</span>
-      </div>
-      <details id="ctrlBox" class="field">
-        <summary>Control points <span id="ctrlCount" class="chip">0</span> (optional)</summary>
-        <p class="hint">Click a recognisable spot in the photo, then the same spot on the map or (side by side / 3D only) on the 3D view.</p>
-        <div class="row"><button type="button" id="ctrlAdd" class="btn" disabled>Add control point</button></div>
-        <ol id="ctrlList" class="list"></ol>
-      </details>
-      <div class="field">
-        <label for="searchRange">Heading search +/- <b id="searchOut">30</b>°</label>
-        <input id="searchRange" type="range" min="5" max="180" step="5" value="30">
-      </div>
-      <div class="field">
-        <label for="altMode">Camera height</label>
-        <select id="altMode">
-          <option value="auto">Auto</option>
-          <option value="ground">On the ground</option>
-          <option value="search">Search (aircraft, tower)</option>
-        </select>
-        <span class="hint">Auto searches when the photo's GPS altitude is well above the ground. Search tries heights from standing height to 8 km and takes longer.</span>
-      </div>
-      <div class="field">
-        <label for="locMode">Location search</label>
-        <select id="locMode">
-          <option value="0">Off</option>
-          <option value="250">Within 250 m</option>
-          <option value="500">Within 500 m</option>
-          <option value="1000">Within 1 km</option>
-          <option value="2000">Within 2 km</option>
-          <option value="5000">Within 5 km</option>
-        </select>
-        <span class="hint">For a location that may be off (a dropped pin, poor GPS): tries camera positions around it. Takes longer, especially with the height searched. On a valley floor the skyline changes within tens of metres: use a small radius or add control points.</span>
-      </div>
-      <button type="button" id="solveBtn" class="btn primary" disabled>Solve camera</button>
-      <p id="progress" class="progress" hidden></p>
-
-      <div id="resultBox" hidden>
-        <h3>Result</h3>
-        <dl class="kv" id="resultKv"></dl>
-        <h3>Match ridges <span id="ridgeCount" class="chip">0</span></h3>
-        <p class="hint">If the coloured ridgelines miss the ridges in the photo: press "Match a ridge", click a coloured line, then trace the edge where the photo shows that ridge. Two or three ridges at different distances, one of them near, work best. Then solve again. If the lines look like another place altogether, the heading is wrong: set "Heading search" to 180° and solve first (compasses are often far off in aircraft).</p>
-        <div class="row">
-          <button type="button" id="ridgeAdd" class="btn" disabled aria-pressed="false">Match a ridge</button>
-          <button type="button" id="ridgeSolve" class="btn primary" disabled>Solve again</button>
-        </div>
-        <ol id="ridgeList" class="list"></ol>
-        <h3>Fine-tune</h3>
-        <div id="tune" class="tune"></div>
-        <div class="row"><button type="button" id="tuneReset" class="btn">Reset to solved</button></div>
-      </div>
-    </div>
-
-    <!-- Step 4 -->
-    <div class="step" data-step="4" hidden>
-      <h2>4. Draw</h2>
-      <div class="row tools" id="drawTools">
-        <button type="button" class="btn" data-tool="point">Point</button>
-        <button type="button" class="btn" data-tool="line">Line</button>
-        <button type="button" class="btn" data-tool="polygon">Polygon</button>
-        <button type="button" class="btn" data-tool="delete">Delete</button>
-        <button type="button" class="btn" id="clearBtn">Clear all</button>
-      </div>
-      <div class="row" id="draftRow" hidden>
-        <button type="button" id="finishBtn" class="btn primary">Finish</button>
-        <button type="button" id="cancelBtn" class="btn">Cancel</button>
-        <span class="hint">Click the map to add vertices, double-click to finish.</span>
-      </div>
-      <p id="featCount" class="hint">No drawings yet. Hover a feature to highlight it in both views.</p>
-      <h3>Export</h3>
-      <div class="row">
-        <label class="check"><input type="checkbox" id="exportFull"> full resolution (otherwise working size)</label>
-        <button type="button" id="exportBtn" class="btn primary">Download PNG</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="panel card photo-panel" aria-label="Photo">
-    <div class="panel-head">
-      <h2>Photo</h2>
-      <div class="toggles">
-        <label class="check"><input type="checkbox" id="showPhoto" checked> photo</label>
-        <label class="check"><input type="checkbox" id="showSky" checked> <i class="sw sw-detected"></i>detected</label>
-        <label class="check"><input type="checkbox" id="showModel" checked> <i class="sw sw-model"></i>model</label>
-        <label class="check"><input type="checkbox" id="showDraw" checked> drawings</label>
-      </div>
-    </div>
-    <div class="panel-head sub" id="compareBar">
-      <label class="slim">Opacity <input type="range" id="modelOpacity" min="0" max="1" step="0.05" value="0.9"></label>
-      <label class="slim">Swipe <input type="range" id="swipe" min="0" max="1" step="0.01" value="1"></label>
-      <button type="button" id="blinkBtn" class="btn small" aria-pressed="false">Blink</button>
-      <div class="legend" id="legend" title="Model ridge lines are coloured by distance"></div>
-    </div>
-    <div id="stage" class="stage empty">
-      <div class="stage-inner" id="stageInner">
-        <canvas id="photoCanvas"></canvas>
-        <canvas id="overlayCanvas"></canvas>
-      </div>
-      <div class="drop-hint" id="dropHint">
-        <strong>Drop a photo here</strong>
-        <span>or use "Choose a photo". It never leaves your device.</span>
-      </div>
-    </div>
-  </section>
-
-  <section class="panel card map-panel" aria-label="Map">
-    <div class="panel-head"><h2>Map</h2><span id="mapHint" class="hint"></span></div>
-    <div id="map" class="map"></div>
-  </section>
+  <div id="notice" class="notice" role="status" hidden><span id="noticeText"></span><button type="button" id="noticeClose" aria-label="Dismiss">×</button></div>
 </main>
+
+<aside id="sidebar" class="sidebar" aria-label="Controls">
+  <header class="side-head">
+    <h1>Monoplot</h1>
+    <label class="btn small file-btn">Open photo<input id="fileInput" type="file" accept="image/*,.heic,.heif,image/heic,image/heif"></label>
+  </header>
+
+  <div class="side-body">
+    <section class="sec" id="secStart">
+      <h2>Starting guess</h2>
+      <div class="guess">
+        <span></span><span class="col">Start</span><span class="col">Search</span>
+
+        <span class="lab">Position</span>
+        <button type="button" id="placeBtn" class="btn small" disabled aria-pressed="false" title="Click the map where the photo was taken">Set on map</button>
+        <select id="locMode" aria-label="Position search" title="For a dropped pin or poor GPS: tries camera positions around it. Slower. On a valley floor the skyline changes within tens of metres, so keep it small or add control points.">
+          <option value="0" selected>As given</option><option value="250">250 m</option><option value="500">500 m</option><option value="1000">1 km</option><option value="2000">2 km</option><option value="5000">5 km</option>
+        </select>
+        <p id="locInfo" class="hint wide"><span id="locPos">not set</span><span id="locElev"></span></p>
+
+        <label class="lab" for="yawNum">Heading</label>
+        <span class="num"><input id="yawNum" type="number" min="0" max="360" step="1" placeholder="any"> °</span>
+        <select id="searchRange" aria-label="Heading search" title="Phone compasses are often far off, above all in aircraft. Searching all 360° takes a second or so longer.">
+          <option value="5">± 5°</option><option value="15">± 15°</option><option value="30">± 30°</option><option value="60">± 60°</option><option value="90">± 90°</option><option value="180" selected>All 360°</option>
+        </select>
+
+        <label class="lab" for="altNum">Altitude</label>
+        <span class="num"><input id="altNum" type="number" step="1" placeholder="ground"> m</span>
+        <select id="altMode" aria-label="Camera height" title="Auto searches the height when the photo's GPS altitude is well above the ground. Search tries heights from standing height to 8 km and takes longer.">
+          <option value="auto" selected>Auto</option><option value="ground">On the ground</option><option value="search">Search heights</option>
+        </select>
+
+        <label class="lab" for="fovNum">View angle</label>
+        <span class="num"><input id="fovNum" type="number" min="10" max="120" step="0.5"> °</span>
+        <span id="fovSrc" class="hint"></span>
+      </div>
+    </section>
+
+    <section class="sec" id="secSky">
+      <h2>Skyline <span id="skyInfo" class="hint"></span></h2>
+      <div class="row">
+        <button type="button" id="guideBtn" class="btn small" disabled aria-pressed="false" title="Stroke roughly along the real skyline where the line is wrong; the rest is detected again around it">Redraw part</button>
+        <button type="button" id="eraseBtn" class="btn small" disabled aria-pressed="false" title="Clear trees, clouds and anything that is not the skyline (whole columns)">Erase</button>
+        <button type="button" id="restoreBtn" class="btn small" disabled title="Undo every redrawn and erased part">Start over</button>
+        <button type="button" id="detectBtn" class="btn small" hidden>Detect skyline</button>
+      </div>
+    </section>
+
+    <section class="sec" id="secRefine">
+      <h2>Improve the match</h2>
+      <div class="tool">
+        <button type="button" id="ridgeAdd" class="btn small" disabled aria-pressed="false">Match a ridge</button>
+        <span id="ridgeHint" class="hint"></span>
+      </div>
+      <ol id="ridgeList" class="list"></ol>
+      <div class="tool">
+        <button type="button" id="ctrlAdd" class="btn small" disabled aria-pressed="false">Add a point</button>
+        <span class="hint">Click a spot in the photo, then the same spot on the map or 3D terrain.</span>
+      </div>
+      <ol id="ctrlList" class="list"></ol>
+      <div class="tool">
+        <button type="button" id="poseBtn" class="btn small" disabled aria-pressed="false">By hand</button>
+        <span class="hint">Drag the terrain into place, or type exact values.</span>
+      </div>
+      <div id="tuneBox" hidden>
+        <div id="tune" class="tune"></div>
+        <div class="row"><button type="button" id="tuneReset" class="btn small">Reset to solved</button><span class="hint" id="t3dAgl"></span></div>
+      </div>
+    </section>
+
+    <section class="sec" id="secDraw">
+      <h2>Draw and export</h2>
+      <div class="row tools" id="drawTools">
+        <button type="button" class="btn small" data-tool="point" aria-pressed="false">Point</button>
+        <button type="button" class="btn small" data-tool="line" aria-pressed="false">Line</button>
+        <button type="button" class="btn small" data-tool="polygon" aria-pressed="false">Area</button>
+        <button type="button" class="btn small" data-tool="delete" aria-pressed="false">Delete</button>
+        <button type="button" class="btn small" id="clearBtn">Clear all</button>
+      </div>
+      <p id="featCount" class="hint"></p>
+      <div class="row">
+        <button type="button" id="exportBtn" class="btn small" disabled>Download PNG</button>
+        <label class="check"><input type="checkbox" id="exportFull"> full resolution</label>
+      </div>
+    </section>
+
+    <details class="sec" id="photoBox" hidden><summary>Photo details</summary><dl id="photoInfo" class="kv"></dl></details>
+    <details class="sec">
+      <summary>Terrain data and about</summary>
+      <div class="row"><button type="button" id="srcBtn" class="btn small" aria-haspopup="dialog">Terrain sources</button><span id="engineStatus" class="chip">engine: starting</span></div>
+      <p class="hint">Your photo stays on this device. It is processed in your browser and never uploaded.</p>
+      <p class="hint">
+  Terrain data: <a href="https://mapterhorn.com" target="_blank" rel="noopener">Mapterhorn</a>.
+  Base maps: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, <a href="https://www.esri.com" target="_blank" rel="noopener">Esri World Imagery</a> (Esri, Maxar, Earthstar Geographics) and <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (CC-BY-SA),
+  &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.
+  Built with <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre GL JS</a> (BSD-3-Clause),
+  <a href="https://github.com/MikeKovarik/exifr" target="_blank" rel="noopener">exifr</a> (MIT)
+  and, for HEIC photos, <a href="https://github.com/strukturag/libheif" target="_blank" rel="noopener">libheif</a> (LGPL-3.0,
+  via <a href="https://github.com/catdad-experiments/libheif-js" target="_blank" rel="noopener">libheif-js</a>;
+  <a href="vendor/libheif/README.md">source</a>, <a href="vendor/libheif/LICENSE-libheif.txt">licence</a>).
+      </p>
+    </details>
+  </div>
+
+  <footer class="side-foot">
+    <details id="resultBox" hidden><summary id="resultLine"></summary><dl class="kv" id="resultKv"></dl></details>
+    <p id="progress" class="progress" role="status" hidden></p>
+    <div class="row">
+      <button type="button" id="solveBtn" class="btn primary" disabled>Solve camera</button>
+      <button type="button" id="resolveBtn" class="btn" title="Solve from the pose shown now, within 5° of its heading and pitch" hidden>Refine from here</button>
+    </div>
+    <p id="nextHint" class="hint"></p>
+  </footer>
+</aside>
 
 <dialog id="srcDialog" class="drawer" aria-labelledby="srcTitle">
   <form method="dialog" class="drawer-head"><h2 id="srcTitle">Terrain sources</h2><button class="btn small" value="close">Close</button></form>
@@ -243,16 +223,5 @@
     <button type="button" id="addGo" class="btn">Add to list</button>
   </details>
 </dialog>
-
-<footer class="foot">
-  Terrain data: <a href="https://mapterhorn.com" target="_blank" rel="noopener">Mapterhorn</a>.
-  Base maps: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, <a href="https://www.esri.com" target="_blank" rel="noopener">Esri World Imagery</a> (Esri, Maxar, Earthstar Geographics) and <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (CC-BY-SA),
-  &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.
-  Built with <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre GL JS</a> (BSD-3-Clause),
-  <a href="https://github.com/MikeKovarik/exifr" target="_blank" rel="noopener">exifr</a> (MIT)
-  and, for HEIC photos, <a href="https://github.com/strukturag/libheif" target="_blank" rel="noopener">libheif</a> (LGPL-3.0,
-  via <a href="https://github.com/catdad-experiments/libheif-js" target="_blank" rel="noopener">libheif-js</a>;
-  <a href="vendor/libheif/README.md">source</a>, <a href="vendor/libheif/LICENSE-libheif.txt">licence</a>).
-</footer>
 </body>
 </html>
