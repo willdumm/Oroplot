@@ -207,24 +207,32 @@ function finishGuide() {
   paint();
   runDetect(true);
 }
-// Ridge: press on a model ridgeline and drag along the edge the photo shows for it.
-let ridgeDrag = null, ridgeHover = null;
+// Ridge: click a model ridgeline, then trace the edge the photo shows for it. Two gestures, so
+// that the way from the misplaced line to the edge is not part of the stroke.
+let ridgeDrag = null, ridgeHover = null, ridgePick = null;
 function finishRidge() {
-  const d = ridgeDrag; ridgeDrag = null; ridgeHover = null;
+  const d = ridgeDrag; ridgeDrag = null;
   const xs = d.stroke.map((p) => p[0]);
   if (Math.max(...xs) - Math.min(...xs) < 15) {
-    notify('Drag along the photo edge, sideways across the photo, for the ridge you picked.', 'warn'); paint(); return;
+    notify('Hold and trace a longer stretch of the edge, sideways across the photo, for the highlighted ridge.', 'warn'); paint(); return;
   }
   S.ridgeHints.push({ ridge: d.ridge.world, stroke: d.stroke, dist_m: d.ridge.dist_m });
-  notify('');
+  ridgePick = null; ridgeHover = null;
+  notify('Ridge added. Click another coloured line to match one more, or press Solve again.', 'info');
   syncControls();
 }
 overlay.addEventListener('pointerdown', (e) => {
   if (S.photoMode === 'ridge') {
-    const [x, y, k] = toWork(e), r = hitRidge(S.model, x, y, 14 / k);
-    if (!r) { notify('Press on one of the coloured ridgelines, then drag to where the photo shows that ridge.', 'info'); return; }
-    overlay.setPointerCapture(e.pointerId);
-    ridgeDrag = { ridge: r, stroke: [[x, y]] }; ridgeHover = r; paint(); return;
+    const [x, y, k] = toWork(e);
+    if (ridgePick) {
+      overlay.setPointerCapture(e.pointerId);
+      ridgeDrag = { ridge: ridgePick, stroke: [[x, y]] }; paint(); return;
+    }
+    const r = hitRidge(S.model, x, y, 14 / k);
+    if (!r) { notify('Click one of the coloured ridgelines first.', 'info'); return; }
+    ridgePick = ridgeHover = r;
+    notify('Now hold and trace the edge where the photo shows this ridge. (Press "Match a ridge" twice to pick another line.)', 'info');
+    paint(); return;
   }
   if (S.photoMode === 'guide') {
     overlay.setPointerCapture(e.pointerId);
@@ -243,7 +251,7 @@ overlay.addEventListener('pointermove', (e) => {
   }
   if (S.photoMode === 'ridge') {
     if (ridgeDrag) ridgeDrag.stroke.push([x, y]);
-    else ridgeHover = hitRidge(S.model, x, y, 14 / k);
+    else if (!ridgePick) ridgeHover = hitRidge(S.model, x, y, 14 / k);
     paint(); return;
   }
   if (S.photoMode === 'erase') {
@@ -281,7 +289,7 @@ function setPhotoMode(m) {
   stage.classList.toggle('picking', m === 'ctrl-photo');
   $('eraseBtn').setAttribute('aria-pressed', String(m === 'erase'));
   $('ctrlAdd').classList.toggle('on', m === 'ctrl-photo');
-  eraserPos = null; guideStroke = null; ridgeDrag = null; ridgeHover = null; paint();
+  eraserPos = null; guideStroke = null; ridgeDrag = null; ridgeHover = null; ridgePick = null; paint();
 }
 $('eraseBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'erase' ? null : 'erase'));
 $('guideBtn').addEventListener('click', () => setPhotoMode(S.photoMode === 'guide' ? null : 'guide'));
@@ -549,7 +557,9 @@ function syncControls() {
     b.addEventListener('click', () => { S.ridgeHints.splice(i, 1); syncControls(); });
     li.append(b); rl.append(li);
   });
-  $('ctrlCount').textContent = S.control.length + S.ridgeHints.length;
+  $('ctrlCount').textContent = S.control.length;
+  $('ridgeCount').textContent = S.ridgeHints.length;
+  $('ridgeSolve').disabled = !S.ridgeHints.length;
   map?.setControls(S.control);
   paint();
 }
@@ -559,8 +569,9 @@ $('ridgeAdd').addEventListener('click', () => {
   if (!S.model?.ridges?.length) { notify('Solve first: ridgelines are drawn over the photo once there is a pose.', 'warn'); return; }
   setMapMode('view'); setPhotoMode('ridge');
   $('showModel').checked = true;
-  notify('Press on a coloured ridgeline and drag to where the photo shows that ridge.', 'info');
+  notify('Click a coloured ridgeline in the photo.', 'info');
 });
+$('ridgeSolve').addEventListener('click', () => { setPhotoMode(null); $('solveBtn').click(); });
 $('ctrlAdd').addEventListener('click', () => {
   if (!S.photo) return;
   if (S.photoMode === 'ctrl-photo') { cancelAll(); return; }
@@ -654,7 +665,7 @@ function showResult(r) {
   // A ridge that does not reach its stroke at the solution: usually the wrong ridgeline was dragged.
   const badRidges = (r.ridge_fits?.hints || []).map((h, i) => ({ ...h, i })).filter(h => h.paired < 3 || h.rms_px > 25);
   if (badRidges.length) {
-    notify(`Low confidence: ridge ${badRidges.map(h => `R${h.i + 1}`).join(', ')} does not fit the edge it was dragged to. It may be a different ridge: delete it and solve again, or drag another line.`, 'warn');
+    notify(`Low confidence: ridge ${badRidges.map(h => `R${h.i + 1}`).join(', ')} does not fit the edge you traced. It may be a different ridge: delete it and solve again, or match another line.`, 'warn');
   } else if (r.ridge_fits && !r.ridge_fits.converged) {
     notify('Low confidence: the ridge pairing did not settle; this is the best pose it passed through. Check the overlay, then solve again from here or add another ridge.', 'warn');
   } else if (bad.length) {

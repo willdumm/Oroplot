@@ -105,9 +105,6 @@
         <p class="hint">Click a recognisable spot in the photo, then the same spot on the map or (side by side / 3D only) on the 3D view.</p>
         <div class="row"><button type="button" id="ctrlAdd" class="btn" disabled>Add control point</button></div>
         <ol id="ctrlList" class="list"></ol>
-        <p class="hint">Ridges (after a first solve): press on a coloured ridgeline drawn over the photo and drag along the edge the photo shows for it. The solve then moves the camera to bring that ridge onto your stroke.</p>
-        <div class="row"><button type="button" id="ridgeAdd" class="btn" disabled aria-pressed="false">Drag a ridge</button></div>
-        <ol id="ridgeList" class="list"></ol>
       </details>
       <div class="field">
         <label for="searchRange">Heading search +/- <b id="searchOut">30</b>°</label>
@@ -140,6 +137,13 @@
       <div id="resultBox" hidden>
         <h3>Result</h3>
         <dl class="kv" id="resultKv"></dl>
+        <h3>Match ridges <span id="ridgeCount" class="chip">0</span></h3>
+        <p class="hint">If the coloured ridgelines miss the ridges in the photo: press "Match a ridge", click a coloured line, then trace the edge where the photo shows that ridge. Two or three ridges at different distances, one of them near, work best. Then solve again. If the lines look like another place altogether, the heading is wrong: set "Heading search" to 180° and solve first (compasses are often far off in aircraft).</p>
+        <div class="row">
+          <button type="button" id="ridgeAdd" class="btn" disabled aria-pressed="false">Match a ridge</button>
+          <button type="button" id="ridgeSolve" class="btn primary" disabled>Solve again</button>
+        </div>
+        <ol id="ridgeList" class="list"></ol>
         <h3>Fine-tune</h3>
         <div id="tune" class="tune"></div>
         <div class="row"><button type="button" id="tuneReset" class="btn">Reset to solved</button></div>
