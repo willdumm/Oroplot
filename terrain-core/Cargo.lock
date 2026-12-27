@@ -413,9 +413,9 @@ dependencies = [
  "nalgebra",
  "pmtiles-sync",
  "rayon",
- "rustfft",
  "serde",
  "serde_json",
+ "sfm-core",
  "skyline",
  "terrain",
 ]
@@ -710,6 +710,22 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sfm-core"
+version = "0.1.0"
+dependencies = [
+ "geo-util",
+ "image",
+ "monoplot",
+ "nalgebra",
+ "rayon",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "skyline",
+ "terrain",
 ]
 
 [[package]]

@@ -1,0 +1,24 @@
+[package]
+name = "sfm-core"
+description = "Structure from motion for short video clips: tracks, bundle adjustment, registration to terrain (no file I/O)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+geo-util.workspace = true
+terrain.workspace = true
+monoplot = { path = "../monoplot", default-features = false }
+skyline.workspace = true
+nalgebra.workspace = true
+# Only the pixel buffer types: no codecs.
+image = { version = "0.25", default-features = false }
+rustfft = "6"
+rayon = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+default = ["parallel"]
+# Multi-threaded loops in the ambient rayon pool; disable on targets without threads (wasm32).
+parallel = ["dep:rayon", "monoplot/parallel"]

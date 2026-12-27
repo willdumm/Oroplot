@@ -63,8 +63,10 @@
 //! only the skyline rays, not the 3D points, which is a first-order approximation for the
 //! few-percent changes the prior allows.
 
-use crate::common::{load_photo, Res};
-use crate::sfm::{cauchy, misfits, residuals, Block, Frame, Grid, Pt3, OUTSIDE};
+use crate::clock::Instant;
+use crate::grid::Grid;
+use crate::register::{cauchy, misfits, residuals, Block, Frame, Pt3, OUTSIDE};
+use crate::Res;
 use geo_util::EnuFrame;
 use image::RgbImage;
 use monoplot::camera::az_el;
@@ -81,9 +83,6 @@ use skyline::{
 };
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
-use std::time::Instant;
 use terrain::Terrain;
 
 /// Columns missing the horizon by more than the larger of this (px) and GATE_SPREAD times
@@ -101,7 +100,7 @@ const PREDICT_STEP: usize = 8;
 
 /// Options of the skyline term.
 #[derive(Clone, Copy)]
-pub(crate) struct SkyOpts {
+pub struct SkyOpts {
     /// Tempering of the skyline likelihood (1 = as estimated).
     pub weight: f64,
     /// Floor of a frame's estimated σ (px).
@@ -116,9 +115,9 @@ pub(crate) struct SkyOpts {
 }
 
 /// A skyline point: x, y (camera px) and the detector's spread there (px; 0 when given).
-type Pt = [f64; 3];
+pub type Pt = [f64; 3];
 
-enum Source {
+pub enum Source {
     /// Skyline points (camera px) as given.
     Points(Vec<Pt>),
     /// A photo, detected in a band around the predicted horizon.
@@ -126,7 +125,7 @@ enum Source {
 }
 
 /// The skyline source of one posed image.
-pub(crate) struct SkyObs<'a> {
+pub struct SkyObs<'a> {
     pub name: String,
     frame: &'a Frame,
     /// Whether the image uses the main camera, whose focal the fit may move.
@@ -134,51 +133,30 @@ pub(crate) struct SkyObs<'a> {
     source: Source,
 }
 
-/// Reads `NAME=PATH` specs: PATH is a photo or a CSV of `x,y` skyline points at the
-/// camera's resolution.
-pub(crate) fn load_obs<'a>(
-    specs: &[String],
-    image: impl Fn(&str) -> Option<(&'a Frame, bool)>,
-) -> Res<Vec<SkyObs<'a>>> {
-    let mut out = Vec::new();
-    for s in specs {
-        let (name, path) = s
-            .split_once('=')
-            .ok_or_else(|| format!("--sky {s}: expected NAME=PATH"))?;
-        let (frame, main) = image(name).ok_or_else(|| format!("--sky {s}: no image {name}"))?;
-        let path = Path::new(path);
-        let source = if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
-        {
-            let pts = read_points(path)?;
-            eprintln!("sky: {name}: {} points from {}", pts.len(), path.display());
-            if pts.is_empty() {
-                continue;
-            }
-            Source::Points(pts)
-        } else {
-            Source::Photo(load_photo(path)?)
-        };
-        out.push(SkyObs {
-            name: name.to_owned(),
-            frame,
-            main,
-            source,
-        });
-    }
-    Ok(out)
+/// The skyline source of an image of the model, by name.
+pub struct SkyInput {
+    pub name: String,
+    pub source: Source,
 }
 
-fn read_points(path: &Path) -> Res<Vec<Pt>> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(text
-        .lines()
-        .filter_map(|l| {
-            let (x, y) = l.split_once(',')?;
-            Some([x.trim().parse().ok()?, y.trim().parse().ok()?, 0.0])
+/// Pairs the inputs with their images.
+pub fn observations<'a>(
+    inputs: Vec<SkyInput>,
+    image: impl Fn(&str) -> Option<(&'a Frame, bool)>,
+) -> Res<Vec<SkyObs<'a>>> {
+    inputs
+        .into_iter()
+        .map(|SkyInput { name, source }| {
+            let (frame, main) =
+                image(&name).ok_or_else(|| format!("skyline: no image {name} in the model"))?;
+            Ok(SkyObs {
+                name,
+                frame,
+                main,
+                source,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// A panorama, its origin in the block's ENU frame, and the camera it was rendered for.
@@ -192,7 +170,7 @@ struct View {
 
 /// Per-frame result of the skyline term.
 #[derive(Serialize, Deserialize, Clone)]
-pub(crate) struct SkyFrameStat {
+pub struct SkyFrameStat {
     pub name: String,
     pub points: usize,
     /// Estimated σ (px) and correlation length (columns) of the frame's misses.
@@ -205,7 +183,7 @@ pub(crate) struct SkyFrameStat {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
-pub(crate) struct SkyFit {
+pub struct SkyFit {
     #[serde(skip)]
     pub x: [f64; 7],
     /// Whether any frame's skyline fits.
@@ -240,7 +218,7 @@ pub(crate) struct SkyFit {
 /// prices them lower (7293-7294: a 16 m fit with a frame dropped scored 1.0 against 2.8 for a
 /// 2.5 m fit with both skylines at 4 px). Fits are compared under one reference (`Noise`).
 #[derive(Serialize, Deserialize, Clone, Default)]
-pub(crate) struct Raw {
+pub struct Raw {
     /// Cauchy scale (m) of the point term and the skyline weight.
     pub c: f64,
     pub w: f64,
@@ -255,7 +233,7 @@ pub(crate) struct Raw {
 /// One frame's signed misses (px; `None` where no horizon), the detector's spread (px) and
 /// whether each column counted.
 #[derive(Serialize, Deserialize, Clone, Default)]
-pub(crate) struct RawFrame {
+pub struct RawFrame {
     pub miss: Vec<Option<f32>>,
     pub spread: Vec<f32>,
     pub kept: Vec<bool>,
@@ -266,7 +244,7 @@ pub(crate) struct RawFrame {
 /// for a frame left out of the comparison; and the extent of the data the fits are compared
 /// on: the most points and, per frame, the most skyline columns any fit had.
 #[derive(Serialize, Clone, Debug)]
-pub(crate) struct Noise {
+pub struct Noise {
     pub point: (f64, f64),
     pub frames: Vec<Option<(f64, f64)>>,
     pub n_points: usize,
@@ -283,7 +261,7 @@ impl Noise {
     /// measured on a rejected line adds a large constant set by whichever fragment scattered
     /// least (IMG_3106-3107: 299 of a cost of 303, from 8 columns at σ 0.9 px; IMG_3112: 43
     /// in one run and 321 in another at the same pose).
-    pub(crate) fn reference<'a>(fits: impl IntoIterator<Item = &'a SkyFit>) -> Option<Noise> {
+    pub fn reference<'a>(fits: impl IntoIterator<Item = &'a SkyFit>) -> Option<Noise> {
         let fits: Vec<&SkyFit> = fits.into_iter().collect();
         let first = fits.first()?;
         let point = fits
@@ -334,7 +312,7 @@ impl Raw {
     /// `r.cols` columns (those this fit predicts no horizon for count at the gate), per
     /// `r.n_points`. Otherwise a pose that sees less skyline, or keeps fewer points, pays
     /// less (IMG_7293-7294: a turn predicting no skyline at all scored best).
-    pub(crate) fn score(&self, r: &Noise) -> f64 {
+    pub fn score(&self, r: &Noise) -> f64 {
         let n = self.d.len().max(1) as f64;
         let (sp, tp) = r.point;
         let c2 = self.c * self.c;
@@ -366,7 +344,7 @@ impl Raw {
 }
 
 /// The skyline term over a block at a fixed DEM level.
-pub(crate) struct Sky<'a, 'b> {
+pub struct Sky<'a, 'b> {
     pub block: &'b Block<'a>,
     pub obs: &'b [SkyObs<'a>],
     pub opts: SkyOpts,
@@ -540,7 +518,7 @@ fn point_noise(m: &[(f64, f64, Option<f64>)]) -> (f64, f64) {
 /// shifts. A flat predicted horizon (the sea) explains nothing a line does not, so a line
 /// detected there cannot pass however small its misses.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ShapeTest {
+pub struct ShapeTest {
     pub shift: f64,
     pub sigma: f64,
     pub null: f64,
@@ -555,7 +533,7 @@ impl ShapeTest {
     /// shown, `!strict`: whether the horizon's shape still explains it at least as well as
     /// a straight line. Near the fitted pose a nearly straight skyline leaves the strict test
     /// little power, and dropping a frame that fits would only lose information.
-    pub(crate) fn passes(&self, strict: bool) -> bool {
+    pub fn passes(&self, strict: bool) -> bool {
         self.lr > if strict { self.critical } else { 0.0 }
     }
 }

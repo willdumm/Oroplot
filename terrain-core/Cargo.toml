@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/geo-util",
     "crates/pmtiles-sync",
+    "crates/sfm-core",
     "crates/skyline",
     "crates/terrain",
     "crates/monoplot",
@@ -18,6 +19,7 @@ version = "0.1.0"
 [workspace.dependencies]
 geo-util = { path = "crates/geo-util" }
 pmtiles-sync = { path = "crates/pmtiles-sync" }
+sfm-core = { path = "crates/sfm-core" }
 skyline = { path = "crates/skyline" }
 terrain = { path = "crates/terrain" }
 monoplot = { path = "crates/monoplot" }

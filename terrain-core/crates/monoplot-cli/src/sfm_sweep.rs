@@ -26,7 +26,7 @@
 use crate::common::{write_json, Res};
 use crate::sfm;
 use crate::sfm_ba::{poses_from_colmap, read_tracks, triangulate, Pinhole, Point, Pose, Tracks};
-use crate::sfm_sky::{Noise, SkyFit};
+use sfm_core::sky::{Noise, SkyFit};
 use clap::Args as ClapArgs;
 use nalgebra::{Matrix3, Rotation3, SymmetricEigen, Unit, UnitQuaternion, Vector3};
 use serde::Serialize;
@@ -453,7 +453,7 @@ impl Entry {
 }
 
 /// Re-prices candidates with skyline fits under the sharpest noise any of them measured
-/// (see `sfm_sky::Raw`): each fit's own noise model makes a poor fit look cheap.
+/// (see `sfm_core::sky::Raw`): each fit's own noise model makes a poor fit look cheap.
 fn rescore(entries: &mut [Entry]) {
     let Some(r) = Noise::reference(entries.iter().filter_map(|e| e.sky.as_ref())) else {
         return;
