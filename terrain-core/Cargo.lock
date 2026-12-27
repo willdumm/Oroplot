@@ -430,6 +430,7 @@ dependencies = [
  "nalgebra",
  "serde",
  "serde_json",
+ "sfm-core",
  "skyline",
  "terrain",
  "wasm-bindgen",

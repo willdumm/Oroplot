@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 /// Terrain height (ENU up of the surface, m) on a square grid of the local ENU plane.
+#[derive(Clone)]
 pub struct Grid {
     pub half: f64,
     pub step: f64,
@@ -267,6 +268,18 @@ impl Grid {
             .map(|iy| d.block(0..n, iy..iy + 1))
             .collect();
         Self::new(half, step, n, rows.concat())
+    }
+
+    /// Looks up only every `LAT`th node of [`Self::sample`], far closer together than its
+    /// tiles are wide: a cheap way to ask a terrain that loads on demand for those tiles.
+    pub fn request(terrain: &Arc<terrain::Terrain>, frame: &EnuFrame, half: f64, step: f64) {
+        let n = (2.0 * half / step) as usize + 1;
+        let d = DemNodes::new(terrain, frame, half, step, n);
+        (0..n).into_par_iter().step_by(LAT).for_each(|iy| {
+            for ix in (0..n).step_by(LAT) {
+                d.block(ix..ix + 1, iy..iy + 1);
+            }
+        });
     }
 
     /// [`Self::sample`], a chunk at a time on first use.

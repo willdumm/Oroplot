@@ -1,10 +1,11 @@
 // Monoplot front-end: wires the photo, terrain and map panes, the sidebar and the engine worker together.
 import { Engine, IS_MOCK } from './client.js';
-import { loadPhoto } from './photo.js';
+import { loadPhoto, photoOf, readExif } from './photo.js';
+import { isClip, openClip, decodeClip, readStillExtras } from './clip.js';
 import { MapView } from './mapview.js';
 import { paintOverlay, hitTest, hitRidge } from './overlay.js';
 import { SourcesPanel } from './sources.js';
-import { clamp, distColor, fmtDist, wrap180, wrap360 } from './geo.js';
+import { clamp, distColor, fmtDist, hfovFrom35mm, wrap180, wrap360 } from './geo.js';
 import { initTerrainUI } from './terrainui.js';
 import { PoseControl, offsetEN, enOffset } from './posecontrol.js';
 import { PaneView } from './view.js';
@@ -26,6 +27,8 @@ let T3 = null; // 3D terrain view (terrainui.js), created at the end of this fil
 
 const S = {
   photo: null,
+  // The clip whose middle frame is the photo: {duration, frames, tracked, down, gpsAge, gps, focal, busy}.
+  clip: null,
   prior: null, yaw: 0, yawUnknown: true, hfov: DEFAULT_FOV, alt: null, gps: null,
   raw: null, rows: null, hints: null, erased: null, camera: null, tune: { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 },
   model: null, proj: null, features: { type: 'FeatureCollection', features: [] },
@@ -97,6 +100,7 @@ function syncUI() {
   const p = !!S.photo, loc = p && !!S.prior, n = S.ridgeHints.length;
   $('placeBtn').disabled = !p;
   $('solveBtn').disabled = !(loc && S.rows) || S.solving;
+  $('secClip').hidden = !S.clip; $('clipBtn').disabled = !(loc && S.clip?.tracked) || S.solving;
   $('solveBtn').textContent = n ? `Solve with ${n} ridge${n > 1 ? 's' : ''}` : S.camera && !S.camera.manual ? 'Solve again' : 'Solve camera';
   $('resolveBtn').hidden = !(S.camera && S.rows); $('resolveBtn').disabled = S.solving;
   $('ridgeAdd').disabled = !S.model?.ridges?.length; $('ctrlAdd').disabled = !loc; $('poseBtn').disabled = !loc;
@@ -115,6 +119,7 @@ function syncUI() {
     $('resultLine').classList.toggle('bad', S.result.low);
   }
   $('nextHint').textContent = !p ? 'Open a photo to begin.' : !loc ? 'Next: click the map where the photo was taken.'
+    : S.clip && !S.camera ? 'Check the speed range, then solve from the clip.'
     : !S.rows ? '' : !S.camera ? 'Check the orange skyline, then solve.' : '';
   $('nextHint').hidden = !$('nextHint').textContent;
 }
@@ -527,18 +532,30 @@ $('fovNum').addEventListener('input', (e) => {
 $('altNum').addEventListener('input', (e) => { const v = parseFloat(e.target.value); S.alt = Number.isFinite(v) ? v : null; });
 
 // ---------- photo loading ----------
+let openSeq = 0;
+/** Opens a photo, or a clip with or without its still photo. */
+async function onFiles(files) {
+  const list = [...(files ?? [])], clip = list.find(isClip);
+  if (clip) await onClip(clip, list.find((f) => !isClip(f)));
+  else await onFile(list[0]);
+}
 async function onFile(file) {
   if (!file) return;
+  const seq = ++openSeq;
   // HEIC from some platforms has an empty MIME type, so only reject files that are clearly not images.
   if (file.type && !file.type.startsWith('image/') && !/\.(jpe?g|png|webp|heic|heif|avif)$/i.test(file.name)) {
     notify('That does not look like an image file.', 'error'); return;
   }
   notify('Reading photo…', 'info');
   let photo;
-  try { photo = await loadPhoto(file); } catch (e) { notify(e.message, 'error'); return; }
+  try { photo = await loadPhoto(file); } catch (e) { if (seq === openSeq) notify(e.message, 'error'); return; }
+  if (seq === openSeq) showPhoto(photo);
+}
+/** Makes `photo` the open photo, with a new start: `clip` is the clip it is a frame of, if any. */
+function showPhoto(photo, clip = null) {
   notify('');
   cancelAll();
-  S.photo = photo;
+  S.photo = photo; S.clip = clip;
   Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], ridgeHints: [], pending: null, hover: null, result: null });
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
   layoutPanes(); T3?.reset(); photoView.fit(); terrView.fit();
@@ -592,14 +609,113 @@ function lensFov(photo) {
     if (S.prior) map?.updatePrior({ hfov: S.hfov });
   }).catch(() => { /* keep the 35 mm-equivalent FOV */ });
 }
-$('fileInput').addEventListener('change', (e) => { onFile(e.target.files[0]); e.target.value = ''; }); // so the same file can be opened again
+/** Tracks a clip frame by frame in the engine, and opens its middle frame as the photo. */
+async function onClip(file, still) {
+  const seq = ++openSeq, stale = () => seq !== openSeq;
+  notify('Reading clip…', 'info');
+  let clip = null;
+  try {
+    const video = await openClip(file), n = video.samples.length;
+    if (stale()) return;
+    await call('clip_start');
+    await decodeClip(video, {
+      onPicture: async (canvas) => {
+        const photo = photoOf(canvas);
+        const [exif, extras] = still
+          ? await Promise.all([readExif(still, photo.W, photo.H), readStillExtras(still, photo.W, photo.H)])
+          : [await readExif(null, photo.W, photo.H), { down: null, gpsAge: null }];
+        if (stale()) throw new Error('stopped');
+        if (!exif.gps && video.gps) { exif.gps = { lon: video.gps.lon, lat: video.gps.lat }; exif.alt = video.gps.alt; }
+        clip = { duration: video.duration, frames: n, tracked: false, focal: null, gps: exif.gps, ...extras };
+        showPhoto({ ...photo, exif }, clip);
+        if (!exif.hfov) {
+          S.hfov = hfovFrom35mm(26, photo.W, photo.H, 4032, 3024); $('fovNum').value = S.hfov.toFixed(1);
+          fovSource('a guess', 'As for a phone\'s main camera (26 mm equivalent). Open the clip together with its still photo to read the lens, or set the angle.');
+          syncUI();
+        }
+      },
+      onFrame: async ({ index, width, height, grey }) => {
+        if (stale()) throw new Error('stopped');
+        await call('clip_frame', { width, height, grey: grey.buffer }, { transfer: [grey.buffer] });
+        if (stale()) return;
+        const text = `Tracking frame ${index + 1} of ${n}…`;
+        if (clip) $('clipInfo').textContent = text; else notify(text, 'info');
+      },
+    });
+    if (stale()) return;
+    clip.tracked = true;
+    $('clipInfo').textContent = `${n} frames, ${video.duration.toFixed(1)} s`;
+    syncUI();
+  } catch (e) {
+    if (stale()) return;
+    $('clipInfo').textContent = 'not usable';
+    notify(e.message, 'error');
+  }
+}
+$('clipBtn').addEventListener('click', async () => {
+  const { clip, photo } = S;
+  if (!clip?.tracked || !S.prior || S.solving) return;
+  const speed = [Number($('speedMin').value), Number($('speedMax').value)];
+  if (!(speed[0] > 0 && speed[1] > speed[0])) { notify('Give a speed range: two numbers above 0, the smaller first.', 'warn'); return; }
+  cancelAll();
+  S.solving = true; syncUI();
+  const prog = $('progress'), { W, H } = photo, t0 = performance.now();
+  prog.hidden = false; prog.textContent = 'Working out the camera\'s path…';
+  try {
+    const focal = photo.fullW / 2 / Math.tan((S.hfov * Math.PI) / 360);
+    if (clip.focal !== focal) { clip.focal = null; await call('clip_solve', { focal_px: focal }); clip.focal = focal; }
+    if (S.photo !== photo) return;
+    prog.textContent = 'Matching the scene to the terrain…';
+    // The fix's age counts only while the start is still the fix.
+    const atFix = clip.gps && S.prior.lon === clip.gps.lon && S.prior.lat === clip.gps.lat;
+    const r = await call('clip_register', {
+      lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, gps_age: atFix ? clamp(Math.abs(clip.gpsAge ?? 0), 0, 60) : 0,
+      duration: clip.duration, speed, gravity: clip.down,
+    }, { onProgress: (m) => { prog.textContent = m; } });
+    if (S.photo !== photo) return;
+    S.model = null;
+    S.camera = { ...r.camera, width: W, height: H };
+    S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
+    showClipResult(r, speed, performance.now() - t0);
+    map?.setSolved(S.camera); T3?.poseChanged(currentCamera());
+    $('showModel').checked = true; T3?.refresh();
+    scheduleRefresh({ render: true, project: true }, 0);
+  } catch (e) {
+    if (S.photo === photo) notify(`The clip could not be solved: ${e.message}. Check the position, the view angle and the speed range.`, 'error');
+  } finally { S.solving = false; prog.hidden = true; syncUI(); }
+});
+function showClipResult(r, speed, ms) {
+  const c = S.camera, best = r.solutions[0];
+  fillKv($('resultKv'), [
+    ['Position', `${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}`],
+    ['Altitude', `${fmt(c.alt, 0)} m`],
+    ['Heading', `${fmt(c.yaw, 1)}°`],
+    ['Pitch', `${fmt(c.pitch, 1)}°`],
+    ['Roll', `${fmt(c.roll, 1)}°`],
+    ['FOV', `${fmt(c.hfov_deg, 1)}°`],
+    ['Speed', `${fmt(best.speed_m_s, 0)} m/s`],
+    ['From the start', `${fmt(best.offset_from_prior_m, 0)} m`],
+    ['Time', `${(ms / 1000).toFixed(1)} s`],
+  ]);
+  buildTune();
+  // At an end of the range the scale was held by the range, not found from the terrain.
+  const atEnd = best.speed_m_s < speed[0] * 1.02 || best.speed_m_s > speed[1] * 0.98;
+  const rival = r.solutions.find((s) => Math.abs(wrap180(s.yaw - best.yaw)) > 15 && s.cost < 1.3 * best.cost);
+  const low = atEnd || !!rival;
+  notify(rival ? `Low confidence: heading ${fmt(rival.yaw, 0)}° fits almost as well as ${fmt(best.yaw, 0)}°. Check the overlay, the view angle and the position.`
+    : atEnd ? `Low confidence: the solution's speed (${fmt(best.speed_m_s, 0)} m/s) is at the end of the range. Check the overlay, or widen the range and solve again.` : '', 'warn');
+  S.result = { low, text: `${low ? 'Low confidence' : 'Solved from the clip'} · ${fmt(best.speed_m_s, 0)} m/s · heading ${fmt(c.yaw, 0)}°` };
+  syncUI();
+}
+// Cleared after use, so that the same file can be opened again.
+for (const id of ['fileInput', 'clipInput']) $(id).addEventListener('change', (e) => { onFiles(e.target.files); e.target.value = ''; });
 let dragDepth = 0;
 addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.body.classList.add('dragging'); });
 addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
-  onFile(e.dataTransfer?.files?.[0]);
+  onFiles(e.dataTransfer?.files);
 });
 
 // ---------- detect ----------

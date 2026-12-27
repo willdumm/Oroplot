@@ -1002,15 +1002,53 @@ fn json<T: Serialize>(v: &T) -> Res<String> {
     Ok(serde_json::to_string_pretty(v)? + "\n")
 }
 
+/// The search's result, from which a later run only refines.
+#[derive(Clone)]
+pub struct Resume {
+    grids: Grids,
+    seeds: Vec<Candidate>,
+    /// Each prescreened basin with its search rank and its position after each round.
+    ranked: Vec<(Candidate, usize, Vec<usize>)>,
+    evaluated: usize,
+}
+
+/// How far a run of [`run_step`] got.
+pub enum Step {
+    Done(Output),
+    /// Terrain was missing: load it, then run again from here (`None`: from the start).
+    Wait(Option<Resume>),
+}
+
 /// Registers `model` to `terrain`. `grids`: those of an earlier run with this terrain and prior.
 pub fn run(
+    model: &Model,
+    terrain: &Arc<Terrain>,
+    a: Options,
+    sky: Vec<SkyInput>,
+    grids: Option<Grids>,
+    log: Log,
+) -> Res<Output> {
+    match run_step(model, terrain, a, sky, grids, None, None, log)? {
+        Step::Done(o) => Ok(o),
+        Step::Wait(_) => unreachable!("only a run with `missing` waits"),
+    }
+}
+
+/// [`run`] for terrain whose tiles arrive between runs. `missing` says whether a lookup has
+/// lacked a tile in this run, whose heights are then wrong: the run stops at the next
+/// checkpoint. `resume` must come from a run with the same model, terrain and options.
+#[allow(clippy::too_many_arguments)]
+pub fn run_step(
     model: &Model,
     terrain: &Arc<Terrain>,
     mut a: Options,
     sky: Vec<SkyInput>,
     grids: Option<Grids>,
+    resume: Option<Resume>,
+    missing: Option<&(dyn Fn() -> bool + Sync)>,
     log: Log,
-) -> Res<Output> {
+) -> Res<Step> {
+    let lacks = || missing.is_some_and(|m| m());
     let t0 = Instant::now();
     let mut files: Vec<(String, String)> = Vec::new();
     let nf = model.frames.len();
@@ -1142,6 +1180,23 @@ pub fn run(
         });
     }
     let block = block;
+    const STEP: f64 = 10.0;
+    // The 30 m and unblurred levels, computed a chunk at a time as refinement reaches them.
+    let fine_levels = |half: f64| {
+        let base = Grid::lazy_sample(terrain, &frame, half, STEP);
+        [(30.0, base.lazily_blurred(30.0)), (0.0, base)]
+    };
+    let (grids, resume) = match resume {
+        // The fine chunks computed so far may have lacked tiles: start them afresh.
+        Some(r) => {
+            let half = r.grids.half;
+            let mut levels = r.grids.levels[..2].to_vec();
+            levels.extend(fine_levels(half));
+            let levels = Arc::new(levels);
+            (Some(Grids { half, levels }), Some(r))
+        }
+        None => (grids, None),
+    };
     let grids = match grids.filter(|g| g.half >= half) {
         Some(g) => {
             say!(log, "grids reused (±{:.0} m)", g.half);
@@ -1149,12 +1204,19 @@ pub fn run(
         }
         None => {
             let t_sample = Instant::now();
-            const STEP: f64 = 10.0;
             // The wide blurs have no detail at the base step: they run on the DEM sampled on
             // coarser nodes, k steps apart, at a zoom whose pixel is about as wide, less the
-            // variance of a k-step box. The base and the finest level are computed a chunk at
-            // a time as refinement reaches them.
-            let coarse: Vec<(f64, Grid)> = [(300.0, 5), (100.0, 3)]
+            // variance of a k-step box.
+            const COARSE: [(f64, usize); 2] = [(300.0, 5), (100.0, 3)];
+            if missing.is_some() {
+                for (_, k) in COARSE {
+                    Grid::request(terrain, &frame, half, STEP * k as f64);
+                }
+                if lacks() {
+                    return Ok(Step::Wait(None));
+                }
+            }
+            let coarse: Vec<(f64, Grid)> = COARSE
                 .into_iter()
                 .map(|(s, k)| {
                     let g = Grid::sample(terrain, &frame, half, STEP * k as f64);
@@ -1163,10 +1225,8 @@ pub fn run(
                 })
                 .collect();
             let sampled = t_sample.elapsed().as_secs_f64();
-            let base = Grid::lazy_sample(terrain, &frame, half, STEP);
             let mut levels = coarse;
-            levels.push((30.0, base.lazily_blurred(30.0)));
-            levels.push((0.0, base));
+            levels.extend(fine_levels(half));
             let levels = Arc::new(levels);
             say!(
                 log,
@@ -1177,6 +1237,9 @@ pub fn run(
             Grids { half, levels }
         }
     };
+    if lacks() {
+        return Ok(Step::Wait(None));
+    }
     let levels = &grids.levels;
 
     if a.search == Search::None && a.seed.is_empty() {
@@ -1184,7 +1247,9 @@ pub fn run(
     }
     let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
     // ---- grid search on the coarsest level, then a prescreen of its basins
-    let (mut seeds, ranked, evaluated) = if a.search == Search::None {
+    let (mut seeds, ranked, evaluated) = if let Some(r) = resume {
+        (r.seeds, r.ranked, r.evaluated)
+    } else if a.search == Search::None {
         (Vec::new(), Vec::new(), 0)
     } else {
         // The 300 m level (on 50 m nodes) fits in cache.
@@ -1534,6 +1599,27 @@ pub fn run(
 
     // ---- coarse-to-fine LM from each seed
     let fit_pts = subsample(&block.pts, 4000);
+    let resume = missing.map(|_| Resume {
+        grids: grids.clone(),
+        seeds: seeds.clone(),
+        ranked: ranked.clone(),
+        evaluated,
+    });
+    if missing.is_some() {
+        // Look up the terrain around every seed, so that its tiles are asked for together.
+        let g = &levels[2].1;
+        seeds.par_iter().for_each(|seed| {
+            let x = seed.x();
+            let m = block.rotation(&x);
+            for p in fit_pts.iter().map(|p| &p.p).chain(&block.cams) {
+                let q = block.place(&x, p, &m);
+                g.at(q.x, q.y);
+            }
+        });
+        if lacks() {
+            return Ok(Step::Wait(resume));
+        }
+    }
 
     // Each point's pixel in the first frame, distance and height above the DEM at pose x.
     let point_misfits = |x: &[f64; 7]| -> String {
@@ -1818,6 +1904,9 @@ pub fn run(
             );
         }
     }
+    if lacks() {
+        return Ok(Step::Wait(resume));
+    }
     let best = &solutions[0];
     {
         // Search ranks of the basins whose prescreen ended near the chosen solution.
@@ -1937,7 +2026,7 @@ pub fn run(
         })?,
     ));
     say!(log, "done in {:.1} s", t0.elapsed().as_secs_f64());
-    Ok(Output { files, grids })
+    Ok(Step::Done(Output { files, grids }))
 }
 
 #[cfg(test)]

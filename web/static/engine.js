@@ -20,6 +20,8 @@ export const MAX_ZOOM = 16;
 /** Tiles at this zoom and finer are looked up in the per-z6 regional archives. */
 const REGIONAL_MIN_ZOOM = 13;
 const MAX_ROUNDS = 8;
+/** A clip registration needs about five: it refines candidates that move onto new terrain. */
+const MAX_CLIP_ROUNDS = 16;
 const FETCH_CONCURRENCY = 16;
 const FETCH_ATTEMPTS = 3;
 // Archive reads are latency-bound (~0.5 s per range request, almost regardless of size),
@@ -28,7 +30,7 @@ const FETCH_ATTEMPTS = 3;
 const RUN_MAX_GAP = 64 << 10;
 /** Most bytes one request may cover. */
 const RUN_MAX_BYTES = 4 << 20;
-const TERRAIN_OPS = new Set(['elevation', 'solve', 'render', 'project', 'unproject']);
+const TERRAIN_OPS = new Set(['elevation', 'solve', 'render', 'project', 'unproject', 'clip_register']);
 const TILE_TYPE_PNG = 2;
 const TILE_TYPE_WEBP = 4;
 
@@ -476,6 +478,13 @@ export class Runner {
       case 'lens_focal':
         await this.loadWasm();
         return JSON.parse(lens_focal(JSON.stringify(args)));
+      case 'clip_start':
+        await this.loadWasm();
+        return this.engine.clip_start() ?? null;
+      case 'clip_frame':
+        return this.engine.clip_frame(args.width, args.height, new Uint8Array(args.grey));
+      case 'clip_solve':
+        return JSON.parse(this.engine.clip_solve(args.focal_px));
       default:
         if (!TERRAIN_OPS.has(op)) throw new Error(`unknown op '${op}'`);
         await this.init();
@@ -486,6 +495,7 @@ export class Runner {
   /** Runs a terrain op with the miss-and-retry loop. Adds timing fields to the result. */
   async runTerrainOp(op, args, progress) {
     const argsJson = JSON.stringify(args);
+    const maxRounds = op === 'clip_register' ? MAX_CLIP_ROUNDS : MAX_ROUNDS;
     let wasmMs = 0;
     let fetchMs = 0;
     let tiles = 0;
@@ -502,7 +512,7 @@ export class Runner {
       }
       wasmMs += now() - t0;
       const wanted = this.engine.take_wanted();
-      if (wanted.length === 0 || rounds >= MAX_ROUNDS) {
+      if (wanted.length === 0 || rounds >= maxRounds) {
         // A run that still lacked tiles after the last round is returned as is.
         if (err) throw err instanceof Error ? err : new Error(String(err));
         return { ...JSON.parse(out), ms: Math.round(wasmMs), fetch_ms: Math.round(fetchMs), tiles, rounds };

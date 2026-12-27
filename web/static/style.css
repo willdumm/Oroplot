@@ -106,6 +106,7 @@ summary { cursor: pointer; }
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .btn:focus-visible, .file-btn:focus-within, .drop-hint:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.open-btns { display: inline-flex; gap: 6px; }
 .file-btn { position: relative; display: inline-flex; align-items: center; overflow: hidden; }
 .file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
 input[type=number], select { font: inherit; font-size: .88rem; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink); min-width: 0; }

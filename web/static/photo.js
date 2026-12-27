@@ -108,13 +108,17 @@ async function decodeImage(file) {
   try { return await decodeHeicWasm(file); } catch { throw new Error(HEIC_ERROR); }
 }
 
-/** Load a File into { full, work, W, H, fullW, fullH, exif }. work is a canvas at the working size. */
-export async function loadPhoto(file) {
-  const full = await decodeImage(file);
+/** A decoded picture as { full, work, W, H, fullW, fullH }. work is a canvas at the working size. */
+export function photoOf(full) {
   const fullW = full.width, fullH = full.height;
   const s = Math.min(1, MAX_WORK / Math.max(fullW, fullH));
   const W = Math.max(1, Math.round(fullW * s)), H = Math.max(1, Math.round(fullH * s));
   const work = downscale(full, fullW, fullH, W, H);
-  const exif = await readExif(file, W, H);
-  return { full, work, W, H, fullW, fullH, exif };
+  return { full, work, W, H, fullW, fullH };
+}
+
+/** Load a File into photoOf's fields and exif. */
+export async function loadPhoto(file) {
+  const photo = photoOf(await decodeImage(file));
+  return { ...photo, exif: await readExif(file, photo.W, photo.H) };
 }

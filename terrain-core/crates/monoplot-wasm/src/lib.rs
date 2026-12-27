@@ -5,9 +5,11 @@
 //! tiles it lacked ([`Engine::take_wanted`]); the host fetches them, passes
 //! them to [`Engine::add_tile`] and reruns, until nothing is wanted.
 
+mod clip;
 mod ops;
 mod store;
 
+pub use clip::Clip;
 pub use monoplot::ridgehint::{ridge_lines, RidgeLine};
 pub use ops::{detect, CameraJson, Core, SourceConfig};
 pub use store::{StoreSource, TilePool, TileStore};
@@ -86,6 +88,28 @@ impl Engine {
         let args = serde_json::from_str(args_json).map_err(|e| JsError::new(&e.to_string()))?;
         let result = self.core.run(op, &args).map_err(|e| JsError::new(&e))?;
         Ok(result.to_string())
+    }
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// Starts a clip, dropping the last one.
+    pub fn clip_start(&self) {
+        *self.core.clip.lock().unwrap() = Clip::default();
+    }
+
+    /// Adds the clip's next frame (8-bit grey, row-major); returns the number so far.
+    pub fn clip_frame(&self, width: u32, height: u32, grey: &[u8]) -> Result<u32, JsError> {
+        let mut clip = self.core.clip.lock().unwrap();
+        let n = clip.push_frame(width as usize, height as usize, grey);
+        n.map(|n| n as u32).map_err(|e| JsError::new(&e))
+    }
+
+    /// Solves the clip's camera path after its last frame; returns the bundle adjustment's
+    /// report as JSON. The `clip_register` op then places it on the terrain.
+    pub fn clip_solve(&self, focal_px: f64) -> Result<String, JsError> {
+        let report = self.core.clip.lock().unwrap().solve(focal_px);
+        report.map(|r| r.to_string()).map_err(|e| JsError::new(&e))
     }
 }
 

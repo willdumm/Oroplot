@@ -17,13 +17,14 @@ monoplot = { path = "../monoplot", default-features = false }
 nalgebra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sfm-core = { path = "../sfm-core", default-features = false }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-rayon = { version = "1.3", optional = true }
 
 [features]
 # Multi-threaded rendering through a Web Worker pool (`initThreadPool`). Needs a std
 # built with atomics (-Z build-std; see web/build.sh) and a cross-origin isolated page.
-threads = ["monoplot/parallel", "dep:wasm-bindgen-rayon"]
+threads = ["monoplot/parallel", "sfm-core/parallel", "dep:wasm-bindgen-rayon"]
 
 [dev-dependencies]
 approx.workspace = true

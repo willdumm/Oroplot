@@ -597,3 +597,16 @@ fn ridge_hints_reach_the_point_solver() {
     assert!(n >= 2, "{r}");
     assert!(off < 30.0, "off by {off} m: {r}");
 }
+
+#[test]
+fn a_clip_must_be_tracked_and_solved_before_it_is_registered() {
+    let c = core();
+    let args = json!({"lon": LON, "lat": LAT, "duration": 3.0, "speed": [35.0, 75.0]});
+    let unsolved = run(&c, "clip_register", args).unwrap_err();
+    assert!(unsolved.contains("not solved"), "{unsolved}");
+    let mut clip = c.clip.lock().unwrap();
+    let empty = clip.solve(1000.0).unwrap_err();
+    assert!(empty.contains("no frames"), "{empty}");
+    assert_eq!(clip.push_frame(640, 480, &[128; 640 * 480]), Ok(1));
+    assert!(clip.push_frame(640, 480, &[128; 10]).is_err());
+}

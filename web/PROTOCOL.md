@@ -76,6 +76,19 @@ wins, and coarser zooms fill gaps. Each entry is:
   note}`. `table` = lens focal over the sensor width of a known phone camera
   (`monoplot/data/lens_sensors.json`), used when it agrees with the 35 mm
   equivalent within 6%; else the 35 mm equivalent (diagonal convention).
+- A clip (a short video from a moving camera), one at a time, in this order:
+  - `clip_start {}` → `null`: drops the last clip.
+  - `clip_frame {width, height, grey: ArrayBuffer}` (grey transferred: 8-bit, row-major,
+    upright) → the number of frames so far. Every frame, in display order; wait for each
+    result, so that frames do not pile up.
+  - `clip_solve {focal_px}` (at the frames' size) → the bundle adjustment's report
+    (`{rms_px, frames, tracks_used, …}`). Ends the clip; may be repeated with another focal.
+  - `clip_register {lon, lat, alt?, gps_age?, duration, speed: [min, max], gravity?}` →
+    `{camera, solutions: [{cost, yaw, speed_m_s, offset_from_prior_m}, …]}`, best first.
+    `camera` is that of the middle frame (index `frames >> 1`) at the frames' size.
+    `gps_age`: age of the GPS fix in s; `duration`: from the first to the last frame, in s;
+    `speed` in m/s; `gravity`: "down" in the middle frame's camera axes (x right, y down,
+    z forward); with it, the search over headings is the FFT one.
 - `solve {prior, skyline, control, yaw_search_deg}` → `{camera, misfit_px,
   inliers, ms}`
   - `prior`: a Camera JSON whose `alt` may be `null` (= ground + 1.6 m) and

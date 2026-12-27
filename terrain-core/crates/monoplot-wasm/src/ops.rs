@@ -1,5 +1,6 @@
 //! The engine operations, as pure functions over JSON values.
 
+use crate::clip::Clip;
 use crate::store::{StoreSource, TilePool, TileStore};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
 use monoplot::altitude::{AltitudeOptions, GpsPrior, HEIGHT_LADDER_M};
@@ -154,6 +155,8 @@ pub struct Core {
     /// The last panorama `render` or `project` rendered with no tile missing, keyed by its
     /// camera argument: the app renders a camera's skyline and then projects onto it.
     last_panorama: Mutex<Option<(String, Arc<Panorama>)>>,
+    /// The clip being solved.
+    pub clip: Mutex<Clip>,
 }
 
 impl Core {
@@ -274,6 +277,10 @@ impl Core {
             "render" => self.render(&terrain, args),
             "project" => self.project(&terrain, args),
             "unproject" => Self::unproject(&terrain, args),
+            "clip_register" => {
+                let mut clip = self.clip.lock().unwrap();
+                clip.register(&terrain, args, &|| self.wanted_count() > 0)
+            }
             _ => Err(format!("unknown op '{op}'")),
         }
     }
