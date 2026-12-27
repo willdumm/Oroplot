@@ -1495,7 +1495,6 @@ pub fn run_step(
         // their near-flat valleys (12 video clips, 20 stills pairs: none worse vs video).
         let quick_pts = subsample(&block.pts, 250);
         let quick_opts = LmOptions {
-            max_iters: 15,
             rel_tol: 1e-5,
             forward: true,
             jacobian: false,
@@ -1503,12 +1502,6 @@ pub fn run_step(
         };
         let (sigma, g) = &levels[1];
         let c = sigma / 2.0;
-        // Two stages: every basin gets a few LM iterations, and only the best quarter of them
-        // (at least --seeds) the rest. The basins that end as the solution rank deep in the
-        // grid score (#515 of 952 for one stills pair) but not after 5 iterations: on 12 video
-        // clips and 20 stills pairs it kept every basin and halved the prescreen.
-        const FIRST_ITERS: usize = 5;
-        const KEEP: f64 = 0.25;
         let lm = |x: &[f64], phi: &[f64], iters: usize| {
             let opts = LmOptions {
                 max_iters: iters,
@@ -1523,16 +1516,16 @@ pub fn run_step(
                 &opts,
             )
         };
-        // Successive halving: round k runs i_k LM iterations on the best fraction f_k of all
-        // basins (by the cost so far; at least `seeds`). The FFT finds more basins and ranks
-        // them better, so its first rounds are shorter.
-        let sched: Vec<(usize, f64)> = if a.fft {
-            vec![(2, 1.0), (3, 0.25), (10, 0.05)]
+        // Round k runs i_k LM iterations on the best fraction f_k of all basins (by the cost so
+        // far; at least `seeds`). The basin that ends as the solution can rank deep in the search
+        // and still after a few iterations, and a dropped one is gone. With gravity (few basins)
+        // none is dropped: rounds of 2, 3 and 10 on 100%, 25% and 5% gave 3 wrong poses in 84 runs
+        // (14 clip models, priors moved by up to 250 m), this none. Without gravity, dropping
+        // three quarters after 5 iterations gave 1 wrong pose in 46, dropping half none.
+        let sched: &[(usize, f64)] = if fft {
+            &[(20, 1.0)]
         } else {
-            vec![
-                (FIRST_ITERS, 1.0),
-                (quick_opts.max_iters - FIRST_ITERS, KEEP),
-            ]
+            &[(5, 1.0), (15, 0.5)]
         };
         // (pose, cost, converged, phi, search rank, position after each round)
         let mut runs: Vec<(Vec<f64>, f64, bool, Vec<f64>, usize, Vec<usize>)> = {
