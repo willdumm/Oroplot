@@ -58,6 +58,30 @@ async function withRetries(what, fn) {
   throw new Error(`${what}: ${lastErr?.message ?? lastErr}`);
 }
 
+/**
+ * pmtiles' cache of headers and directories, less the reads that failed: it would keep
+ * those too, and answer every later try with the same error.
+ */
+class ArchiveCache extends SharedPromiseCache {
+  async getHeader(source) {
+    try {
+      return await super.getHeader(source);
+    } catch (e) {
+      this.cache.delete(source.getKey());
+      throw e;
+    }
+  }
+
+  async getDirectory(source, offset, length, header, signal) {
+    try {
+      return await super.getDirectory(source, offset, length, header, signal);
+    } catch (e) {
+      this.cache.delete(`${source.getKey()}|${header.etag || ''}|${offset}|${length}`);
+      throw e;
+    }
+  }
+}
+
 /** Runs fn on each item, at most n at a time. */
 async function eachLimit(items, n, fn) {
   let next = 0;
@@ -240,7 +264,7 @@ class PmtilesDemSource extends DemSource {
       if (!url) throw new Error('no URL given');
       this.archive = new PMTiles(uncachedSource(url), cache);
     }
-    const h = await this.archive.getHeader();
+    const h = await withRetries('could not open the archive', () => this.archive.getHeader());
     if (h.tileType !== TILE_TYPE_PNG && h.tileType !== TILE_TYPE_WEBP) {
       throw new Error('the archive does not hold PNG or WebP tiles');
     }
@@ -384,7 +408,9 @@ export class Runner {
     this.wasm = wasm;
     this.initialSources = sources;
     this.engine = null;
-    this.cache = new SharedPromiseCache();
+    this.cache = new ArchiveCache();
+    /** Every listed source as openSource left it. */
+    this.opened = [];
     /** Open sources, in engine slot order. */
     this.active = [];
     this.report = { max_zoom: 0, sources: [] };
@@ -413,24 +439,40 @@ export class Runner {
   /** Opens the sources and gives them to the engine. Sources that fail to open are reported and left out. */
   async setSources(list) {
     await this.loadWasm();
-    const opened = await Promise.all(
-      list.map(async (cfg) => {
-        const entry = { name: cfg.name ?? cfg.kind ?? 'source', ok: false, enabled: cfg.enabled !== false };
-        if (!entry.enabled) return { entry: { ...entry, ok: true } };
-        const Kind = SOURCE_KINDS[cfg.kind];
-        try {
-          if (!Kind) throw new Error(`unknown source kind '${cfg.kind}'`);
-          if (cfg.encoding && !['terrarium', 'mapbox'].includes(cfg.encoding)) throw new Error(`unknown encoding '${cfg.encoding}'`);
-          const source = new Kind(cfg);
-          await source.open(this.cache);
-          Object.assign(entry, { ok: true, min_zoom: source.minZoom, max_zoom: source.maxZoom, tile_size: source.tileSize });
-          return { entry, source };
-        } catch (e) {
-          entry.error = String(e?.message ?? e);
-          return { entry };
-        }
-      }),
-    );
+    return this.useSources(await Promise.all(list.map((cfg) => this.openSource(cfg))));
+  }
+
+  /** Opens one source: `{ cfg, entry, source? }`, with its line of the report in `entry`. */
+  async openSource(cfg) {
+    const entry = { name: cfg.name ?? cfg.kind ?? 'source', ok: false, enabled: cfg.enabled !== false };
+    if (!entry.enabled) return { cfg, entry: { ...entry, ok: true } };
+    const Kind = SOURCE_KINDS[cfg.kind];
+    try {
+      if (!Kind) throw new Error(`unknown source kind '${cfg.kind}'`);
+      if (cfg.encoding && !['terrarium', 'mapbox'].includes(cfg.encoding)) throw new Error(`unknown encoding '${cfg.encoding}'`);
+      const source = new Kind(cfg);
+      await source.open(this.cache);
+      Object.assign(entry, { ok: true, min_zoom: source.minZoom, max_zoom: source.maxZoom, tile_size: source.tileSize });
+      return { cfg, entry, source };
+    } catch (e) {
+      entry.error = String(e?.message ?? e);
+      return { cfg, entry };
+    }
+  }
+
+  /** Tries again to open the sources that failed. Returns the new report if any now works. */
+  async reopenFailed(progress) {
+    if (this.opened.every((o) => o.entry.ok)) return null;
+    progress('reopening terrain sources');
+    const opened = await Promise.all(this.opened.map((o) => (o.entry.ok ? o : this.openSource(o.cfg))));
+    if (!opened.some((o, i) => o.entry.ok && !this.opened[i].entry.ok)) return null;
+    const report = this.useSources(opened);
+    return report.max_zoom > 0 ? report : null;
+  }
+
+  /** Gives opened sources to the engine and reports on them. */
+  useSources(opened) {
+    this.opened = opened;
     const sources = opened.filter((o) => o.source).map((o) => o.source);
     // The engine rejects an inconsistent list (e.g. a 256 px source with no zoom 1); report that source instead.
     try {
@@ -488,6 +530,12 @@ export class Runner {
       default:
         if (!TERRAIN_OPS.has(op)) throw new Error(`unknown op '${op}'`);
         await this.init();
+        if (op === 'solve' || op === 'clip_register') {
+          // Without one of its sources a solve can land anywhere: try them again first.
+          const sources = await this.reopenFailed(progress);
+          const r = await this.runTerrainOp(op, args, progress);
+          return sources ? { ...r, sources } : r;
+        }
         return this.runTerrainOp(op, args, progress);
     }
   }

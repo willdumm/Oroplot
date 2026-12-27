@@ -198,6 +198,7 @@ impl Core {
         }
         self.terrain = None;
         *self.last_panorama.lock().unwrap() = None;
+        self.clip.lock().unwrap().terrain_changed();
         self.slots = slots;
         let mut sources: Vec<Box<dyn TileSource>> = Vec::new();
         for s in &self.slots {

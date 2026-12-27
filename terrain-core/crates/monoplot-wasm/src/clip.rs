@@ -76,6 +76,11 @@ impl Clip {
         serde_json::to_value(&solved.report).map_err(|e| e.to_string())
     }
 
+    /// Forgets a registration that lacked terrain: its grids come from the terrain it had.
+    pub fn terrain_changed(&mut self) {
+        self.resume = None;
+    }
+
     /// One attempt to register the solved clip to `terrain`; `missing` says whether the
     /// attempt has lacked tiles. If it has, the caller loads them and tries again.
     pub fn register(

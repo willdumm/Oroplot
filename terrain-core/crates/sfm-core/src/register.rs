@@ -1208,13 +1208,14 @@ pub fn run_step(
             // coarser nodes, k steps apart, at a zoom whose pixel is about as wide, less the
             // variance of a k-step box.
             const COARSE: [(f64, usize); 2] = [(300.0, 5), (100.0, 3)];
-            if missing.is_some() {
-                for (_, k) in COARSE {
-                    Grid::request(terrain, &frame, half, STEP * k as f64);
-                }
-                if lacks() {
-                    return Ok(Step::Wait(None));
-                }
+            let found = COARSE.map(|(_, k)| Grid::request(terrain, &frame, half, STEP * k as f64));
+            if lacks() {
+                return Ok(Step::Wait(None));
+            }
+            // The grids read missing heights as 0 (the sea): with none at all, the scene would
+            // be fitted to a flat plain.
+            if found.contains(&false) {
+                return Err("no terrain data around the starting position".into());
             }
             let coarse: Vec<(f64, Grid)> = COARSE
                 .into_iter()
@@ -2053,6 +2054,50 @@ mod tests {
         assert!(gp.worst_deg(&Orientation::new(200.0, -15.0, 3.0).enu_from_cam()) < 1e-9);
         let off = gp.worst_deg(&Orientation::new(30.0, -20.0, 3.0).enu_from_cam());
         assert!((off - 5.0).abs() < 1e-3, "{off}");
+    }
+
+    #[test]
+    fn no_terrain_around_the_start_is_an_error() {
+        let camera = ColmapCamera {
+            width: 640,
+            height: 480,
+            f: 700.0,
+            cx: 320.0,
+            cy: 240.0,
+            k1: 0.0,
+        };
+        let frame = |k: usize| Frame {
+            name: format!("f{k:04}.png"),
+            camera,
+            r: Matrix3::identity(),
+            centre: Vector3::new(k as f64, 0.0, 0.0),
+        };
+        let model = Model {
+            camera,
+            frames: vec![frame(0), frame(1)],
+            extras: Vec::new(),
+            points: (0..10).map(|i| Vector3::new(i as f64, 1.0, 20.0)).collect(),
+            point_info: vec![
+                PointInfo {
+                    sin_parallax: 0.05,
+                    origin: Vector3::zeros(),
+                };
+                10
+            ],
+        };
+        // A source that covers another place only, as a regional archive does.
+        let elsewhere =
+            terrain::FnSource::new(|_, _| 500.0, 5, 12, 256).with_bounds([100.0, 0.0, 101.0, 1.0]);
+        let terrain = Arc::new(Terrain::new(vec![Box::new(elsewhere)], 1 << 24).unwrap());
+        let options = Options {
+            prior: (8.0, 46.0),
+            duration: 3.0,
+            speed: (35.0, 75.0),
+            ..Default::default()
+        };
+        let e = run(&model, &terrain, options, Vec::new(), None, &|_| ()).err();
+        let e = e.expect("an error").to_string();
+        assert!(e.contains("no terrain data"), "{e}");
     }
 
     #[test]

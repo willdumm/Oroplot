@@ -62,13 +62,15 @@ function fillKv(dl, pairs) {
 const busy = (btn, on) => { btn.disabled = on; btn.dataset.busy = on ? '1' : ''; };
 
 // ---------- engine ----------
-let engine = null, sourcesPanel = null, readyText = '';
+let engine = null, sourcesPanel = null, readyText = '', sourceIdx = [];
 try {
   engine = new Engine();
   sourcesPanel = new SourcesPanel({
     call: (op, args) => call(op, args),
     notify,
-    onApplied: () => {
+    onApplied: (r) => {
+      sourceIdx = sourcesPanel.payload().idx;
+      showSources(r);
       // The DEM changed: previous solve/render may no longer match.
       S.model = null; paint();
       checkGround();
@@ -76,10 +78,22 @@ try {
     },
   });
   const initSrc = sourcesPanel.payload();
+  sourceIdx = initSrc.idx;
   engine.request('init', { sources: initSrc.sources }, { onProgress: (m) => { $('engineStatus').textContent = `engine: ${m}`; } })
-    .then((r) => { sourcesPanel.applyResult(r, initSrc.idx); readyText = `engine: ready${IS_MOCK ? ' (mock)' : ''}${r?.max_zoom ? ` · z${r.max_zoom}` : ''}`; $('engineStatus').textContent = readyText; })
+    .then((r) => {
+      sourcesPanel.applyResult(r, sourceIdx);
+      const bad = showSources(r);
+      if (bad.length) notify(`Terrain source not available: ${bad.map((s) => `${s.name} (${s.error})`).join('; ')}. It is tried again at each solve; until it opens, terrain may be missing.`, 'warn');
+    })
     .catch((e) => engineDown(e));
 } catch (e) { engineDown(e); }
+/** Shows the state of the terrain sources in the engine chip; returns those that failed. */
+function showSources(r) {
+  const bad = (r?.sources ?? []).filter((s) => !s.ok);
+  readyText = `engine: ready${IS_MOCK ? ' (mock)' : ''}${r?.max_zoom ? ` · z${r.max_zoom}` : ''}${bad.length ? ` · ${bad.length} source${bad.length > 1 ? 's' : ''} failed` : ''}`;
+  $('engineStatus').textContent = readyText;
+  return bad;
+}
 function engineDown(e) {
   const s = $('engineStatus');
   s.textContent = 'engine: failed'; s.classList.add('bad');
@@ -91,7 +105,11 @@ function engineProgress(m) {
 }
 const call = (op, args, opts) => {
   if (!engine) return Promise.reject(new Error('engine not available'));
-  return engine.request(op, args, opts);
+  return engine.request(op, args, opts).then((r) => {
+    // A solve reopened a terrain source that had failed.
+    if (r?.sources && (op === 'solve' || op === 'clip_register')) { sourcesPanel.applyResult(r.sources, sourceIdx); showSources(r.sources); }
+    return r;
+  });
 };
 
 // ---------- what is possible now ----------

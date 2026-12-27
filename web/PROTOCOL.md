@@ -58,7 +58,9 @@ wins, and coarser zooms fill gaps. Each entry is:
 - Default list: `[mapterhorn-regional, pmtiles-url planet.pmtiles]`, both
   Terrarium.
 - Errors opening a source are reported per source; the remaining sources are
-  still used.
+  still used. `solve` and `clip_register` first try the failed sources again; if
+  one now opens, their result carries the new report as `sources` (same form as
+  the `init` result).
 - `elevation {lon, lat}` → `{elev}` (`null` outside the DEM).
 - `detect {width, height, rgba: ArrayBuffer, hints?}` (rgba transferred) →
   `{rows: Array<number|null>, uncertain, diffuse_share}`: one sky/terrain

@@ -272,14 +272,28 @@ impl Grid {
 
     /// Looks up only every `LAT`th node of [`Self::sample`], far closer together than its
     /// tiles are wide: a cheap way to ask a terrain that loads on demand for those tiles.
-    pub fn request(terrain: &Arc<terrain::Terrain>, frame: &EnuFrame, half: f64, step: f64) {
+    /// Returns whether the terrain has a height at any of them.
+    pub fn request(
+        terrain: &Arc<terrain::Terrain>,
+        frame: &EnuFrame,
+        half: f64,
+        step: f64,
+    ) -> bool {
         let n = (2.0 * half / step) as usize + 1;
         let d = DemNodes::new(terrain, frame, half, step, n);
-        (0..n).into_par_iter().step_by(LAT).for_each(|iy| {
-            for ix in (0..n).step_by(LAT) {
-                d.block(ix..ix + 1, iy..iy + 1);
-            }
-        });
+        // The nodes looked up are the lattice's own.
+        (0..n.div_ceil(LAT))
+            .into_par_iter()
+            .map(|j| {
+                let mut s = terrain.sampler();
+                let row = &d.nodes[j * d.m..][..n.div_ceil(LAT)];
+                // Every node, found or not: each lookup asks for its tile.
+                row.iter()
+                    .filter(|v| s.elevation_mercator(v[0], v[1], d.zoom).is_some())
+                    .count()
+            })
+            .sum::<usize>()
+            > 0
     }
 
     /// [`Self::sample`], a chunk at a time on first use.
