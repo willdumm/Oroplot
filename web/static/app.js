@@ -8,6 +8,7 @@ import { clamp, distColor, fmtDist, wrap180, wrap360 } from './geo.js';
 import { initTerrainUI } from './terrainui.js';
 import { PoseControl, offsetEN, enOffset } from './posecontrol.js';
 import { PaneView } from './view.js';
+import { TraceTool } from './trace.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE_KEY = 'monoplot.features.v1';
@@ -155,7 +156,6 @@ addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#layers')) $('
 // ---------- modes ----------
 // At most one is on: a photo tool, a map tool, or adjusting the pose. Without one, dragging pans the view.
 const MODE_TEXT = {
-  guide: 'Stroke roughly along the real skyline where the line is wrong.',
   erase: 'Brush over trees, clouds and anything that is not the skyline.',
   'ctrl-photo': 'Click a recognisable spot in the photo.',
   pose: 'Drag turns the camera. Shift+drag rolls, Alt+drag moves, Alt+wheel changes the view angle. Arrows nudge.',
@@ -167,22 +167,27 @@ const MODE_TEXT = {
   delete: 'Click a drawing on the map or in the photo to delete it.',
 };
 function syncModes() {
-  const m = S.photoMode || (S.poseMode ? 'pose' : S.mapMode === 'view' ? null : S.mapMode), draft = m === 'line' || m === 'polygon';
+  const m = S.photoMode || (S.poseMode ? 'pose' : S.mapMode === 'view' ? null : S.mapMode), draft = m === 'line' || m === 'polygon', traces = m === 'guide' || m === 'ridge';
   $('modebar').hidden = !m;
-  $('modeText').textContent = m === 'ridge'
-    ? (ridgePick ? 'Now hold and trace the edge where the photo shows this ridge.' : 'Click a coloured ridgeline in the photo.') : MODE_TEXT[m] || '';
-  $('brushRow').hidden = m !== 'erase'; $('moveBtn').hidden = m !== 'pose'; $('finishBtn').hidden = !draft;
-  $('modeDone').textContent = draft || m === 'pick' || (m === 'ridge' && ridgePick) ? 'Cancel' : 'Done';
+  $('modeText').textContent = m === 'ridge' && !ridgePick ? 'Click a coloured ridgeline in the photo.' : traces ? traceText(m) : MODE_TEXT[m] || '';
+  $('brushRow').hidden = m !== 'erase'; $('moveBtn').hidden = m !== 'pose'; $('finishBtn').hidden = !draft && !trace.canFinish;
+  $('segBtn').hidden = !traces; $('undoBtn').hidden = !(trace.segments && trace.pts);
+  $('modeDone').textContent = draft || m === 'pick' || (m === 'ridge' && ridgePick) || (trace.segments && trace.pts) ? 'Cancel' : 'Done';
   const press = (id, on) => $(id).setAttribute('aria-pressed', String(on));
   press('guideBtn', m === 'guide'); press('eraseBtn', m === 'erase'); press('ridgeAdd', m === 'ridge');
-  press('ctrlAdd', m === 'ctrl-photo' || m === 'pick'); press('poseBtn', m === 'pose'); press('placeBtn', m === 'place'); press('moveBtn', S.moveMode);
+  press('ctrlAdd', m === 'ctrl-photo' || m === 'pick'); press('poseBtn', m === 'pose'); press('placeBtn', m === 'place'); press('moveBtn', S.moveMode); press('segBtn', trace.segments);
   document.querySelectorAll('#drawTools [data-tool]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === m)));
   $('tuneBox').hidden = m !== 'pose';
   for (const el of [stage, $('terrSurface')]) {
     el.classList.toggle('posing', m === 'pose');
     el.classList.toggle('picking', el === stage ? m === 'ctrl-photo' : m === 'pick');
   }
-  stage.classList.toggle('erasing', m === 'erase'); stage.classList.toggle('tool', m === 'guide' || m === 'ridge');
+  stage.classList.toggle('erasing', m === 'erase'); stage.classList.toggle('tool', traces);
+}
+function traceText(m) {
+  const along = m === 'ridge' ? 'the edge where the photo shows this ridge' : 'the real skyline where the line is wrong';
+  return trace.segments ? `Click along ${along}. Double-click to finish.`
+    : m === 'ridge' ? `Now hold and trace ${along}.` : `Stroke roughly along ${along}.`;
 }
 /** Turns a mode on (or off, when it already is). `kind`: 'photoMode' | 'mapMode' | 'poseMode'. */
 function toggleMode(kind, value) {
@@ -239,8 +244,8 @@ function paintOn(cv, view, eraser, extra) {
   const c = paneContext(cv, view); if (!c) return;
   const [ctx, r, dpr] = c, { W, H } = S.photo;
   paintOverlay(ctx, r.k * dpr, {
-    W, H, detected: S.rows, hints: S.hints, stroke: guideStroke, model: S.model, proj: S.proj, control: S.control,
-    pendingControl: S.pending, hoverId: S.hover, ridgeHints: S.ridgeHints, ridgeDrag, ridgeHover,
+    W, H, detected: S.rows, hints: S.hints, trace: trace.pts && { pts: trace.tip ? [...trace.pts, trace.tip] : trace.pts, points: trace.segments ? trace.pts.length : 0, ridge: S.photoMode === 'ridge' }, model: S.model, proj: S.proj, control: S.control,
+    pendingControl: S.pending, hoverId: S.hover, ridgeHints: S.ridgeHints, ridgeHover,
   }, { ...showOpts(), ...extra, unit: dpr, eraser, ox: r.left * dpr, oy: r.top * dpr });
 }
 
@@ -256,7 +261,7 @@ const viewSize = () => S.photo && { W: S.photo.W, H: S.photo.H };
 const claimsWheel = (e) => S.poseMode && e.altKey;
 const photoView = new PaneView(stage, {
   size: viewSize, onChange: viewChanged, claimsWheel, cancelTool: () => cancelStroke(),
-  claimsDrag: () => S.poseMode || S.photoMode === 'erase' || S.photoMode === 'guide' || (S.photoMode === 'ridge' && !!ridgePick),
+  claimsDrag: () => S.poseMode || S.photoMode === 'erase' || trace.claimsDrag,
 });
 const terrView = new PaneView($('terrSurface'), {
   size: viewSize, onChange: viewChanged, claimsWheel, cancelTool: () => cancelStroke(), claimsDrag: () => S.poseMode,
@@ -301,6 +306,16 @@ buildLegend();
 // Pointer position on the photo -> working-image px
 const toWork = (e) => photoView.toWork(e);
 
+// The line being drawn over the photo: a part of the skyline, or the edge a picked ridge belongs on.
+const trace = new TraceTool(overlay, {
+  active: () => !!S.photo && ((S.photoMode === 'guide' && !!S.rows) || (S.photoMode === 'ridge' && !!ridgePick)),
+  toWork, size: viewSize,
+  onChange: (pointsChanged) => { if (pointsChanged) syncModes(); paint(); },
+  onFinish: (pts) => (S.photoMode === 'ridge' ? finishRidge(pts) : finishGuide(pts)),
+});
+$('segBtn').addEventListener('click', () => { trace.segments = !trace.segments; work.focus({ preventScroll: true }); });
+$('undoBtn').addEventListener('click', () => trace.undo());
+
 // Eraser: erased columns stay empty (and lose their hints) until Restore or a fresh Detect.
 let eraserPos = null, erasing = false, beforeErase = null;
 function eraseAt(x) {
@@ -312,7 +327,6 @@ function eraseAt(x) {
 }
 // Guide: a rough stroke along the real skyline. Its columns become hints (rows the engine keeps the
 // skyline near), and the whole width is detected again with every hint so far.
-let guideStroke = null;
 /** Per-column rows of a stroke (working px), linearly interpolated between its points. */
 function strokeColumns(pts, W) {
   const out = new Map();
@@ -323,40 +337,27 @@ function strokeColumns(pts, W) {
   }
   return out;
 }
-function finishGuide() {
-  const pts = guideStroke; guideStroke = null;
-  if (!pts || !S.rows) { paint(); return; }
+function finishGuide(pts) {
   const cols = strokeColumns(pts, S.photo.W);
-  if (cols.size < 2) { paint(); return; }
+  if (cols.size < 2) return;
   for (const [c, y] of cols) { S.hints[c] = y; S.erased[c] = 0; }
   paint();
   runDetect(true);
 }
 // Ridge: click a model ridgeline, then trace the edge the photo shows for it. Two gestures, so
 // that the way from the misplaced line to the edge is not part of the stroke.
-let ridgeDrag = null, ridgeHover = null;
-function finishRidge() {
-  const d = ridgeDrag; ridgeDrag = null;
-  const xs = d.stroke.map((p) => p[0]);
+let ridgeHover = null;
+function finishRidge(stroke) {
+  const xs = stroke.map((p) => p[0]);
   if (Math.max(...xs) - Math.min(...xs) < 15) {
-    notify('Trace a longer stretch of the edge, sideways across the photo, for the highlighted ridge.', 'warn'); paint(); return;
+    notify('Trace a longer stretch of the edge, sideways across the photo, for the highlighted ridge.', 'warn'); return;
   }
-  S.ridgeHints.push({ ridge: d.ridge.world, stroke: d.stroke, dist_m: d.ridge.dist_m });
+  S.ridgeHints.push({ ridge: ridgePick.world, stroke, dist_m: ridgePick.dist_m });
   ridgePick = null; ridgeHover = null;
   notify(''); syncModes(); syncControls();
 }
 overlay.addEventListener('pointerdown', (e) => {
-  if (!S.photo) return;
-  if (S.photoMode === 'ridge') {
-    if (!ridgePick) return; // the line is picked by a click
-    overlay.setPointerCapture(e.pointerId);
-    const [x, y] = toWork(e); ridgeDrag = { ridge: ridgePick, stroke: [[x, y]] }; paint(); return;
-  }
-  if (S.photoMode === 'guide') {
-    overlay.setPointerCapture(e.pointerId);
-    const [x, y] = toWork(e); guideStroke = [[x, y]]; paint(); return;
-  }
-  if (S.photoMode !== 'erase') return;
+  if (!S.photo || S.photoMode !== 'erase') return;
   beforeErase = { rows: S.rows.slice(), erased: S.erased.slice(), hints: S.hints.slice() };
   erasing = true; overlay.setPointerCapture(e.pointerId);
   eraserPos = toWork(e)[0]; eraseAt(eraserPos); paint();
@@ -364,14 +365,10 @@ overlay.addEventListener('pointerdown', (e) => {
 overlay.addEventListener('pointermove', (e) => {
   if (!S.photo) return;
   const [x, y, k] = toWork(e);
-  if (S.photoMode === 'guide') {
-    if (guideStroke) { guideStroke.push([x, y]); paint(); }
-    return;
-  }
+  if (S.photoMode === 'guide') return;
   if (S.photoMode === 'ridge') {
-    if (ridgeDrag) ridgeDrag.stroke.push([x, y]);
-    else if (!ridgePick) ridgeHover = hitRidge(S.model, x, y, 14 / k);
-    paint(); return;
+    if (!ridgePick) { ridgeHover = hitRidge(S.model, x, y, 14 / k); paint(); }
+    return;
   }
   if (S.photoMode === 'erase') {
     eraserPos = x; if (erasing) eraseAt(x); paint(); return;
@@ -380,12 +377,12 @@ overlay.addEventListener('pointermove', (e) => {
   const id = hitTest(S.proj, x, y, 10 / k);
   if (id !== S.hover) setHover(id);
 });
-overlay.addEventListener('pointerup', () => { erasing = false; if (guideStroke) finishGuide(); if (ridgeDrag) finishRidge(); });
+overlay.addEventListener('pointerup', () => { erasing = false; });
 
 /** Forgets the stroke or pose drag in progress: a second finger came down to move the view. */
 function cancelStroke() {
   if (erasing && beforeErase) Object.assign(S, beforeErase);
-  guideStroke = null; ridgeDrag = null; erasing = false; poseControls.forEach((c) => c.cancel()); paint();
+  trace.interrupt(); erasing = false; poseControls.forEach((c) => c.cancel()); paint();
 }
 overlay.addEventListener('pointercancel', cancelStroke);
 overlay.addEventListener('pointerleave', () => { eraserPos = null; if (S.hover) setHover(null); paint(); });
@@ -984,12 +981,12 @@ $('drawTools').addEventListener('click', (e) => {
   }
   toggleMode('mapMode', b.dataset.tool);
 });
-$('finishBtn').addEventListener('click', () => map?.finishDraft());
+$('finishBtn').addEventListener('click', () => (trace.pts ? trace.finish() : map?.finishDraft()));
 
 /** Back to plain viewing: every tool off, unfinished strokes and points dropped. */
 function cancelAll() {
   S.pending = null; S.photoMode = null; S.poseMode = false;
-  eraserPos = null; guideStroke = null; ridgeDrag = null; ridgeHover = null; ridgePick = null;
+  eraserPos = null; ridgeHover = null; ridgePick = null; trace.clear();
   setMapMode('view'); notify(''); paint();
 }
 addEventListener('keydown', (e) => {
@@ -997,6 +994,8 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || $('srcDialog').open) return;
   if (e.key === 'Escape') cancelAll();
   else if (e.key === 'Enter' && (S.mapMode === 'line' || S.mapMode === 'polygon')) map?.finishDraft();
+  else if (e.key === 'Enter' && trace.canFinish) { e.preventDefault(); trace.finish(); }
+  else if (e.key === 'Backspace') trace.undo();
   else if (e.key === 'm') $('mapBtn').click();
   else if (e.key === 't') $('terrBtn').click();
   else if (e.key === 'c') $('sideBtn').click();

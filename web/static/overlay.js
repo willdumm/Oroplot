@@ -75,17 +75,11 @@ export function paintOverlay(ctx, s, st, o) {
       halo(ctx, k, COLORS.ridge, 2.4, () => { strokePolyline(ctx, h.stroke); ctx.stroke(); });
       paintControl(ctx, k, h.stroke[0], `R${i + 1}`, COLORS.ridge);
     }
-    if (st.ridgeDrag?.stroke.length > 1) {
-      halo(ctx, k, COLORS.ridge, 2.4, () => { strokePolyline(ctx, st.ridgeDrag.stroke); ctx.stroke(); });
-    }
     if (o.showSkyline && st.hints) {
       ctx.save(); ctx.setLineDash([4 * k, 4 * k]); ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.2 * k;
       strokeRows(ctx, st.hints); ctx.restore();
     }
-    if (st.stroke?.length > 1) {
-      ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2 * k; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      strokePolyline(ctx, st.stroke); ctx.stroke(); ctx.restore();
-    }
+    if (st.trace) paintTrace(ctx, k, st.trace);
     if (o.eraser) {
       ctx.fillStyle = 'rgba(255,60,60,0.22)';
       ctx.fillRect(o.eraser.x - o.eraser.r, 0, o.eraser.r * 2, H);
@@ -94,6 +88,14 @@ export function paintOverlay(ctx, s, st, o) {
     }
   }
   ctx.restore();
+}
+
+/** The line being drawn: `points` of its vertices are clicked ones, marked with dots. */
+function paintTrace(ctx, k, { pts, points, ridge }) {
+  const color = ridge ? COLORS.ridge : '#fff';
+  if (pts.length > 1) halo(ctx, k, color, 2, () => { strokePolyline(ctx, pts); ctx.stroke(); });
+  ctx.fillStyle = color; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 1.5 * k;
+  for (const [x, y] of pts.slice(0, points)) { ctx.beginPath(); ctx.arc(x, y, 3.5 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
 }
 
 function paintControl(ctx, k, [x, y], label, color = COLORS.control) {
