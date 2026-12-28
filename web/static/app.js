@@ -1,7 +1,8 @@
 // Monoplot front-end: wires the photo, terrain and map panes, the sidebar and the engine worker together.
 import { Engine, IS_MOCK } from './client.js';
-import { loadPhoto, photoOf, readExif } from './photo.js';
+import { greyAt, loadPhoto, photoOf, readExif } from './photo.js';
 import { isClip, openClip, decodeClip, readStillExtras } from './clip.js';
+import { fixError, gpsTrack } from './pair.js';
 import { MapView } from './mapview.js';
 import { paintOverlay, hitTest, hitRidge } from './overlay.js';
 import { SourcesPanel } from './sources.js';
@@ -29,6 +30,8 @@ const S = {
   photo: null,
   // The clip whose middle frame is the photo: {duration, frames, tracked, down, gpsAge, gps, focal, busy}.
   clip: null,
+  // A second photo of the scene: {ready, sizes, extras, exif (each of both photos), hfov, track, focal}.
+  pair: null,
   prior: null, yaw: 0, yawUnknown: true, hfov: DEFAULT_FOV, alt: null, gps: null,
   raw: null, rows: null, hints: null, erased: null, camera: null, tune: { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 },
   model: null, proj: null, features: { type: 'FeatureCollection', features: [] },
@@ -107,7 +110,7 @@ const call = (op, args, opts) => {
   if (!engine) return Promise.reject(new Error('engine not available'));
   return engine.request(op, args, opts).then((r) => {
     // A solve reopened a terrain source that had failed.
-    if (r?.sources && (op === 'solve' || op === 'clip_register')) { sourcesPanel.applyResult(r.sources, sourceIdx); showSources(r.sources); }
+    if (r?.sources && ['solve', 'clip_register', 'pair_register'].includes(op)) { sourcesPanel.applyResult(r.sources, sourceIdx); showSources(r.sources); }
     return r;
   });
 };
@@ -119,6 +122,9 @@ function syncUI() {
   $('placeBtn').disabled = !p;
   $('solveBtn').disabled = !(loc && S.rows) || S.solving;
   $('secClip').hidden = !S.clip; $('clipBtn').disabled = !(loc && S.clip?.tracked) || S.solving;
+  $('secPair').hidden = !p || !!S.clip; $('pairBtn').disabled = !(loc && S.pair?.ready) || S.solving;
+  $('pairThumb').hidden = $('pairBox').hidden = !S.pair?.ready; $('pairHint').hidden = !!S.pair?.ready;
+  $('pairOpen').textContent = S.pair ? 'Use another photo' : 'Add a photo'; $('pairInput').disabled = S.solving || (!!S.pair && !S.pair.ready);
   $('solveBtn').textContent = n ? `Solve with ${n} ridge${n > 1 ? 's' : ''}` : S.camera && !S.camera.manual ? 'Solve again' : 'Solve camera';
   $('resolveBtn').hidden = !(S.camera && S.rows); $('resolveBtn').disabled = S.solving;
   $('ridgeAdd').disabled = !S.model?.ridges?.length; $('ctrlAdd').disabled = !loc; $('poseBtn').disabled = !loc;
@@ -138,6 +144,7 @@ function syncUI() {
   }
   $('nextHint').textContent = !p ? 'Open a photo to begin.' : !loc ? 'Next: click the map where the photo was taken.'
     : S.clip && !S.camera ? 'Check the speed range, then solve from the clip.'
+    : S.pair?.ready && !S.camera ? 'Check the distance range, then solve from both photos.'
     : !S.rows ? '' : !S.camera ? 'Check the orange skyline, then solve.' : '';
   $('nextHint').hidden = !$('nextHint').textContent;
 }
@@ -551,29 +558,32 @@ $('altNum').addEventListener('input', (e) => { const v = parseFloat(e.target.val
 
 // ---------- photo loading ----------
 let openSeq = 0;
-/** Opens a photo, or a clip with or without its still photo. */
+/** Opens a photo, two photos of one scene, or a clip with or without its still photo. */
 async function onFiles(files) {
   const list = [...(files ?? [])], clip = list.find(isClip);
   if (clip) await onClip(clip, list.find((f) => !isClip(f)));
-  else await onFile(list[0]);
+  else if (await onFile(list[0]) && list[1]) await onSecondPhoto(list[1]);
 }
+/** Opens a photo; whether it did. */
 async function onFile(file) {
-  if (!file) return;
+  if (!file) return false;
   const seq = ++openSeq;
   // HEIC from some platforms has an empty MIME type, so only reject files that are clearly not images.
   if (file.type && !file.type.startsWith('image/') && !/\.(jpe?g|png|webp|heic|heif|avif)$/i.test(file.name)) {
-    notify('That does not look like an image file.', 'error'); return;
+    notify('That does not look like an image file.', 'error'); return false;
   }
   notify('Reading photo…', 'info');
   let photo;
-  try { photo = await loadPhoto(file); } catch (e) { if (seq === openSeq) notify(e.message, 'error'); return; }
-  if (seq === openSeq) showPhoto(photo);
+  try { photo = await loadPhoto(file); } catch (e) { if (seq === openSeq) notify(e.message, 'error'); return false; }
+  if (seq !== openSeq) return false;
+  showPhoto(photo);
+  return true;
 }
 /** Makes `photo` the open photo, with a new start: `clip` is the clip it is a frame of, if any. */
 function showPhoto(photo, clip = null) {
   notify('');
   cancelAll();
-  S.photo = photo; S.clip = clip;
+  S.photo = photo; S.clip = clip; S.pair = null; $('pairInfo').textContent = '';
   Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], ridgeHints: [], pending: null, hover: null, result: null });
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
   layoutPanes(); T3?.reset(); photoView.fit(); terrView.fit();
@@ -670,40 +680,58 @@ async function onClip(file, still) {
     notify(e.message, 'error');
   }
 }
-$('clipBtn').addEventListener('click', async () => {
+$('clipBtn').addEventListener('click', () => {
   const { clip, photo } = S;
   if (!clip?.tracked || !S.prior || S.solving) return;
   const speed = [Number($('speedMin').value), Number($('speedMax').value)];
   if (!(speed[0] > 0 && speed[1] > speed[0])) { notify('Give a speed range: two numbers above 0, the smaller first.', 'warn'); return; }
+  solveFromMotion({
+    what: 'clip',
+    advice: 'Check the position, the view angle and the speed range.',
+    solve: async () => {
+      const focal = focalFor(S.hfov, photo.fullW);
+      if (clip.focal !== focal) { clip.focal = null; await call('clip_solve', { focal_px: focal }); clip.focal = focal; }
+    },
+    register: (opts) => call('clip_register', {
+      // The fix's age counts only while the start is still the fix.
+      lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, gps_age: atFix(clip.gps) ? clamp(Math.abs(clip.gpsAge ?? 0), 0, 60) : 0,
+      duration: clip.duration, speed, gravity: clip.down,
+    }, opts),
+    scale: { name: 'Speed', unit: 'm/s', range: speed, of: (s) => s.speed_m_s },
+  });
+});
+const focalFor = (hfov, width) => width / 2 / Math.tan((hfov * Math.PI) / 360);
+/** Whether the starting position is still this GPS fix. */
+const atFix = (gps) => !!gps && S.prior.lon === gps.lon && S.prior.lat === gps.lat;
+/**
+ * Runs a solve from motion and shows its camera. `what` names its input; `solve` works out the
+ * camera's movement and `register` places it on the terrain; `scale` is the quantity whose
+ * range sets the scene's scale; `costMax` is the highest cost of a solution to trust.
+ */
+async function solveFromMotion({ what, advice, solve, register, scale, costMax = Infinity }) {
+  const { photo } = S, { W, H } = photo, t0 = performance.now(), prog = $('progress');
   cancelAll();
   S.solving = true; syncUI();
-  const prog = $('progress'), { W, H } = photo, t0 = performance.now();
-  prog.hidden = false; prog.textContent = 'Working out the camera\'s path…';
+  prog.hidden = false; prog.textContent = 'Working out the camera\'s movement…';
   try {
-    const focal = photo.fullW / 2 / Math.tan((S.hfov * Math.PI) / 360);
-    if (clip.focal !== focal) { clip.focal = null; await call('clip_solve', { focal_px: focal }); clip.focal = focal; }
+    await solve();
     if (S.photo !== photo) return;
     prog.textContent = 'Matching the scene to the terrain…';
-    // The fix's age counts only while the start is still the fix.
-    const atFix = clip.gps && S.prior.lon === clip.gps.lon && S.prior.lat === clip.gps.lat;
-    const r = await call('clip_register', {
-      lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, gps_age: atFix ? clamp(Math.abs(clip.gpsAge ?? 0), 0, 60) : 0,
-      duration: clip.duration, speed, gravity: clip.down,
-    }, { onProgress: (m) => { prog.textContent = m; } });
+    const r = await register({ onProgress: (m) => { prog.textContent = m; } });
     if (S.photo !== photo) return;
     S.model = null;
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
-    showClipResult(r, speed, performance.now() - t0);
+    showMotionResult(r, what, scale, costMax, performance.now() - t0);
     map?.setSolved(S.camera); T3?.poseChanged(currentCamera());
     $('showModel').checked = true; T3?.refresh();
     scheduleRefresh({ render: true, project: true }, 0);
   } catch (e) {
-    if (S.photo === photo) notify(`The clip could not be solved: ${e.message}. Check the position, the view angle and the speed range.`, 'error');
+    if (S.photo === photo) notify(`The ${what} could not be solved: ${e.message}. ${advice}`, 'error');
   } finally { S.solving = false; prog.hidden = true; syncUI(); }
-});
-function showClipResult(r, speed, ms) {
-  const c = S.camera, best = r.solutions[0];
+}
+function showMotionResult(r, what, { name, unit, range, of }, costMax, ms) {
+  const c = S.camera, best = r.solutions[0], found = `${fmt(of(best), 0)} ${unit}`;
   fillKv($('resultKv'), [
     ['Position', `${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}`],
     ['Altitude', `${fmt(c.alt, 0)} m`],
@@ -711,20 +739,108 @@ function showClipResult(r, speed, ms) {
     ['Pitch', `${fmt(c.pitch, 1)}°`],
     ['Roll', `${fmt(c.roll, 1)}°`],
     ['FOV', `${fmt(c.hfov_deg, 1)}°`],
-    ['Speed', `${fmt(best.speed_m_s, 0)} m/s`],
+    [name, found],
     ['From the start', `${fmt(best.offset_from_prior_m, 0)} m`],
     ['Time', `${(ms / 1000).toFixed(1)} s`],
   ]);
   buildTune();
   // At an end of the range the scale was held by the range, not found from the terrain.
-  const atEnd = best.speed_m_s < speed[0] * 1.02 || best.speed_m_s > speed[1] * 0.98;
+  const atEnd = of(best) < range[0] * 1.02 || of(best) > range[1] * 0.98;
   const rival = r.solutions.find((s) => Math.abs(wrap180(s.yaw - best.yaw)) > 15 && s.cost < 1.3 * best.cost);
-  const low = atEnd || !!rival;
+  const poor = best.cost > costMax, low = atEnd || poor || !!rival;
   notify(rival ? `Low confidence: heading ${fmt(rival.yaw, 0)}° fits almost as well as ${fmt(best.yaw, 0)}°. Check the overlay, the view angle and the position.`
-    : atEnd ? `Low confidence: the solution's speed (${fmt(best.speed_m_s, 0)} m/s) is at the end of the range. Check the overlay, or widen the range and solve again.` : '', 'warn');
-  S.result = { low, text: `${low ? 'Low confidence' : 'Solved from the clip'} · ${fmt(best.speed_m_s, 0)} m/s · heading ${fmt(c.yaw, 0)}°` };
+    : poor ? 'Low confidence: the scene fits the terrain poorly. Check the overlay, the view angle and the position.'
+    : atEnd ? `Low confidence: the solution's ${name.toLowerCase()} (${found}) is at the end of the range. Check the overlay, or widen the range and solve again.` : '', 'warn');
+  S.result = { low, text: `${low ? 'Low confidence' : `Solved from the ${what}`} · ${found} · heading ${fmt(c.yaw, 0)}°` };
   syncUI();
 }
+
+// ---------- a second photo ----------
+/** Longest side (px) at which the photos are matched (the engine's pair::MATCH_SIZE). */
+const MATCH_SIZE = 1600;
+/** Taken as the error (m) of a place set by hand. */
+const PLACED_ERROR = 100;
+/** A pair's registration cost from which it is not to be trusted: right ones were below 66. */
+const PAIR_COST_MAX = 70;
+
+/** Finds the features of the open photo and of this one, for a solve from both. */
+async function onSecondPhoto(file) {
+  const { photo } = S;
+  if (!file || !photo || S.clip || S.solving) return;
+  const pair = { ready: false, focal: null }, stale = () => S.photo !== photo || S.pair !== pair;
+  S.pair = pair; $('pairInfo').textContent = 'reading…'; syncUI();
+  try {
+    const other = await loadPhoto(file);
+    if (stale()) return;
+    $('pairInfo').textContent = 'finding features…';
+    const extras = await Promise.all([photo, other].map((p) => readStillExtras(p.file, p.W, p.H)));
+    if (stale()) return;
+    await call('pair_start');
+    const sizes = [];
+    for (const p of [photo, other]) {
+      const { width, height, grey } = greyAt(p, MATCH_SIZE);
+      sizes.push([width, height]);
+      await call('pair_photo', { width, height, grey: grey.buffer }, { transfer: [grey.buffer] });
+      if (stale()) return;
+    }
+    other.full.close?.(); // a large bitmap that is not needed again
+    const lens = await call('lens_focal', { width: other.W, height: other.H, ...other.exif.lens }).catch(() => null);
+    if (stale()) return;
+    Object.assign(pair, { ready: true, sizes, extras, exif: [photo.exif, other.exif], hfov: lens?.hfov_deg ?? other.exif.hfov ?? null });
+    const thumb = $('pairThumb');
+    thumb.width = other.W; thumb.height = other.H; thumb.getContext('2d').drawImage(other.work, 0, 0);
+    const track = pair.track = gpsTrack(pair.exif, pair.extras);
+    $('distMin').value = track ? track.range[0] : ''; $('distMax').value = track ? track.range[1] : '';
+    $('distHint').textContent = track
+      ? `Between the places where the photos were taken: ${fmt(track.metres, 0)} m by their GPS, ${track.limit ? `but the time between them allows ${fmt(track.limit, 0)} m at most` : `give or take ${fmt(track.error, 0)} m`}. It sets the scale of the scene.`
+      : 'Between the places where the photos were taken; it sets the scale of the scene. The photos do not both have GPS, so give a range.';
+    $('pairInfo').textContent = file.name;
+  } catch (e) {
+    if (stale()) return;
+    S.pair = null; $('pairInfo').textContent = '';
+    notify(`The second photo could not be used: ${e.message}`, 'error');
+  }
+  syncUI();
+}
+/** Each photo's focal length (px) at the size it was matched at. */
+function pairFocals({ exif: [a, b], sizes: [[wa, ha], [wb, hb]], hfov }) {
+  const fa = focalFor(S.hfov, wa);
+  // The same lens: also when the view angle was set by hand.
+  const same = ['lens_model', 'focal_mm', 'f35', 'digital_zoom'].every((k) => a.lens[k] === b.lens[k]);
+  return [fa, same || !hfov ? (fa * Math.max(wb, hb)) / Math.max(wa, ha) : focalFor(hfov, wb)];
+}
+$('pairInput').addEventListener('change', (e) => { onSecondPhoto(e.target.files[0]); e.target.value = ''; });
+$('pairBtn').addEventListener('click', () => {
+  const { pair } = S;
+  if (!pair?.ready || !S.prior || S.solving) return;
+  const distance = [Number($('distMin').value), Number($('distMax').value)];
+  if (!(distance[0] > 0 && distance[1] > distance[0])) { notify('Give a range for the distance between the photos: two numbers above 0, the smaller first.', 'warn'); return; }
+  solveFromMotion({
+    what: 'photo pair',
+    advice: 'Check that both photos show the same scene from different places, and check the position, the view angle and the distance.',
+    solve: async () => {
+      const focal = pairFocals(pair);
+      if (String(pair.focal) !== String(focal)) { pair.focal = null; await call('pair_solve', { focal_px: focal }); pair.focal = focal; }
+    },
+    register: (opts) => {
+      const { track, extras, exif: [a] } = pair, { lon, lat } = S.prior;
+      // The way to the second photo counts from the start, wherever that was moved to; one
+      // that GPS cannot tell from none gives no direction.
+      const known = !!track?.known;
+      const [east, north] = track?.step ?? [0, 0];
+      return call('pair_register', {
+        lon, lat, alt: S.alt, altitude: $('altMode').value,
+        // The search reaches four times this far.
+        accuracy: Math.max(atFix(a.gps) ? fixError(extras[0]) : PLACED_ERROR, Number($('locMode').value) / 4),
+        second: known ? offsetEN(lon, lat, east, north) : null,
+        direction_accuracy: known ? (Math.atan(track.error / track.metres) * 180) / Math.PI : 0,
+        distance, gravity: extras.map((x) => x.down),
+      }, opts);
+    },
+    scale: { name: 'Distance', unit: 'm', range: distance, of: (s) => s.baseline_m },
+    costMax: PAIR_COST_MAX,
+  });
+});
 // Cleared after use, so that the same file can be opened again.
 for (const id of ['fileInput', 'clipInput']) $(id).addEventListener('change', (e) => { onFiles(e.target.files); e.target.value = ''; });
 let dragDepth = 0;

@@ -1,6 +1,7 @@
 //! The engine operations, as pure functions over JSON values.
 
 use crate::clip::Clip;
+use crate::pair::Pair;
 use crate::store::{StoreSource, TilePool, TileStore};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
 use monoplot::altitude::{AltitudeOptions, GpsPrior, HEIGHT_LADDER_M};
@@ -27,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use terrain::{tile, Encoding, Stitched256, Terrain, TileId, TileSource};
 
 /// Height of the camera above the ground when the caller gives none.
-const EYE_HEIGHT_M: f64 = 1.6;
+pub const EYE_HEIGHT_M: f64 = 1.6;
 /// Half-width of the default pitch search of `solve`.
 const DEFAULT_PITCH_SEARCH_DEG: f64 = 35.0;
 /// `solve` with `altitude: "auto"` searches the camera height when the prior altitude is
@@ -141,6 +142,18 @@ struct Slot {
 /// Bytes of encoded tiles kept, shared by the sources (Mapterhorn tiles average ~165 KB).
 const STORE_BYTES: usize = 320 << 20;
 
+/// Whether the camera height is unknown, for the altitude mode of `solve`. "auto" (the default)
+/// searches it when the prior altitude (e.g. the photo's GPS) puts the camera well above the
+/// ground, as from an aircraft.
+pub fn height_is_searched(mode: Option<&str>, alt: Option<f64>, ground: f64) -> Res<bool> {
+    match mode {
+        None | Some("auto") => Ok(alt.is_some_and(|a| a - ground >= AUTO_SEARCH_AGL_M)),
+        Some("ground") => Ok(false),
+        Some("search") => Ok(true),
+        Some(m) => Err(format!("unknown altitude mode {m:?}")),
+    }
+}
+
 /// Terrain over per-source tile stores (in priority order), plus the operations on it.
 #[derive(Default)]
 pub struct Core {
@@ -157,6 +170,8 @@ pub struct Core {
     last_panorama: Mutex<Option<(String, Arc<Panorama>)>>,
     /// The clip being solved.
     pub clip: Mutex<Clip>,
+    /// The pair of photos being solved.
+    pub pair: Mutex<Pair>,
 }
 
 impl Core {
@@ -199,6 +214,7 @@ impl Core {
         self.terrain = None;
         *self.last_panorama.lock().unwrap() = None;
         self.clip.lock().unwrap().terrain_changed();
+        self.pair.lock().unwrap().terrain_changed();
         self.slots = slots;
         let mut sources: Vec<Box<dyn TileSource>> = Vec::new();
         for s in &self.slots {
@@ -281,6 +297,10 @@ impl Core {
             "clip_register" => {
                 let mut clip = self.clip.lock().unwrap();
                 clip.register(&terrain, args, &|| self.wanted_count() > 0)
+            }
+            "pair_register" => {
+                let mut pair = self.pair.lock().unwrap();
+                pair.register(&terrain, args, &|| self.wanted_count() > 0)
             }
             _ => Err(format!("unknown op '{op}'")),
         }
@@ -461,17 +481,8 @@ impl Core {
         let ground = terrain
             .elevation(prior_json.lon, prior_json.lat)
             .ok_or_else(|| format!("no terrain data at {}, {}", prior_json.lon, prior_json.lat))?;
-        // "auto" searches the height when the prior altitude (e.g. the photo's GPS) puts
-        // the camera well above the ground, as from an aircraft.
         let altitude_mode = args.get("altitude").and_then(Value::as_str);
-        let search_height = match altitude_mode {
-            None | Some("auto") => prior_json
-                .alt
-                .is_some_and(|a| a - ground >= AUTO_SEARCH_AGL_M),
-            Some("ground") => false,
-            Some("search") => true,
-            Some(m) => return Err(format!("unknown altitude mode {m:?}")),
-        };
+        let search_height = height_is_searched(altitude_mode, prior_json.alt, ground)?;
         let mut radius = args
             .get("location_radius_m")
             .and_then(Value::as_f64)

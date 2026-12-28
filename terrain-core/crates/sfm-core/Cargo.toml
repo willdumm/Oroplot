@@ -14,6 +14,8 @@ nalgebra.workspace = true
 # Only the pixel buffer types: no codecs.
 image = { version = "0.25", default-features = false }
 rustfft = "6"
+# Feature detection, description and matching for pairs of photos.
+openmvg-features = { version = "=0.2.0", default-features = false, features = ["std"] }
 rayon = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

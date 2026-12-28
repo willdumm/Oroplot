@@ -1,10 +1,11 @@
-//! Structure from motion for short video clips, without file I/O: feature tracks
-//! ([`track`]), bundle adjustment ([`ba`]). Loops run in the ambient rayon pool with the
+//! Structure from motion for short video clips and pairs of photos, without file I/O: feature
+//! tracks ([`track`]) or matches ([`pair`]), bundle adjustment ([`ba`]). Loops run in the ambient rayon pool with the
 //! `parallel` feature and serially without it.
 
 pub mod ba;
 pub mod clock;
 pub mod grid;
+pub mod pair;
 mod par;
 pub mod register;
 pub mod sky;

@@ -58,7 +58,7 @@ wins, and coarser zooms fill gaps. Each entry is:
 - Default list: `[mapterhorn-regional, pmtiles-url planet.pmtiles]`, both
   Terrarium.
 - Errors opening a source are reported per source; the remaining sources are
-  still used. `solve` and `clip_register` first try the failed sources again; if
+  still used. `solve`, `clip_register` and `pair_register` first try the failed sources again; if
   one now opens, their result carries the new report as `sources` (same form as
   the `init` result).
 - `elevation {lon, lat}` → `{elev}` (`null` outside the DEM).
@@ -91,6 +91,21 @@ wins, and coarser zooms fill gaps. Each entry is:
     `gps_age`: age of the GPS fix in s; `duration`: from the first to the last frame, in s;
     `speed` in m/s; `gravity`: "down" in the middle frame's camera axes (x right, y down,
     z forward); with it, the search over headings is the FFT one.
+- Two photos of one scene from different places, one pair at a time, in this order:
+  - `pair_start {}` → `null`: drops the last pair.
+  - `pair_photo {width, height, grey: ArrayBuffer}` (grey transferred: 8-bit, row-major,
+    upright, at most 1600 px a side) → its number of features. Twice; the first photo's
+    camera is the one solved.
+  - `pair_solve {focal_px: [first, second]}` (each at its photo's size) → `{matches, used,
+    rms_px}`. An error says why the pair cannot be used: too few matching features, no common
+    camera movement, or taken from the same place. May be repeated with other focals.
+  - `pair_register {lon, lat, alt?, accuracy, second?, direction_accuracy?, distance: [min,
+    max], gravity?, altitude?}` → `{camera, solutions: [{cost, yaw, baseline_m,
+    offset_from_prior_m, …}, …]}`, best first. `lon`, `lat`: the first photo's position, off by
+    `accuracy` m (the search reaches four times that, 500 to 3000 m); `second`: `[lon, lat]` of
+    the second, the direction to it off by `direction_accuracy` degrees; `distance` between
+    them in m; `gravity`: `[first, second]`, each `null` or as in `clip_register`;
+    `altitude`: as in `solve` ("ground" holds the cameras near standing height).
 - `solve {prior, skyline, control, yaw_search_deg}` → `{camera, misfit_px,
   inliers, ms}`
   - `prior`: a Camera JSON whose `alt` may be `null` (= ground + 1.6 m) and

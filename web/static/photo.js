@@ -117,8 +117,18 @@ export function photoOf(full) {
   return { full, work, W, H, fullW, fullH };
 }
 
+/** A picture's 8-bit grey levels, scaled down to at most `max` px a side: {width, height, grey}. */
+export function greyAt({ full, fullW, fullH }, max) {
+  const s = Math.min(1, max / Math.max(fullW, fullH));
+  const width = Math.round(fullW * s), height = Math.round(fullH * s);
+  const { data } = downscale(full, fullW, fullH, width, height).getContext('2d').getImageData(0, 0, width, height);
+  const grey = new Uint8Array(width * height);
+  for (let i = 0; i < grey.length; i++) grey[i] = (77 * data[4 * i] + 150 * data[4 * i + 1] + 29 * data[4 * i + 2] + 128) >> 8;
+  return { width, height, grey };
+}
+
 /** Load a File into photoOf's fields and exif. */
 export async function loadPhoto(file) {
   const photo = photoOf(await decodeImage(file));
-  return { ...photo, exif: await readExif(file, photo.W, photo.H) };
+  return { ...photo, file, exif: await readExif(file, photo.W, photo.H) };
 }

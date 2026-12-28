@@ -126,6 +126,21 @@
       <div class="row"><button type="button" id="clipBtn" class="btn small primary" disabled>Solve from the clip</button></div>
     </section>
 
+    <section class="sec" id="secPair" hidden>
+      <h2>Second photo <span id="pairInfo" class="hint"></span></h2>
+      <p class="hint" id="pairHint">With another photo of the same scene, taken from tens to hundreds of metres away, the camera can be found from the shape of the land, without a skyline.</p>
+      <canvas id="pairThumb" class="thumb" hidden></canvas>
+      <div class="row"><label class="btn small file-btn"><span id="pairOpen">Add a photo</span><input id="pairInput" type="file" accept="image/*,.heic,.heif,image/heic,image/heif"></label></div>
+      <div id="pairBox" hidden>
+        <div class="row">
+          <label for="distMin">Distance</label>
+          <span class="num"><input id="distMin" type="number" min="1" step="10"> to <input id="distMax" type="number" min="1" step="10"> m</span>
+        </div>
+        <p class="hint" id="distHint"></p>
+        <div class="row"><button type="button" id="pairBtn" class="btn small primary" disabled>Solve from both photos</button></div>
+      </div>
+    </section>
+
     <section class="sec" id="secSky">
       <h2>Skyline <span id="skyInfo" class="hint"></span></h2>
       <div class="row">

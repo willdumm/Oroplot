@@ -45,7 +45,8 @@ pub struct Options {
     pub max_tracks: usize,
     /// Cauchy loss scale (px).
     pub loss: f64,
-    /// Pose initialisation: `velocity`, `essential` or `auto` (a race between both).
+    /// Pose initialisation: `velocity`, `essential`, `auto` (a race between both) or, for
+    /// two frames, `directions` (a race between `essential` and moves in all directions).
     pub init: String,
     /// LM iterations per round of the `auto` init race (see RACE_MARGIN).
     pub race_iters: usize,
@@ -53,6 +54,9 @@ pub struct Options {
     pub init_model: Option<String>,
     /// LM iteration cap per pass.
     pub max_iters: usize,
+    /// Drop tracks that barely move while the rotation predicts a lot, as an aircraft's own
+    /// parts do. In a pair of photos, points where the parallax offsets the turn look the same.
+    pub drop_foreground: bool,
 }
 
 impl Default for Options {
@@ -66,6 +70,7 @@ impl Default for Options {
             race_iters: 15,
             init_model: None,
             max_iters: 40,
+            drop_foreground: true,
         }
     }
 }
@@ -382,6 +387,26 @@ fn relative_pose(
     }
     let (_, r, t) = best?;
     Some((r, t, inl))
+}
+
+/// Twelve unit vectors spread evenly: the corners of an icosahedron.
+fn all_directions() -> impl Iterator<Item = Vector3<f64>> {
+    let golden = (1.0 + 5f64.sqrt()) / 2.0;
+    [
+        (1.0, golden),
+        (1.0, -golden),
+        (-1.0, golden),
+        (-1.0, -golden),
+    ]
+    .into_iter()
+    .flat_map(|(a, b)| {
+        [
+            Vector3::new(0.0, a, b),
+            Vector3::new(a, b, 0.0),
+            Vector3::new(b, 0.0, a),
+        ]
+    })
+    .map(|v| v.normalize())
 }
 
 /// Poses from chained pairwise relative poses (frame k-1 -> k). The step length of pair k
@@ -1026,13 +1051,13 @@ pub fn solve(t: Tracks, f: f64, o: &Options, log: Log) -> Res<Solved> {
     let candidates: Vec<usize> = chosen
         .into_iter()
         .filter(|&i| {
-            let o = &t.obs[i];
-            let (a, b) = (o[0], o[o.len() - 1]);
+            let track = &t.obs[i];
+            let (a, b) = (track[0], track[track.len() - 1]);
             let moved = (b.1 - a.1).hypot(b.2 - a.2);
             let rel = rots[b.0] * rots[a.0].transpose();
             let p = cam.project(&(rel * cam.ray(a.1, a.2)));
             let predicted = (p[0] - a.1).hypot(p[1] - a.2);
-            let static_fg = predicted > 10.0 && moved < 0.2 * predicted;
+            let static_fg = o.drop_foreground && predicted > 10.0 && moved < 0.2 * predicted;
             fg += static_fg as usize;
             !static_fg
         })
@@ -1090,14 +1115,31 @@ pub fn solve(t: Tracks, f: f64, o: &Options, log: Log) -> Res<Solved> {
     if let Some(images) = &o.init_model {
         inits.push(("model".into(), poses_from_colmap(images, &t.frames)?));
     } else {
-        if o.init != "essential" {
+        let directions = o.init == "directions";
+        if directions {
+            if nf != 2 {
+                return Err("directions init needs two frames".into());
+            }
+            inits.extend(all_directions().map(|c| {
+                let mut p = poses.clone();
+                p[0] = Pose {
+                    r: Matrix3::identity(),
+                    c: Vector3::zeros(),
+                };
+                p[1] = Pose {
+                    r: rots[1] * rots[0].transpose(),
+                    c,
+                };
+                (format!("direction {:.1} {:.1} {:.1}", c.x, c.y, c.z), p)
+            }));
+        } else if o.init != "essential" {
             inits.push(("velocity".into(), poses.clone()));
         }
         if o.init != "velocity" {
             match essential_init(&t, &candidates, &cam, &rots) {
                 Some(e) => inits.push(("essential".into(), e)),
                 None if o.init == "essential" => return Err("essential init failed".into()),
-                None => say!(log, "init: essential failed, using velocity"),
+                None => say!(log, "init: essential failed"),
             }
         }
     }
@@ -1368,4 +1410,21 @@ pub fn poses_from_colmap(text: &str, names: &[String]) -> Res<Vec<Pose>> {
             c: s * (r0 * (p.c - c0)),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directions_are_spread_evenly() {
+        let d: Vec<_> = all_directions().collect();
+        assert_eq!(d.len(), 12);
+        for (i, a) in d.iter().enumerate() {
+            assert!((a.norm() - 1.0).abs() < 1e-12);
+            for b in &d[..i] {
+                assert!(a.angle(b).to_degrees() > 63.0);
+            }
+        }
+    }
 }

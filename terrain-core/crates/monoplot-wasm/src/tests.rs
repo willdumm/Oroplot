@@ -254,9 +254,11 @@ fn lens_focal_uses_the_sensor_table_and_falls_back_to_the_equivalent() {
     assert!((r["focal_px"].as_f64().unwrap() - want).abs() < 1e-9);
 
     // No focal at all, and bad dimensions.
-    assert!(crate::ops::lens_focal(&json!({ "width": 10, "height": 10 }))
-        .unwrap()
-        .is_null());
+    assert!(
+        crate::ops::lens_focal(&json!({ "width": 10, "height": 10 }))
+            .unwrap()
+            .is_null()
+    );
     assert!(crate::ops::lens_focal(&json!({ "width": 0, "height": 10, "f35": 26 })).is_err());
 }
 
@@ -422,7 +424,10 @@ fn solve_searches_the_location_of_a_misplaced_camera() {
     // The truth stands 500 m west and 300 m north of the prior. The 60° view of a skyline
     // ~12 km away leaves the position across the view loose (a sideways step of 100 m and a
     // 0.5° turn fit within 0.05 px), hence the tolerances.
-    let (lon, lat) = (LON - 500.0 / (111_195.0 * LAT.to_radians().cos()), LAT + 300.0 / 111_195.0);
+    let (lon, lat) = (
+        LON - 500.0 / (111_195.0 * LAT.to_radians().cos()),
+        LAT + 300.0 / 111_195.0,
+    );
     let mut truth_cam = camera(Some(40.0), -2.0);
     truth_cam["lon"] = json!(lon);
     truth_cam["lat"] = json!(lat);
@@ -444,7 +449,10 @@ fn solve_searches_the_location_of_a_misplaced_camera() {
     let moved = r["moved_m"].as_f64().unwrap();
     let dx = (r["camera"]["lon"].as_f64().unwrap() - lon) * 111_195.0 * LAT.to_radians().cos();
     let dy = (r["camera"]["lat"].as_f64().unwrap() - lat) * 111_195.0;
-    assert!(dx.hypot(dy) < 150.0, "off by ({dx:.0}, {dy:.0}) m, moved {moved:.0} m: {r}");
+    assert!(
+        dx.hypot(dy) < 150.0,
+        "off by ({dx:.0}, {dy:.0}) m, moved {moved:.0} m: {r}"
+    );
     let dyaw = r["camera"]["yaw"].as_f64().unwrap() - 40.0;
     assert!(dyaw.abs() < 1.0, "yaw error {dyaw}: {r}");
 }
@@ -454,14 +462,30 @@ fn unproject_hits_ground_and_misses_sky() {
     let c = core();
     // Look down at the ground: the centre pixel lands on the DEM near the camera.
     let cam = camera(Some(0.0), -30.0);
-    let r = run(&c, "unproject", json!({"camera": cam, "px": [256.0, 170.0]})).unwrap();
+    let r = run(
+        &c,
+        "unproject",
+        json!({"camera": cam, "px": [256.0, 170.0]}),
+    )
+    .unwrap();
     let h = &r["hit"];
-    let (lon, lat, alt) = (h["lon"].as_f64().unwrap(), h["lat"].as_f64().unwrap(), h["alt"].as_f64().unwrap());
+    let (lon, lat, alt) = (
+        h["lon"].as_f64().unwrap(),
+        h["lat"].as_f64().unwrap(),
+        h["alt"].as_f64().unwrap(),
+    );
     assert!(lat > LAT && (lon - LON).abs() < 0.01, "{r}");
-    let e = run(&c, "elevation", json!({"lon": lon, "lat": lat})).unwrap()["elev"].as_f64().unwrap();
+    let e = run(&c, "elevation", json!({"lon": lon, "lat": lat})).unwrap()["elev"]
+        .as_f64()
+        .unwrap();
     assert!((alt - e).abs() < 1.0, "hit alt {alt} vs DEM {e}");
     // Looking well above the horizon: sky.
-    let r = run(&c, "unproject", json!({"camera": camera(Some(0.0), 70.0), "px": [256.0, 170.0]})).unwrap();
+    let r = run(
+        &c,
+        "unproject",
+        json!({"camera": camera(Some(0.0), 70.0), "px": [256.0, 170.0]}),
+    )
+    .unwrap();
     assert!(r["hit"].is_null(), "{r}");
 }
 
@@ -471,16 +495,19 @@ fn misplaced_camera_with_points() -> (Core, Value, Vec<Value>) {
     let mut truth = camera(Some(40.0), -8.0);
     truth["lon"] = json!(LON - 900.0 / (111_195.0 * LAT.to_radians().cos()));
     truth["lat"] = json!(LAT + 800.0 / 111_195.0);
-    let control = [[70.0, 250.0], [256.0, 320.0], [440.0, 270.0], [330.0, 215.0]]
-        .iter()
-        .filter_map(|px| {
-            let r = run(&c, "unproject", json!({"camera": truth, "px": px})).unwrap();
-            let h = &r["hit"];
-            (!h.is_null()).then(|| {
-                json!({"px": px, "lon": h["lon"], "lat": h["lat"], "alt": h["alt"]})
-            })
-        })
-        .collect();
+    let control = [
+        [70.0, 250.0],
+        [256.0, 320.0],
+        [440.0, 270.0],
+        [330.0, 215.0],
+    ]
+    .iter()
+    .filter_map(|px| {
+        let r = run(&c, "unproject", json!({"camera": truth, "px": px})).unwrap();
+        let h = &r["hit"];
+        (!h.is_null()).then(|| json!({"px": px, "lon": h["lon"], "lat": h["lat"], "alt": h["alt"]}))
+    })
+    .collect();
     (c, truth, control)
 }
 
@@ -504,7 +531,10 @@ fn control_points_place_a_misplaced_camera() {
     assert_eq!(r["solver"], json!("points"));
     assert_eq!(r["inliers"], json!(4));
     assert!(off_m(&r) < 20.0, "off by {} m: {r}", off_m(&r));
-    assert!((r["moved_m"].as_f64().unwrap() - 1204.0).abs() < 25.0, "{r}");
+    assert!(
+        (r["moved_m"].as_f64().unwrap() - 1204.0).abs() < 25.0,
+        "{r}"
+    );
     assert!(r["position_sigma_m"].as_f64().unwrap() > 0.0);
     let r = solve(json!({"solver": "classic"}));
     assert_eq!(r["solver"], json!("classic"));
@@ -554,7 +584,10 @@ fn ridge_hints_reach_the_point_solver() {
     let shown = run(&c, "render", json!({"camera": prior})).unwrap();
     let photo = run(&c, "render", json!({"camera": truth})).unwrap();
     for l in shown["ridges"].as_array().unwrap() {
-        assert_eq!(l["pts"].as_array().unwrap().len(), l["world"].as_array().unwrap().len());
+        assert_eq!(
+            l["pts"].as_array().unwrap().len(),
+            l["world"].as_array().unwrap().len()
+        );
     }
     // Each drawn ridge with the photo ridge at the most similar distance.
     let ridges: Vec<Value> = shown["ridges"]
@@ -593,7 +626,10 @@ fn ridge_hints_reach_the_point_solver() {
     let n = r["ridge_points"].as_array().unwrap().len();
     let d = |k: &str| r["camera"][k].as_f64().unwrap() - truth[k].as_f64().unwrap();
     let off = (d("lon") * LAT.to_radians().cos()).hypot(d("lat")) * 111_195.0;
-    println!("{} ridges, {n} ridge points, off by {off:.0} m", ridges.len());
+    println!(
+        "{} ridges, {n} ridge points, off by {off:.0} m",
+        ridges.len()
+    );
     assert!(n >= 2, "{r}");
     assert!(off < 30.0, "off by {off} m: {r}");
 }
@@ -609,4 +645,21 @@ fn a_clip_must_be_tracked_and_solved_before_it_is_registered() {
     assert!(empty.contains("no frames"), "{empty}");
     assert_eq!(clip.push_frame(640, 480, &[128; 640 * 480]), Ok(1));
     assert!(clip.push_frame(640, 480, &[128; 10]).is_err());
+}
+
+#[test]
+fn a_pair_needs_two_photos_with_something_in_common() {
+    let c = core();
+    let args = json!({"lon": LON, "lat": LAT, "accuracy": 10.0, "distance": [50.0, 150.0]});
+    let unsolved = run(&c, "pair_register", args).unwrap_err();
+    assert!(unsolved.contains("not solved"), "{unsolved}");
+    let mut pair = c.pair.lock().unwrap();
+    assert!(pair.push_photo(640, 480, &[128; 10]).is_err());
+    assert_eq!(pair.push_photo(640, 480, &[128; 640 * 480]), Ok(0));
+    let one = pair.solve([500.0; 2]).unwrap_err();
+    assert!(one.contains("two photos"), "{one}");
+    assert_eq!(pair.push_photo(480, 640, &[128; 640 * 480]), Ok(0));
+    let blank = pair.solve([500.0; 2]).unwrap_err();
+    assert!(blank.contains("too little in common"), "{blank}");
+    assert!(pair.push_photo(640, 480, &[128; 640 * 480]).is_err());
 }

@@ -1,11 +1,12 @@
 //! Structure from motion on a video clip: its frames go in one at a time, and the camera of
 //! its middle frame comes out, registered to the terrain.
 
-use crate::ops::{CameraJson, Res};
+use crate::ops::Res;
+use crate::placing::Placing;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sfm_core::ba;
-use sfm_core::register::{self, Model, Resume, Step};
+use sfm_core::register::{self, Model};
 use sfm_core::track::{self, Pyramid, Tracker, Tracks};
 use std::sync::Arc;
 use terrain::Terrain;
@@ -24,8 +25,7 @@ pub struct Clip {
     /// The finished tracks, from the first solve on.
     tracks: Option<Tracks>,
     model: Option<Model>,
-    /// The search of a registration that lacked terrain, with its arguments.
-    resume: Option<(String, Resume)>,
+    placing: Placing,
 }
 
 /// Arguments of [`Clip::register`].
@@ -72,13 +72,13 @@ impl Clip {
         let solved = ba::solve(tracks, focal_px, &ba::Options::default(), &|_| ())
             .map_err(|e| e.to_string())?;
         self.model = Some(register::parse_model(&solved.model).map_err(|e| e.to_string())?);
-        self.resume = None;
+        self.placing = Placing::default();
         serde_json::to_value(&solved.report).map_err(|e| e.to_string())
     }
 
     /// Forgets a registration that lacked terrain: its grids come from the terrain it had.
     pub fn terrain_changed(&mut self) {
-        self.resume = None;
+        self.placing = Placing::default();
     }
 
     /// One attempt to register the solved clip to `terrain`; `missing` says whether the
@@ -90,7 +90,6 @@ impl Clip {
         missing: &(dyn Fn() -> bool + Sync),
     ) -> Res<Value> {
         let model = self.model.as_ref().ok_or("the clip is not solved")?;
-        let key = args.to_string();
         let a: RegisterArgs =
             serde_json::from_value(args.clone()).map_err(|e| format!("bad arguments: {e}"))?;
         let middle = frame_name(self.frames / 2);
@@ -102,76 +101,11 @@ impl Clip {
             heading_range: 180.0,
             duration: a.duration,
             speed: a.speed,
-            frames: vec![middle.clone()],
             fft: a.gravity.is_some(),
             gravity: a.gravity.map(|g| (middle.clone(), g)).into_iter().collect(),
             ..Default::default()
         };
-        let resume = self
-            .resume
-            .take()
-            .filter(|(k, _)| *k == key)
-            .map(|(_, r)| r);
-        let step = register::run_step(
-            model,
-            terrain,
-            options,
-            Vec::new(),
-            None,
-            resume,
-            Some(missing),
-            &|_| (),
-        )
-        .map_err(|e| e.to_string())?;
-        let out = match step {
-            Step::Done(out) => out,
-            Step::Wait(r) => {
-                self.resume = r.map(|r| (key, r));
-                return Err("terrain tiles are missing".into());
-            }
-        };
-        let file = |name: &str| -> Res<&str> {
-            let f = out.files.iter().find(|f| f.0 == name);
-            Ok(&f.ok_or_else(|| format!("no {name}"))?.1)
-        };
-        let stem = middle.trim_end_matches(".png");
-        let cam: Value = serde_json::from_str(file(&format!("camera-{stem}.json"))?)
-            .map_err(|e| e.to_string())?;
-        let num = |a: &str, b: &str| {
-            cam[a][b]
-                .as_f64()
-                .ok_or_else(|| format!("camera: no {a}.{b}"))
-        };
-        let (width, height) = self.size;
-        let camera = CameraJson {
-            lon: num("position", "lon")?,
-            lat: num("position", "lat")?,
-            alt: Some(num("position", "alt")?),
-            yaw: Some(num("orientation", "yaw")?),
-            pitch: Some(num("orientation", "pitch")?),
-            roll: Some(num("orientation", "roll")?),
-            hfov_deg: 2.0
-                * (width as f64 / 2.0 / num("intrinsics", "fx")?)
-                    .atan()
-                    .to_degrees(),
-            width,
-            height,
-        };
-        let report: Value =
-            serde_json::from_str(file("register.json")?).map_err(|e| e.to_string())?;
-        let solutions: Vec<Value> = report["solutions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|s| {
-                json!({
-                    "cost": s["result"]["cost"],
-                    "yaw": s["result"]["yaw"],
-                    "speed_m_s": s["speed_m_s"],
-                    "offset_from_prior_m": s["offset_from_prior_m"],
-                })
-            })
-            .collect();
-        Ok(json!({ "camera": camera, "solutions": solutions }))
+        self.placing
+            .run(model, terrain, options, &middle, &args.to_string(), missing)
     }
 }

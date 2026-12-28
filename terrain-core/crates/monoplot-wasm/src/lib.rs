@@ -6,10 +6,13 @@
 //! them to [`Engine::add_tile`] and reruns, until nothing is wanted.
 
 mod clip;
+mod pair;
+mod placing;
 mod ops;
 mod store;
 
 pub use clip::Clip;
+pub use pair::Pair;
 pub use monoplot::ridgehint::{ridge_lines, RidgeLine};
 pub use ops::{detect, CameraJson, Core, SourceConfig};
 pub use store::{StoreSource, TilePool, TileStore};
@@ -109,6 +112,25 @@ impl Engine {
     /// report as JSON. The `clip_register` op then places it on the terrain.
     pub fn clip_solve(&self, focal_px: f64) -> Result<String, JsError> {
         let report = self.core.clip.lock().unwrap().solve(focal_px);
+        report.map(|r| r.to_string()).map_err(|e| JsError::new(&e))
+    }
+
+    /// Starts a pair of photos, dropping the last one.
+    pub fn pair_start(&self) {
+        *self.core.pair.lock().unwrap() = Pair::default();
+    }
+
+    /// Adds the pair's next photo (8-bit grey, row-major); returns its number of features.
+    pub fn pair_photo(&self, width: u32, height: u32, grey: &[u8]) -> Result<u32, JsError> {
+        let mut pair = self.core.pair.lock().unwrap();
+        let n = pair.push_photo(width as usize, height as usize, grey);
+        n.map(|n| n as u32).map_err(|e| JsError::new(&e))
+    }
+
+    /// Matches the two photos and solves the movement between them, for their focal lengths;
+    /// returns `{matches, used, rms_px}`. The `pair_register` op then places it on the terrain.
+    pub fn pair_solve(&self, focal_a: f64, focal_b: f64) -> Result<String, JsError> {
+        let report = self.core.pair.lock().unwrap().solve([focal_a, focal_b]);
         report.map(|r| r.to_string()).map_err(|e| JsError::new(&e))
     }
 }

@@ -133,6 +133,10 @@ pub struct Options {
     /// With a measured gravity: search by log-polar FFT instead of on the grid of starts, with
     /// a shorter prescreen.
     pub fft: bool,
+    /// The cameras are this far above the ground (m), as in photos taken standing: a soft
+    /// prior on each one's height above the unblurred terrain. `None` (the default): they fly,
+    /// and must clear the terrain by `CLEARANCE`.
+    pub standing: Option<f64>,
 }
 
 impl Default for Options {
@@ -173,6 +177,7 @@ impl Default for Options {
             gravity_weight: 0.0,
             gravity_gate: 12.0,
             fft: false,
+            standing: None,
         }
     }
 }
@@ -483,6 +488,41 @@ pub struct Block<'a> {
     gravity: Option<GravityPrior>,
     /// --hold-pitch (degrees).
     hold_pitch: Option<f64>,
+    /// Height of the cameras above the ground (m), and the levels whose last is that ground.
+    standing: Option<(f64, GridLevels)>,
+}
+
+/// A camera's height residual: its value, the terrain's slopes (east, north) below the camera,
+/// and the metres of height per unit of residual (negative where rising lowers it).
+struct HeightRow {
+    value: f64,
+    slopes: (f64, f64),
+    metres_per_unit: f64,
+}
+
+impl Block<'_> {
+    /// The residual of a camera at `q` (ENU) for its height above the ground; `None` if it is
+    /// off the grid or high enough. `n_pts` is the number of points in the fit.
+    fn height_row(&self, g: &Grid, q: &Vector3<f64>, n_pts: usize) -> Option<HeightRow> {
+        let Some((height, levels)) = &self.standing else {
+            let (h, e, n) = g.at_grad(q.x, q.y)?;
+            let short = CLEARANCE - (q.z - h);
+            return (short > 0.0).then_some(HeightRow {
+                value: short / CLEARANCE_UNIT,
+                slopes: (e, n),
+                metres_per_unit: -CLEARANCE_UNIT,
+            });
+        };
+        // The blurred levels put a valley floor or a summit tens of metres off.
+        let (h, e, n) = levels.last()?.1.at_grad(q.x, q.y)?;
+        let k = (n_pts as f64).sqrt() * STANDING_WEIGHT;
+        let off = (q.z - h - height) / STANDING_SIGMA;
+        Some(HeightRow {
+            value: k * cauchy(off, 1.0),
+            slopes: (e, n),
+            metres_per_unit: STANDING_SIGMA / (k * cauchy_slope(off, 1.0)).max(1e-9),
+        })
+    }
 }
 
 /// Soft prior on the block's tilt from measured gravity directions (see --gravity).
@@ -747,11 +787,8 @@ pub fn residuals(b: &Block, g: &Grid, x: &[f64], c: f64, pts: &[Pt3], phi: &[f64
         r.push(cauchy(d, c));
     }
     for p in &b.cams {
-        let q = pose.place(p);
-        let short = g
-            .at(q.x, q.y)
-            .map_or(0.0, |h| (CLEARANCE - (q.z - h)).max(0.0));
-        r.push(short / CLEARANCE_UNIT);
+        let row = b.height_row(g, &pose.place(p), pts.len());
+        r.push(row.map_or(0.0, |h| h.value));
     }
     prior_rows(b, x, c, &pose, pts.len(), &mut r);
     DVector::from_vec(r)
@@ -759,6 +796,14 @@ pub fn residuals(b: &Block, g: &Grid, x: &[f64], c: f64, pts: &[Pt3], phi: &[f64
 
 /// Metres of missing camera clearance per unit of residual.
 const CLEARANCE_UNIT: f64 = 5.0;
+
+/// σ (m) of a standing camera's height above the terrain, which is mostly the terrain's error,
+/// and the weight of that prior (as `Options::gps_weight`).
+const STANDING_SIGMA: f64 = 10.0;
+const STANDING_WEIGHT: f64 = 1.5;
+
+/// Grid search: a standing camera may be this far (m) from the blurred terrain.
+const STANDING_SLACK: f64 = 200.0;
 
 /// The rows of [`residuals`] after the points' and the cameras' clearance: priors and
 /// barriers. They do not depend on the terrain.
@@ -811,7 +856,7 @@ fn prior_rows(b: &Block, x: &[f64], c: f64, pose: &Posed, n_pts: usize, r: &mut 
     );
 }
 
-/// Jacobian of [`residuals`]: analytic in the point and camera-clearance rows (the bilinear
+/// Jacobian of [`residuals`]: analytic in the point and camera-height rows (the bilinear
 /// terrain gradient of the cell each point or camera falls in), forward differences with
 /// `steps` in the few prior rows.
 pub fn residuals_jacobian(
@@ -834,22 +879,19 @@ pub fn residuals_jacobian(
     for (k, p) in b.cams.iter().enumerate() {
         let smv = pose.scale * (pose.m * p);
         let q = smv + pose.shift;
-        let Some((h, he, hn)) = g.at_grad(q.x, q.y) else {
+        let Some(row) = b.height_row(g, &q, pts.len()) else {
             continue;
         };
-        if CLEARANCE - (q.z - h) <= 0.0 {
-            continue;
-        }
-        // The row is (CLEARANCE − (q_z − h)) / unit: its slope is minus that of the height.
-        let slope = |u: Vector3<f64>| -(u.z - he * u.x - hn * u.y) / CLEARANCE_UNIT;
+        let ((he, hn), unit) = (row.slopes, row.metres_per_unit);
+        let slope = |u: Vector3<f64>| (u.z - he * u.x - hn * u.y) / unit;
         let i = pts.len() + k;
         for a in 0..3 {
             j[(i, a)] = slope(dm[a] * p);
         }
         j[(i, 3)] = slope(smv);
-        j[(i, 4)] = he / CLEARANCE_UNIT;
-        j[(i, 5)] = hn / CLEARANCE_UNIT;
-        j[(i, 6)] = -1.0 / CLEARANCE_UNIT;
+        j[(i, 4)] = -he / unit;
+        j[(i, 5)] = -hn / unit;
+        j[(i, 6)] = 1.0 / unit;
     }
     for (i, (pt, f)) in pts.iter().zip(phi).enumerate() {
         let smv = pose.scale * (pose.m * pt.p);
@@ -1117,6 +1159,7 @@ pub fn run_step(
         gps: None,
         gravity: gravity_prior(model, &a.gravity, a.gravity_sigma, a.gravity_weight)?,
         hold_pitch: a.hold_pitch,
+        standing: None,
     };
     if let Some(gp) = &block.gravity {
         let (p, r) = gp.frame0_tilt(&model.frames[0].r);
@@ -1242,6 +1285,9 @@ pub fn run_step(
         return Ok(Step::Wait(None));
     }
     let levels = &grids.levels;
+    let mut block = block;
+    block.standing = a.standing.map(|h| (h, levels.clone()));
+    let block = block;
 
     if a.search == Search::None && a.seed.is_empty() {
         return Err("no search and no starting pose".into());
@@ -1332,6 +1378,11 @@ pub fn run_step(
             .map(|p| block.median_dist / (p - block.path_centre).norm().max(1e-9))
             .collect();
         let mid_ls = 0.5 * (block.ln_scale.0 + block.ln_scale.1);
+        // Whether a camera may be this far above the blurred terrain.
+        let height_ok = |above: f64| match a.standing {
+            Some(h) => (above - h).abs() < STANDING_SLACK,
+            None => above >= CLEARANCE,
+        };
         let in_radius = |i: i64, j: i64| {
             let (e, n) = (i as f64 * pos_step, j as f64 * pos_step);
             e.hypot(n) <= a.search_radius
@@ -1381,7 +1432,7 @@ pub fn run_step(
                         / d.len() as f64;
                     for (c, q) in cams.iter().enumerate() {
                         if let Some(h) = cams_at.at_checked(c, i, j) {
-                            if q.z - fit(q.x, q.y) - h < CLEARANCE {
+                            if !height_ok(q.z - fit(q.x, q.y) - h) {
                                 cost += tau;
                             }
                         }
@@ -1411,7 +1462,7 @@ pub fn run_step(
                 // Underground cameras are not a solution.
                 for (c, q) in cams.iter().enumerate() {
                     if let Some(h) = cams_at.at_checked(c, i, j) {
-                        if q.z - med - h < CLEARANCE {
+                        if !height_ok(q.z - med - h) {
                             cost += tau;
                         }
                     }
@@ -1463,7 +1514,7 @@ pub fn run_step(
         #[allow(unused_mut)]
         let mut basins = distinct(found, 600.0, 12.0, a.prescreen);
         if basins.is_empty() {
-            return Err("grid search: no pose kept the points on the DEM grid".into());
+            return Err("the scene does not fit on the terrain anywhere near the start".into());
         }
         say!(
             log,
@@ -2203,7 +2254,8 @@ mod tests {
             points: Vec::new(),
             point_info: Vec::new(),
         };
-        let x = [40.0, -20.0, 5.0, 0.3, 120.0, -80.0, 900.0];
+        // The first camera off the grid's nodes, where the slope jumps.
+        let x = [40.0, -20.0, 5.0, 0.3, 123.7, -76.1, 900.0];
         let mut b = Block {
             model: &model,
             ln_scale: (-1.0, 1.0),
@@ -2215,6 +2267,7 @@ mod tests {
             gps: None,
             gravity: None,
             hold_pitch: None,
+            standing: None,
         };
         // Ground points a few metres off the hills, expressed in the model frame at pose x.
         let pose = b.posed(&x);
@@ -2235,27 +2288,35 @@ mod tests {
         let phi = vec![1.0; b.pts.len()];
         let c = 15.0;
         let steps = [0.02, 0.02, 0.02, 1e-3, 1.0, 1.0, 1.0];
-        let j = residuals_jacobian(&b, &g, &x, c, &b.pts, &phi, &steps);
-        let tiny = [1e-6, 1e-6, 1e-6, 1e-8, 1e-4, 1e-4, 1e-4];
-        for (k, h) in tiny.iter().enumerate() {
-            let (mut xp, mut xm) = (x, x);
-            xp[k] += h;
-            xm[k] -= h;
-            let fd = (residuals(&b, &g, &xp, c, &b.pts, &phi)
-                - residuals(&b, &g, &xm, c, &b.pts, &phi))
-                / (2.0 * h);
-            let scale = fd.amax().max(1e-9);
-            let worst = (0..b.pts.len())
-                .map(|i| (j[(i, k)] - fd[i]).abs() / scale)
-                .fold(0.0, f64::max);
-            assert!(worst < 1e-5, "param {k}: worst relative error {worst:.2e}");
-            // The cameras' clearance rows: the low one's is active, the others' zero.
-            for i in b.pts.len()..b.pts.len() + b.cams.len() {
-                let err = (j[(i, k)] - fd[i]).abs() / fd[i].abs().max(1e-3);
-                assert!(err < 1e-5, "param {k} row {i}: {} vs {}", j[(i, k)], fd[i]);
+        let check = |b: &Block, all_active: bool| {
+            let j = residuals_jacobian(&b, &g, &x, c, &b.pts, &phi, &steps);
+            let tiny = [1e-6, 1e-6, 1e-6, 1e-8, 1e-4, 1e-4, 1e-4];
+            for (k, h) in tiny.iter().enumerate() {
+                let (mut xp, mut xm) = (x, x);
+                xp[k] += h;
+                xm[k] -= h;
+                let fd = (residuals(&b, &g, &xp, c, &b.pts, &phi)
+                    - residuals(&b, &g, &xm, c, &b.pts, &phi))
+                    / (2.0 * h);
+                let scale = fd.amax().max(1e-9);
+                let worst = (0..b.pts.len())
+                    .map(|i| (j[(i, k)] - fd[i]).abs() / scale)
+                    .fold(0.0, f64::max);
+                assert!(worst < 1e-5, "param {k}: worst relative error {worst:.2e}");
+                // The cameras' clearance rows: the low one's is active, the others' zero.
+                for i in b.pts.len()..b.pts.len() + b.cams.len() {
+                    let err = (j[(i, k)] - fd[i]).abs() / fd[i].abs().max(1e-3);
+                    assert!(err < 1e-5, "param {k} row {i}: {} vs {}", j[(i, k)], fd[i]);
+                }
+                assert!(fd[b.pts.len() + 2] != 0.0);
+                assert!(!all_active || k < 6 || fd[b.pts.len()] != 0.0);
             }
-            assert!(fd[b.pts.len() + 2] != 0.0);
-        }
+        };
+        check(&b, false);
+        // Standing cameras: every height row is active.
+        let ground = (0.0, Grid::new(g.half, g.step, g.n, g.dense().to_vec()));
+        b.standing = Some((1.6, Arc::new(vec![ground])));
+        check(&b, true);
     }
 
     #[test]

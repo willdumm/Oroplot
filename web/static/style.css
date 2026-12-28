@@ -92,6 +92,7 @@ body.dragging .work { outline: 3px solid var(--accent); outline-offset: -3px; }
 .tool { display: grid; grid-template-columns: 118px 1fr; gap: 10px; align-items: center; }
 .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .hint { color: var(--muted); font-size: .82rem; line-height: 1.3; margin: 0; font-weight: 400; }
+.thumb { display: block; max-width: 60%; max-height: 120px; border-radius: 4px; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: .86rem; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; font-variant-numeric: tabular-nums; }
 .check { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }

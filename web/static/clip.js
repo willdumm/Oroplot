@@ -278,7 +278,7 @@ export function cameraDown([ax, ay, az], width, height) {
 /** Seconds since the epoch of EXIF's "YYYY:MM:DD HH:MM:SS" with a zone like "-08:00". */
 const exifTime = (s, zone) => Date.parse(`${s.slice(0, 10).replace(/:/g, '-')}T${s.slice(11, 19)}${zone}`) / 1000;
 
-/** What a clip solve takes from its still besides the usual EXIF: {down, gpsAge} (each may be null). */
+/** What solves from motion take from a photo besides the usual EXIF: {down, gpsAge (s), gpsError (m)} (each may be null). */
 export async function readStillExtras(file, width, height) {
   const t = await parse(file, { tiff: true, exif: true, gps: true, makerNote: true, reviveValues: false, translateValues: false, mergeOutput: true }).catch(() => null) ?? {};
   const a = t.makerNote instanceof Uint8Array ? appleAcceleration(t.makerNote) : null;
@@ -289,5 +289,6 @@ export async function readStillExtras(file, width, height) {
     const age = shot - (exifTime(`${t.GPSDateStamp} 00:00:00`, 'Z') + 3600 * h + 60 * m + s);
     if (Number.isFinite(age)) gpsAge = age;
   }
-  return { down: a && cameraDown(a, width, height), gpsAge };
+  const gpsError = Number.isFinite(t.GPSHPositioningError) ? t.GPSHPositioningError : null;
+  return { down: a && cameraDown(a, width, height), gpsAge, gpsError };
 }
