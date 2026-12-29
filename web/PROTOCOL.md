@@ -85,10 +85,11 @@ wins, and coarser zooms fill gaps. Each entry is:
     result, so that frames do not pile up.
   - `clip_solve {focal_px}` (at the frames' size) → the bundle adjustment's report
     (`{rms_px, frames, tracks_used, …}`). Ends the clip; may be repeated with another focal.
-  - `clip_register {lon, lat, alt?, gps_age?, duration, speed: [min, max], gravity?}` →
+  - `clip_register {lon, lat, alt?, gps_age?, radius?, duration, speed: [min, max], gravity?}` →
     `{camera, solutions: [{cost, yaw, speed_m_s, offset_from_prior_m}, …]}`, best first.
     `camera` is that of the middle frame (index `frames >> 1`) at the frames' size.
-    `gps_age`: age of the GPS fix in s; `duration`: from the first to the last frame, in s;
+    `gps_age`: age of the GPS fix in s; `radius`: how far from the position to search, in m
+    (default 3000; the way moved in `gps_age` is added); `duration`: from the first to the last frame, in s;
     `speed` in m/s; `gravity`: "down" in the middle frame's camera axes (x right, y down,
     z forward); with it, the search over headings is the FFT one.
 - Two photos of one scene from different places, one pair at a time, in this order:

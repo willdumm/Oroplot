@@ -41,6 +41,7 @@ const S = {
   photoMode: null, // null | 'erase' | 'guide' | 'ctrl-photo' | 'ridge'
   mapMode: 'view', poseMode: false, moveMode: false, blinkOff: false, solving: false,
   result: null, // {text, low}: the last solve in one line
+  skyUncertain: false, skyHidden: false, // skyHidden: the page, not the user, turned the skyline line off
 };
 
 // ---------- small UI helpers ----------
@@ -224,7 +225,7 @@ function toggleMode(kind, value) {
   const was = S[kind] === value;
   cancelAll();
   if (was) return;
-  if (kind === 'mapMode') { setPanes({ map: true }); setMapMode(value); } else { S[kind] = value; syncModes(); paint(); }
+  if (kind === 'mapMode') { setPanes({ map: true }); setMapMode(value); } else { S[kind] = value; if (value === 'guide' || value === 'erase') restoreSkyline(); syncModes(); paint(); }
   work.focus({ preventScroll: true });
 }
 $('modeDone').addEventListener('click', cancelAll);
@@ -308,6 +309,14 @@ $('linkBtn').addEventListener('click', () => {
   linked = !linked; $('linkBtn').setAttribute('aria-pressed', String(linked));
   if (linked) terrView.set(photoView);
 });
+$('showSky').addEventListener('input', () => { S.skyHidden = false; });
+/** Hides a doubtful skyline that a solve from motion did not need, until it is worked on or used. */
+function hideUnusedSkyline() {
+  if (S.skyUncertain && $('showSky').checked) { $('showSky').checked = false; S.skyHidden = true; }
+}
+function restoreSkyline() {
+  if (S.skyHidden) { $('showSky').checked = true; S.skyHidden = false; paint(); }
+}
 for (const id of ['showSky', 'showModel', 'showDraw', 'modelOpacity', 'swipe']) $(id).addEventListener('input', paint);
 $('showPhoto').addEventListener('input', () => { photoDirty = true; paint(); });
 
@@ -457,6 +466,7 @@ $('poseBtn').addEventListener('click', async () => {
 });
 $('moveBtn').addEventListener('click', () => { S.moveMode = !S.moveMode; syncModes(); });
 $('restoreBtn').addEventListener('click', () => {
+  restoreSkyline();
   if (!S.raw) return;
   S.rows = S.raw.slice(); S.hints.fill(null); S.erased.fill(0); paint();
 });
@@ -583,6 +593,7 @@ async function onFile(file) {
 function showPhoto(photo, clip = null) {
   notify('');
   cancelAll();
+  restoreSkyline(); S.skyUncertain = false;
   S.photo = photo; S.clip = clip; S.pair = null; $('pairInfo').textContent = '';
   Object.assign(S, { raw: null, rows: null, hints: null, erased: null, camera: null, model: null, proj: null, control: [], ridgeHints: [], pending: null, hover: null, result: null });
   S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0 };
@@ -695,7 +706,7 @@ $('clipBtn').addEventListener('click', () => {
     register: (opts) => call('clip_register', {
       // The fix's age counts only while the start is still the fix.
       lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, gps_age: atFix(clip.gps) ? clamp(Math.abs(clip.gpsAge ?? 0), 0, 60) : 0,
-      duration: clip.duration, speed, gravity: clip.down,
+      radius: Number($('locMode').value) || null, duration: clip.duration, speed, gravity: clip.down,
     }, opts),
     scale: { name: 'Speed', unit: 'm/s', range: speed, of: (s) => s.speed_m_s },
   });
@@ -724,7 +735,7 @@ async function solveFromMotion({ what, advice, solve, register, scale, costMax =
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
     showMotionResult(r, what, scale, costMax, performance.now() - t0);
     map?.setSolved(S.camera); T3?.poseChanged(currentCamera());
-    $('showModel').checked = true; T3?.refresh();
+    $('showModel').checked = true; hideUnusedSkyline(); T3?.refresh();
     scheduleRefresh({ render: true, project: true }, 0);
   } catch (e) {
     if (S.photo === photo) notify(`The ${what} could not be solved: ${e.message}. ${advice}`, 'error');
@@ -868,6 +879,7 @@ async function runDetect(withHints) {
     const r = await call('detect', { width: W, height: H, rgba: img.data.buffer, hints }, { transfer: [img.data.buffer], onProgress: (m) => { $('progress').textContent = m; } });
     if (seq !== detectSeq) return; // a newer stroke started another detection
     if (!withHints) S.raw = r.rows;
+    S.skyUncertain = !withHints && !!r.uncertain;
     S.rows = r.rows.map((y, i) => (S.erased[i] ? null : y));
     const n = S.rows.filter((v) => v != null).length;
     $('skyInfo').textContent = `${Math.round((100 * n) / W)}% of the width${r.uncertain ? ', uncertain' : ''}`;
@@ -940,7 +952,7 @@ function skylinePoints() {
 
 $('solveBtn').addEventListener('click', async () => {
   if (!S.prior || !S.rows || S.solving) return;
-  cancelAll();
+  cancelAll(); restoreSkyline();
   const skyline = skylinePoints();
   if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) {
     notify('There is too little skyline left to solve. Re-detect or restore erased columns.', 'warn'); return;
@@ -1132,7 +1144,7 @@ async function resolveHere() {
   if (!S.camera || !S.rows || S.solving) return;
   const skyline = skylinePoints();
   if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) { notify('There is too little skyline left to solve.', 'warn'); return; }
-  cancelAll();
+  cancelAll(); restoreSkyline();
   const cam = currentCamera(), { W, H } = S.photo, photo = S.photo;
   S.solving = true; syncUI();
   const prog = $('progress'); prog.hidden = false; prog.textContent = 'Refining from the current pose…';

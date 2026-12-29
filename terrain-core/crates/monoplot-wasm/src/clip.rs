@@ -38,12 +38,46 @@ struct RegisterArgs {
     /// Age of the GPS fix at the first frame (s).
     #[serde(default)]
     gps_age: f64,
+    /// Farthest the camera may be from the position (m); `None`: the engine's default.
+    radius: Option<f64>,
     /// Time between the first and last frame (s).
     duration: f64,
     /// Slowest and fastest plausible speed (m/s).
     speed: (f64, f64),
     /// "Down" in the middle frame's camera axes (x right, y down, z forward).
     gravity: Option<[f64; 3]>,
+}
+
+/// The position's σ is at least the radius over this, as for a photo pair.
+const RADIUS_SIGMAS: f64 = 4.0;
+
+impl RegisterArgs {
+    /// The options that register a clip whose solved frame is `middle`.
+    fn options(&self, middle: &str) -> register::Options {
+        let default = register::Options::default();
+        let search_radius = self.radius.unwrap_or(default.search_radius);
+        register::Options {
+            prior: (self.lon, self.lat),
+            prior_alt: self.alt,
+            gps_weight: 1.5,
+            gps_sigma: self
+                .radius
+                .map_or(0.0, |r| r / RADIUS_SIGMAS)
+                .max(default.gps_sigma),
+            gps_age: self.gps_age,
+            search_radius,
+            heading_range: 180.0,
+            duration: self.duration,
+            speed: self.speed,
+            fft: self.gravity.is_some(),
+            gravity: self
+                .gravity
+                .map(|g| (middle.to_string(), g))
+                .into_iter()
+                .collect(),
+            ..default
+        }
+    }
 }
 
 impl Clip {
@@ -93,19 +127,35 @@ impl Clip {
         let a: RegisterArgs =
             serde_json::from_value(args.clone()).map_err(|e| format!("bad arguments: {e}"))?;
         let middle = frame_name(self.frames / 2);
-        let options = register::Options {
-            prior: (a.lon, a.lat),
-            prior_alt: a.alt,
-            gps_weight: 1.5,
-            gps_age: a.gps_age,
-            heading_range: 180.0,
-            duration: a.duration,
-            speed: a.speed,
-            fft: a.gravity.is_some(),
-            gravity: a.gravity.map(|g| (middle.clone(), g)).into_iter().collect(),
-            ..Default::default()
-        };
+        let options = a.options(&middle);
         self.placing
             .run(model, terrain, options, &middle, &args.to_string(), missing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn options(radius: Value) -> register::Options {
+        let args = json!({"lon": 0.0, "lat": 0.0, "duration": 3.0, "speed": [35.0, 75.0],
+                          "radius": radius});
+        serde_json::from_value::<RegisterArgs>(args)
+            .unwrap()
+            .options("f")
+    }
+
+    #[test]
+    fn the_radius_sets_the_search_and_a_wide_one_loosens_the_prior() {
+        let default = register::Options::default();
+        for (radius, search, sigma) in [
+            (json!(null), default.search_radius, default.gps_sigma),
+            (json!(250.0), 250.0, default.gps_sigma),
+            (json!(5000.0), 5000.0, 1250.0),
+        ] {
+            let o = options(radius);
+            assert_eq!((o.search_radius, o.gps_sigma), (search, sigma));
+        }
     }
 }
