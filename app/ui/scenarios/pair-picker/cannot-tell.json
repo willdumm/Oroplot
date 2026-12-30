@@ -1,0 +1,182 @@
+{
+ "title": "A wrong pair among four: nothing can show it yet",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [
+  {
+   "type": "add",
+   "px": [
+    943.3,
+    1024.6
+   ],
+   "m": [
+    -305,
+    -240
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1454.3,
+    585.4
+   ],
+   "m": [
+    207,
+    1011
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1665,
+    1260.2
+   ],
+   "m": [
+    1392,
+    45
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    448.9,
+    1120.3
+   ],
+   "m": [
+    -1159,
+    -853
+   ],
+   "s": 6
+  }
+ ],
+ "expect": {
+  "pairs": [
+   {
+    "id": 1,
+    "n": 1,
+    "px": [
+     943.3,
+     1024.6
+    ],
+    "m": [
+     -305,
+     -240
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": null
+   },
+   {
+    "id": 2,
+    "n": 2,
+    "px": [
+     1454.3,
+     585.4
+    ],
+    "m": [
+     207,
+     1011
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": null
+   },
+   {
+    "id": 3,
+    "n": 3,
+    "px": [
+     1665,
+     1260.2
+    ],
+    "m": [
+     1392,
+     45
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": null
+   },
+   {
+    "id": 4,
+    "n": 4,
+    "px": [
+     448.9,
+     1120.3
+    ],
+    "m": [
+     -1159,
+     -853
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": null
+   }
+  ],
+  "pending": {
+   "px": null,
+   "m": null
+  },
+  "prompt": {
+   "key": "check",
+   "tone": "plain"
+  },
+  "verdict": "unchecked",
+  "method": "auto",
+  "fit": {
+   "method": "projective",
+   "error_m": null
+  },
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "affine",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "projective",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "spline",
+    "enabled": false,
+    "need": 2
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 5
+  },
+  "can": {
+   "undo": true,
+   "redo": false,
+   "accept": true,
+   "preview": true,
+   "link": true
+  },
+  "accepted": false
+ }
+}

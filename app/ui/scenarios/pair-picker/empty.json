@@ -1,0 +1,61 @@
+{
+ "title": "Nothing matched yet",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [],
+ "expect": {
+  "pairs": [],
+  "pending": {
+   "px": null,
+   "m": null
+  },
+  "prompt": {
+   "key": "start",
+   "tone": "plain"
+  },
+  "verdict": "none",
+  "method": "auto",
+  "fit": null,
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": false,
+    "need": 2
+   },
+   {
+    "id": "affine",
+    "enabled": false,
+    "need": 3
+   },
+   {
+    "id": "projective",
+    "enabled": false,
+    "need": 4
+   },
+   {
+    "id": "spline",
+    "enabled": false,
+    "need": 6
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 1
+  },
+  "can": {
+   "undo": false,
+   "redo": false,
+   "accept": false,
+   "preview": false,
+   "link": false
+  },
+  "accepted": false
+ }
+}

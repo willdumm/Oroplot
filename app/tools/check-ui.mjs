@@ -1,0 +1,57 @@
+// Checks every screen file against the catalog, the strings, the actions and all recorded scenarios. No browser needed.
+//   node app/tools/check-ui.mjs
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from '../proto/pair-picker/render.js';
+const ui = new URL('../ui/', import.meta.url), json = (p) => JSON.parse(readFileSync(new URL(p, ui)));
+const catalog = json('catalog.json'), strings = json('strings/en.json'), actions = json('actions.json');
+export function check(name, file, scenarios, uiStates) {
+  const bad = [], err = (id, m) => bad.push(`${name} ${id}: ${m}`), list = file.updateComponents.components;
+  const byId = Object.fromEntries(list.map((c) => [c.id, c])), used = new Set(['root']);
+  const calls = (v, f) => { if (v && typeof v === 'object') { f(v); Object.values(v).forEach((x) => calls(x, f)); } };
+  if (Object.keys(byId).length !== list.length) err('file', 'two components have the same id');
+  for (const c of list) {
+    const def = catalog.components[c.component];
+    if (!def) { err(c.id, `component ${c.component} is not in the catalog`); continue; }
+    for (const k of Object.keys(c)) if (k !== 'id' && !(k in def.properties)) err(c.id, `${c.component} has no property "${k}"`);
+    for (const k of def.required) if (!(k in c)) err(c.id, `"${k}" is missing`);
+    for (const [k, v] of Object.entries(c)) if (def.properties[k]?.enum && !def.properties[k].enum.includes(v)) err(c.id, `${k} cannot be "${v}"`);
+    if (['label', 'title', 'text'].some((k) => typeof c[k] === 'string')) err(c.id, 'text must come from ui/strings');
+    for (const [k, d] of Object.entries(def.properties)) if (/\/Child(List)?$/.test(d.$ref ?? '') && c[k]) for (const r of Array.isArray(c[k]) ? c[k] : [c[k].componentId ?? c[k]]) { if (byId[r]) used.add(r); else err(c.id, `${k} names "${r}", which does not exist`); }
+    if (c.action) { const e = c.action.event?.name; if (!actions.core.includes(e) && !(e in actions.shell)) err(c.id, `unknown action "${e}"`); }
+    calls(c, (v) => { if (v['@call'] && !catalog.functions[v['@call']]) err(c.id, `unknown function ${v['@call']}`); });
+  }
+  for (const c of list) if (!used.has(c.id)) err(c.id, 'is never shown');
+  // Resolve every property in every recorded state: no missing text, no dead path, at least one way forward.
+  for (const [sname, view] of Object.entries(scenarios)) for (const uiState of uiStates(view)) {
+    const model = { view, ui: uiState }, shown = [];
+    const walk = (id, scope) => {
+      const c = byId[id]; if (!c) return;
+      const get = (v) => resolve(v, model, scope, strings);
+      if (c.visible !== undefined && !get(c.visible)) return;
+      if (c.component === 'Sheet' && !get(c.open)) return;
+      shown.push(c);
+      for (const [k, v] of Object.entries(c)) {
+        calls(v, (x) => { if (x['@path'] && get(x) === undefined && !/\/(n|d)$/.test(x['@path'])) err(id, `${k}: nothing at ${x['@path']} in scenario ${sname}`); });
+        const r = typeof v === 'object' && !Array.isArray(v) && (v['@call'] || v['@path']) ? get(v) : null;
+        if (typeof r === 'string' && /^\[|\{|undefined|NaN/.test(r)) err(id, `${k} reads "${r}" in scenario ${sname}`);
+        if (['label', 'title', 'text'].includes(k) && !r) err(id, `${k} is empty in scenario ${sname}`);
+      }
+      for (const k of ['leading', 'trailing', 'first', 'second', 'close']) if (c[k]) walk(c[k], scope);
+      if (Array.isArray(c.children)) c.children.forEach((k) => walk(k, scope)); else if (c.children) (get({ '@path': c.children.path }) ?? []).forEach((it) => walk(c.children.componentId, it));
+    };
+    walk('root');
+    const main = shown.filter((c) => c.component === 'Button' && c.variant === 'primary');
+    if (main.length !== 1) err('root', `${main.length} primary buttons in scenario ${sname}`);
+  }
+  return [...new Set(bad)];
+}
+export const pairUi = (view) => ['both', 'second'].filter((s) => s === 'both' || view.can.preview).flatMap((show) => [false, true].map((sheet) => {
+  const s = view.pairs.find((p) => p.selected);
+  return { show, sheet, linked: true, overlay: 0.7, selected: s?.id ?? null, selected_off: s?.off ?? false, fit_key: view.fit?.error_m == null ? 'fit_unchecked' : 'fit_error' };
+}));
+if (process.argv[1] === new URL(import.meta.url).pathname) {
+  const dir = new URL('scenarios/pair-picker/', ui);
+  const sc = Object.fromEntries(readdirSync(dir).map((f) => [f.replace('.json', ''), JSON.parse(readFileSync(new URL(f, dir))).expect]));
+  const bad = check('pair-picker', json('screens/pair-picker.json'), sc, pairUi);
+  console.log(bad.length ? bad.join('\n') : `pair-picker: ${Object.keys(sc).length} scenarios, no problems`); process.exitCode = bad.length ? 1 : 0;
+}

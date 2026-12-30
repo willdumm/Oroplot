@@ -1,0 +1,252 @@
+{
+ "title": "Holding corrects one side of the selected pair",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [
+  {
+   "type": "add",
+   "px": [
+    943.3,
+    1024.6
+   ],
+   "m": [
+    -305,
+    -240
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1454.3,
+    585.4
+   ],
+   "m": [
+    207,
+    1011
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1665,
+    1260.2
+   ],
+   "m": [
+    1152,
+    -115
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    448.9,
+    1120.3
+   ],
+   "m": [
+    -1159,
+    -853
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1207.2,
+    605.5
+   ],
+   "m": [
+    -219,
+    795
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1526.7,
+    803.2
+   ],
+   "m": [
+    525,
+    631
+   ],
+   "s": 6
+  },
+  {
+   "type": "select",
+   "id": 2
+  },
+  {
+   "type": "pickImage",
+   "px": [
+    1454.3,
+    585.4
+   ],
+   "s": 3
+  }
+ ],
+ "expect": {
+  "pairs": [
+   {
+    "id": 1,
+    "n": 1,
+    "px": [
+     943.3,
+     1024.6
+    ],
+    "m": [
+     -305,
+     -240
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 7.3
+   },
+   {
+    "id": 2,
+    "n": 2,
+    "px": [
+     1454.3,
+     585.4
+    ],
+    "m": [
+     207,
+     1011
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 6
+   },
+   {
+    "id": 3,
+    "n": 3,
+    "px": [
+     1665,
+     1260.2
+    ],
+    "m": [
+     1152,
+     -115
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 26.5
+   },
+   {
+    "id": 4,
+    "n": 4,
+    "px": [
+     448.9,
+     1120.3
+    ],
+    "m": [
+     -1159,
+     -853
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 19.9
+   },
+   {
+    "id": 5,
+    "n": 5,
+    "px": [
+     1207.2,
+     605.5
+    ],
+    "m": [
+     -219,
+     795
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 6.7
+   },
+   {
+    "id": 6,
+    "n": 6,
+    "px": [
+     1526.7,
+     803.2
+    ],
+    "m": [
+     525,
+     631
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 9.3
+   }
+  ],
+  "pending": {
+   "px": null,
+   "m": null
+  },
+  "prompt": {
+   "key": "good",
+   "tone": "good"
+  },
+  "verdict": "good",
+  "method": "auto",
+  "fit": {
+   "method": "projective",
+   "error_m": 14.8
+  },
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "affine",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "projective",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "spline",
+    "enabled": true,
+    "need": 0
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 7
+  },
+  "can": {
+   "undo": true,
+   "redo": false,
+   "accept": true,
+   "preview": true,
+   "link": true
+  },
+  "accepted": false
+ }
+}

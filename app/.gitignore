@@ -1,0 +1,6 @@
+proto/dist/
+node_modules/
+ios/Bench/
+ios/build/
+ios/*.xcodeproj/
+ios/Generated/Info.plist

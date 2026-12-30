@@ -1,0 +1,448 @@
+# Mobile app plan
+
+Draft 1, 2026-12-29. Not reviewed yet. This replaces sections 2, 3 and 5 of
+[initialplan.md](../../docs/initialplan.md) (Expo / React Native app). The engine half of that plan
+(section 4) is largely built, and this document builds on it as it stands on the `sfm` workspace.
+
+## 1. What the app is
+
+An offline map with two photo tools that share one idea, matching points in a picture to
+points on the ground:
+
+- **Offline map:** Protomaps vector basemap, plus hillshade, slope shading and contours made
+  on the device from the same elevation data the monoplotting engine uses.
+- **Monoplots:** take or open a landscape photo, solve its camera offline, draw on it, see
+  map features and your position in it, and publish it to a public site when online.
+- **Map overlays:** georeference a photographed trailhead board, a scan, a PDF or a
+  screenshot, and use it as a map layer.
+
+## 2. Decisions
+
+| # | Decision | Proposal | Why |
+|---|---|---|---|
+| 1 | iOS UI | SwiftUI, with UIKit for the photo canvas | Live Photos, camera intrinsics, motion and precise gestures are all native work here |
+| 2 | Android UI | Jetpack Compose, later | Same contract as iOS (section 4); no shared UI toolkit |
+| 3 | Shared code | Rust: engine, data and the logic of the complex screens. Native: sensing, drawing, Apple’s and Google’s image features ([native-boundary.md](native-boundary.md)) | The second app then only draws screens, forwards events and supplies hints |
+| 3b | Plain UI | Screens as JSON in A2UI 1.0 format with our own component catalog (section 4.6) | Short to write, checked by machine, same file on every platform |
+| 4 | Bindings | UniFFI for Swift and Kotlin; `wasm-bindgen` stays for the web | One Rust API, three thin wrappers |
+| 5 | Map | MapLibre Native (2D) on both | Reads `pmtiles://`; has raster-dem, hillshade and color-relief |
+| 6 | Tiles made on the device | A Rust tile server on `127.0.0.1`, to be proven in the first spike | Same style JSON on both platforms (section 5) |
+| 7 | Backend | Cloudflare Worker, D1, R2 | Same stack as the existing projects |
+
+### Alternatives not taken
+
+- **Expo / React Native** (the first plan). It is the only option that develops well from
+  Linux, and Wingbeat and cud already use it. The cost is that the hardest screens (photo
+  canvas, capture, paired point picking) would be native modules anyway. **It becomes the better
+  choice if the cloud build loop turns out too slow**; see section 9.
+- **Skip** (SwiftUI to Compose). Needs macOS 15+, and its documentation doesn't show a MapLibre view.
+- **Compose Multiplatform with MapLibre Compose.** Its iOS and Android support are marked
+  beta, its API may break before 1.0, and the iOS app would not be native SwiftUI.
+
+## 3. Architecture
+
+```
+ iOS: SwiftUI + UIKit canvas        Android: Compose (later)       Web: current page
+ capture, photos, files, GPS        the same                       fetch, File, workers
+        |  events ->   <- view state        |                             |
+ -------+-----------------------------------+-----------------------------+------------
+   ffi (UniFFI)                                                      monoplot-wasm
+ --------------------------------------------------------------------------------------
+   app-core    screen logic, projects, regions, outbox            (new)
+   engine      ops: solve, render, project, unproject, clip, pair (moved out of monoplot-wasm)
+   georef      transforms, residuals, warping, format import      (new)
+   tiles       contours, slope shading, warped overlays, server   (new)
+   monoplot  sfm-core  skyline  terrain  pmtiles-sync  geo-util    (exist)
+```
+
+What the current code means for this:
+
+- `monoplot-wasm`'s `Core` has no browser dependency: it takes an op name and JSON, and returns
+  JSON. Move `ops`, `clip`, `pair`, `placing` and `store` into an `engine` crate, and leave
+  `monoplot-wasm` as a wrapper.
+- `PmtilesSource::open(path)` already reads local archives synchronously. With downloaded
+  regions the phone doesn't need the browser's miss, fetch and rerun loop. Online use does.
+- `pmtiles-sync` can also write archives, so the app can cut its own regions (section 5).
+- Some of the solving logic lives in `web/static/*.js`, not Rust: search defaults, ridge and
+  skyline arguments, second-photo focal lengths, Live Photo metadata, warnings about doubtful
+  results. Move it to Rust **before** writing Swift, or it will be written three times.
+- Use typed UniFFI records for new code. Keep the JSON ops as they are to begin with. Pixels
+  and tiles cross as bytes or file paths, never JSON.
+
+## 4. Planning the UI so that Android is a re-draw, not a redesign
+
+The portable thing isn't the view code. It is a written contract with four parts, all in the
+repo and three of them checked by machine.
+
+There is no single standard language for describing an app's UI and compiling it to good
+SwiftUI and Compose. Common practice is a set of smaller descriptions, which map to the parts below:
+
+| Common practice | Here | Translated |
+|---|---|---|
+| Design tokens (a W3C community group format, stable since 2025.10) | 4.3 | By a generator |
+| Component and state inventory, usually drawn in Figma | 4.2, 4.4 | By hand, checked by snapshots |
+| State machine or view model per screen | 4.1 | Shared code, not translated |
+| Mockups or a clickable prototype | 4.4, web gallery | By hand |
+| Each platform's own design guidelines | platform map in 4.2 | By hand |
+
+Tools that generate whole screens from a drawing are at best a starting point: a drawing
+lacks states, gestures and accessibility. Figma is optional here, useful for trying out looks. If
+it's used, the repo files remain the reference.
+
+### 4.1 Screen logic in Rust
+
+Each screen is a state machine in `app-core`: `handle(event) -> ViewState`. The view state
+says everything the screen shows: which controls are enabled, what the main button says, the
+hint, the warnings. The web page's `syncUI()` is already this function, mixed with DOM calls.
+
+```rust
+pub enum PairEvent {
+    PickedImage { px: [f64; 2] },
+    PickedGround { lon: f64, lat: f64, sigma_m: f64 },
+    Selected { id: PairId }, Deleted { id: PairId }, Undo, Accept,
+}
+pub struct PairView {
+    pub step: PairStep,              // PickImage | PickGround | Review
+    pub pairs: Vec<PairRow>,         // number, both positions, misfit, flagged
+    pub prompt: TextKey,             // "pair.pick_ground"
+    pub fit: Option<FitSummary>,     // method, typical error, verdict
+    pub can_undo: bool, pub can_accept: bool,
+}
+```
+
+**What stays native:** anything at frame rate (pan, zoom, the loupe, a stroke in progress),
+navigation animations, permissions, camera and share sheet. The shell sends an event when a
+gesture *ends*. Live overlay updates during a drag call `project` directly.
+
+This logic is tested on Linux with `cargo test`, without a phone or a Mac.
+
+### 4.2 One spec file per screen
+
+`app/docs/ui/<screen>.md`, always with the same headings:
+
+1. **Purpose**, in one sentence, and how the user gets there and leaves.
+2. **States:** a table of every state (empty, working, offline, failed, doubtful result, done)
+   with what is shown and what can be done.
+3. **Regions:** what goes where, for phone portrait, phone landscape and tablet, by role
+   ("primary action", "canvas", "inspector") rather than by widget.
+4. **Gestures**, each with a non-gesture alternative.
+5. **Platform map:** the native element for each role, on iOS and Android.
+6. **Text keys and accessibility labels.**
+
+| Role | iOS | Android |
+|---|---|---|
+| Top-level places | `TabView` | `NavigationBar` / `NavigationRail` |
+| Inspector over the canvas | sheet with detents | `BottomSheetScaffold` |
+| Tool choice | bottom toolbar | bottom app bar |
+| Overflow actions | `Menu` | `DropdownMenu` |
+| Pick a photo | `PhotosPicker` | Photo Picker |
+| Back | swipe / nav button | system back, predictive |
+
+Write the Android column at the same time as the iOS one. A role with no good Android answer
+is a design problem, and is cheap to fix then.
+
+### 4.3 Tokens and text as data
+
+`ui/tokens.json`, in the Design Tokens Community Group format (colors by role in light, dark and high-contrast; spacing; type roles; line styles for
+overlays) and `ui/strings/en.json` generate Swift, Kotlin and CSS. Type roles map to each
+platform's own text styles, so Dynamic Type and Android font scaling keep working.
+
+### 4.4 Scenarios
+
+`ui/scenarios/<screen>/<state>.json` holds a serialized view state for every row of the states
+table. The same files drive:
+
+- Rust tests: a sequence of events must produce exactly this state;
+- SwiftUI previews and snapshot tests, and later Compose previews and screenshots;
+- a plain **web gallery** showing all screens and states at phone size, generated in the repo.
+  This is the wireframe tool: reviewable from Linux or on a phone before any Swift exists.
+
+The Android app is finished when it renders every scenario and passes the same end-to-end flows.
+
+### 4.5 Order of work for each screen
+
+Spec, then scenarios, then gallery (review here), then Rust logic, then SwiftUI. If building
+it in SwiftUI changes the behavior, the spec and scenarios change in the same commit.
+
+### 4.6 Screens as JSON
+
+Bars, buttons, lists and sheets are described in `app/ui/screens/*.json`. The picture view, the map view and
+capture are native components that the JSON only places.
+
+| Option | Swift | Compose | Verdict |
+|---|---|---|---|
+| **A2UI 1.0** (Google, Apache 2.0) | Official SwiftUI renderer, 0.14, iOS 17+ | Google’s renderer, alpha, still on 0.9.1 | **Use the format**, with our own catalog |
+| json-render (Vercel Labs, Apache 2.0) | SwiftUI renderer | none found | Good, but no Android |
+| Our own schema | write it | write it | Same work, no head start |
+
+None of them compiles to SwiftUI source: a renderer in the app reads the JSON. That suits us:
+
+- **A layout change needs no build.** A development build can load screens from the Linux machine
+  over the network, so most UI work skips the cloud loop. Releases ship the files inside the app.
+- **Whole classes of bugs are caught on Linux.** `app/tools/check-ui.mjs` resolves every screen in every
+  recorded state: unknown components, dead bindings, missing text, unlabeled buttons, two
+  main buttons, parts that are never shown. It found one in the first screen it ran on.
+- **Small.** The pair picker’s whole layout is about 7 KB.
+
+It doesn’t catch gesture, timing or drawing mistakes. Those are most of the work in our two main views, so
+they need real testing on a phone.
+
+**Risks.** The Swift renderer is before 1.0, and its last two releases both had breaking changes. Compose is a version
+behind. The catalog is ours and small (14 components, 6 functions), so if a renderer gets in
+the way we write our own for the same files; the web one is about 100 lines. Keep the
+catalog about meaning ("Prompt", "PairChip"), not boxes and padding, or every screen will look foreign on both platforms.
+
+## 5. Offline maps and elevation
+
+**A region is a set of files plus a manifest:** `basemap.pmtiles`, `dem.pmtiles`, optional
+extras, and versions, bounds, attribution and hashes. Downloads resume, are verified, and are
+renamed into place only when complete. Fonts and sprites ship with the app.
+
+**The elevation file must reach far beyond the region.** The engine looks 150 km out, further
+from an aircraft, and picks zoom by distance (pixels of at most 0.002 rad). A region cut at
+its border would give false skylines. The margin is cheap because far terrain uses coarse
+tiles. Worked out for a 50 km square at 57° N (512 px tiles, counts include the region):
+
+| Zoom | Needed out to | Tiles, about |
+|---|---|---|
+| 12 | 10 km beyond the edge | 180 |
+| 11 | 21 km | 90 |
+| 10 | 42 km | 45 |
+| 9 | 83 km | 30 |
+| 8 | 150 km | 20 |
+
+So about 370 tiles cover the region at z12 with its whole horizon. Fine zooms inside the region
+dominate the size: about 400 tiles at z13, and four times more for each further zoom. The download
+screen therefore offers a detail level with its size. Measure real sizes in spike A.
+
+The app must know when terrain is missing. A solve that reaches past the downloaded data says so,
+rather than fitting to a false horizon.
+
+**Source of the tiles:**
+
+- Protomaps' planet is about 120 GB (z0-15), and they ask apps not to hotlink the daily builds.
+  Copy a build to R2.
+- Mapterhorn: check its terms and expected load before the app downloads from it directly;
+  otherwise mirror to R2 too.
+- The app cuts any rectangle itself with range requests, as `pmtiles extract` does. That
+  avoids a server job and a fixed list of regions. Preset regions are just saved rectangles.
+- Satellite and topo layers in the web demo (Esri, OpenTopoMap) aren't assumed to allow
+  offline copies, so they aren't in the plan. Public-domain imagery could be an extra.
+
+**Layers made on the device.** MapLibre Native has hillshade and color relief, but no built-in
+contours, and I found no documented custom-protocol hook that works on both platforms. (Android
+has a `CustomVectorSource`.) Proposal: `tiles` serves
+`http://127.0.0.1:<port>/<token>/{contours,slope,overlay}/...` on demand. The style JSON is then identical
+on iOS, Android and web tooling. Risks to prove: restart after iOS suspends the app, Android's
+cleartext exception for localhost, battery. Fallback: contours computed at download time.
+
+**3D:** the maintained MapLibre 3D terrain is web only so far; native work is on a branch. Don't
+wait for it. The engine's `render` gives the ridgelines needed for alignment. "By hand" pose
+adjustment works from ridgelines over the photo, not a textured 3D view.
+
+## 6. Monoplots
+
+### 6.1 Flow on a phone
+
+The web page shows every tool at once. The phone shows one step at a time:
+
+1. **Capture or open.** The app's camera saves position and accuracy, heading and accuracy,
+   gravity, and the lens intrinsics, all better than EXIF. Keep the Live Photo clip.
+   Imported photos use the web app's EXIF path.
+2. **Solve automatically.** Use what is there: skyline, clip, second photo.
+3. **Check.** Ridgelines over the photo, with a plain verdict: good, doubtful (and why), or not
+   solved. The user confirms by looking, so nothing is called solved until accepted.
+4. **Improve, only if needed.** The app suggests one tool: redraw the skyline, match a ridge,
+   add a point, or move by hand.
+5. **Use.** Draw, measure, show tracks and live position in the photo, export, publish.
+
+A photo can be saved at any step and finished later, on the phone or on the web.
+
+### 6.2 The file
+
+One versioned format for app, web and server. It is a folder, zipped for sharing:
+
+```
+monoplot.json   schema version, UUID, title, author, license, capture time
+                camera: lon, lat, alt, vertical datum, yaw, pitch, roll,
+                        focal length and principal point as fractions of image size
+                solve:  method, misfit, sigmas, engine version, elevation sources, accepted by user
+                evidence: control points, ridge matches, skyline edits (so it can be re-solved)
+drawings.geojson
+photo.jpg | photo.heic      clip.mov (optional, never published by default)
+```
+
+The web protocol's camera is in pixels of a reduced image (longer side at most 1024). Storing fractions avoids
+tying the file to that size.
+
+### 6.3 Publishing
+
+- **Offline first:** the UUID is made on the phone and publishing goes into an outbox. Uploads
+  are keyed by content hash, so a retry is harmless. Published revisions don't change; an edit is a new revision.
+- **Server:** Worker API, D1 for records, R2 for images. The public page is the existing web app
+  opened on a monoplot, with map search beside it.
+- **Offline browsing:** a region download can include its public monoplots (positions, cones and
+  thumbnails; full photos optional).
+- **Privacy:** a monoplot *is* the photographer's exact position. It can't be blurred without
+  breaking it, so the publish screen shows the position and requires a choice of private, by
+  link or public. Private is the default. Strip all other metadata. Warn that people may be identifiable.
+- **Public content needs** report, block, takedown, a contact address, in-app account deletion,
+  and a license choice per monoplot. Apple's review checks most of these, so they belong to the first public
+  release, not a later one.
+
+## 7. Map overlays (georeferencing)
+
+| Input | Path |
+|---|---|
+| GeoPDF, GeoTIFF, image with world file | Read the georeferencing; the user only checks it |
+| Photo of a flat board or paper | Find the corners, straighten, then points |
+| Curved, folded or hand-drawn map | Points with a flexible fit |
+| Screenshot, PDF or scan without position | Crop, then points |
+
+**Points can come from** the map, coordinates typed from a printed grid or graticule, a saved
+waypoint, a line crossing, or "I am here now" by GPS at the board.
+
+**Fits**, by what the points can support:
+
+| Fit | Min. points | For |
+|---|---|---|
+| Similarity | 2 | North-up digital maps |
+| Affine | 3 | Scans, unknown scale |
+| Projective | 4 | Photos of flat maps |
+| Polynomial, order 2 | 6 | Mild distortion, other projections |
+| Thin-plate spline | ~8 in practice | Folded, curved or schematic maps |
+
+The app suggests the fit and never silently picks a spline: a spline passes exactly through every
+point, so its misfit is always zero and hides a wrong click. Show **leave-one-out error** instead, and
+flag the point that disagrees. The overlay's likely error is shown on the map, and position on
+an overlay is drawn with it.
+
+**Also needed:** a mask (cut the legend and margins), opacity, order, several maps from one
+image (insets), and re-editing at any time. The original image and points are the
+saved form; warped tiles are a cache made by `tiles`.
+
+**Exchange:** import and export IIIF Georeference Annotations, which Allmaps uses. They
+require a IIIF image, so this works for published images and not local files. They define
+polynomial and thin-plate-spline fits; a projective fit is exported by publishing the straightened image. Also export GeoTIFF
+or PMTiles. Sharing overlays publicly is **out of scope at first**: most maps are someone's copyright.
+
+### The shared part: the pair picker
+
+Monoplot control points, ridge matches and georeferencing are the same interaction: pick here,
+pick the same thing there, see the error. Design and build it **once** (`PairView` above). On
+a phone:
+
+- the two views are stacked in portrait and side by side in landscape, with a divider to drag;
+- a fixed crosshair with the picture moving under it, so a finger never hides the point (a press-and-hold lens works alongside it);
+- once there is a rough fit, picking on one side moves the other to the predicted place;
+- each pair shows its own misfit, and tapping it goes to both places.
+
+It is the riskiest interaction in the app, and is the first screen to prototype.
+
+## 8. Screens
+
+| Place | Screens |
+|---|---|
+| **Map** (start) | Map; layers; feature or waypoint detail; search (offline, by region); record track |
+| **Photos** | Library (drafts, solved, published, waiting to upload); capture; monoplot viewer; improve; publish |
+| **Overlays** (in Layers) | List; import and crop; pair picker; fit review |
+| **Explore** | Public monoplots on the map and as a list; profile |
+| **Offline** (from Map and Settings) | Regions; choose area and detail; storage |
+
+## 9. Building without a daily Mac
+
+Known: a Mac is available for the first setup and now and then, not daily. Routine builds run
+in the cloud and reach phones through TestFlight.
+
+**That is enough to ship native Swift. The cost is the edit loop:** each look at a screen
+waits for a build, without previews or a debugger. What keeps it workable:
+
+- **Most work doesn't need iOS:** engine, screen logic, specs and gallery are built and tested on Linux.
+- **The Xcode project is generated from a text file** (XcodeGen or Tuist), so it can be
+  changed from Linux. No storyboards.
+- **GitHub Actions is the build service.** Its setup lives in the repo and is edited from
+  Linux. Linux jobs run on every push. A macOS job runs when the app changes: builds the Rust
+  library and the app, renders every scenario to an image, and attaches the images for review.
+  A tag or manual run signs with an App Store Connect API key and uploads to TestFlight.
+- **Xcode Cloud is the spare.** 25 hours a month come with the developer membership, but its
+  first workflow is set up in Xcode, and building Rust in it is unconfirmed.
+- **Screens load from JSON** (section 4.6), so in a development build most layout changes need no
+  build at all. This removes much of the need for the tools below.
+- **The Mac left on at home as a build machine,** reached over SSH, would be the fastest real build if that’s
+  possible. A rented cloud Mac does the same for a fee.
+- **xtool** is optional. It builds SwiftPM iOS apps on Linux and installs them on a phone over a cable. If it
+  handles MapLibre's binary framework and our Rust library, the loop no longer waits for the cloud.
+  It is unofficial, its 2.0 is in beta, hot reload is described only for macOS, and it needs a copy of
+  Xcode's files, so check Apple's license terms. A convenience, never the release path.
+
+**Mac session, once:** create the app record and signing, get the generated project running on a
+phone, profile the engine (spike B), check the CI build matches. Keep a list for later sessions:
+memory and energy profiling, crashes that logs don't explain, gesture tuning.
+
+**Gate at the end of phase 0:** change a label and a gesture, and time from edit to phone. If xtool
+works, or the cloud loop is tolerable, continue in Swift. If not, switch to **Expo**: JavaScript
+changes reach a phone in seconds from Linux, `@expo/ui` draws real SwiftUI and Compose controls, and
+Android comes largely with it. The photo canvas, capture and engine would still be
+native modules with cloud builds. The Rust core and the UI contract carry over unchanged.
+
+## 10. Phases
+
+Each phase ends with something to try, and a test that can fail.
+
+| Phase | Work | Done when |
+|---|---|---|
+| **0. Spikes** | **A:** MapLibre on an iPhone in airplane mode with local basemap, elevation and tiles from the Rust server. **B:** the engine on an iPhone through UniFFI. **C:** pair picker prototype on the web gallery, used on a phone. **D:** cloud build to TestFlight; the pair picker’s JSON drawn by A2UI’s SwiftUI renderer, reloaded from Linux. **E:** which iPhone photos carry a sky mask, and how good it is | A: works after suspend and resume; region sizes measured. B: solve time, memory and heat recorded on the skyline test photos, and answers match the desktop. C: you can place a point to a few image pixels with a thumb. D: the gate in section 9. E: a yes or no on the skyline test photos |
+| **1. Core and contract** | `engine` crate split; logic out of the web page's JS; monoplot file format; specs, scenarios and gallery for the phase 2-4 screens | Web app runs on the new crates with unchanged results; you have approved the gallery |
+| **2. Offline map** | Regions, layers, contours, slope, GPS, waypoints, tracks | A day out in airplane mode |
+| **3. Monoplots, private** | Capture, automatic solve, check, improve, draw, export | Photos taken and solved in the field with no signal, and opened on the web |
+| **4. Overlays** | Import, pair picker, fits, masks, warped tiles | A trailhead board is usable as a layer within a few minutes, standing at it |
+| **5. Publishing** | Accounts, outbox, public pages, Explore, moderation | First public TestFlight, then the App Store |
+| **6. Android** | Compose shell on the same contract | All scenarios render and the same flows pass |
+
+Phases 3 and 4 share the pair picker, and can swap. The monoplot file format is fixed in phase
+1, because published files can't be changed afterwards. Compile the core for Android in CI from phase 1, so that it never
+stops building.
+
+## 11. Risks
+
+| Risk | Plan |
+|---|---|
+| Solves too slow or hot on a phone. A one-point 1.5 km location search takes 5-11 s in a browser on 4 laptop cores | Spike B first; automatic solve starts with the cheap modes; wide searches show progress and can be cancelled |
+| Wrong solve that looks right | User confirms; verdict lists reasons; publish requires acceptance |
+| Local tile server is unreliable on iOS | Spike A; fall back to contours made at download |
+| Rust screen logic feels heavy for simple screens | Use it for screens with real logic (picker, monoplot, regions, publish). Settings and lists can be plain native code with a spec |
+| The gallery drifts from the app | Same scenario files, checked in CI |
+| Hosting cost and abuse once public | Upload limits per account, reduced public image sizes, reporting before launch |
+| Size of the whole | Phases 2-4 are useful without accounts or a server |
+
+## 12. Open questions
+
+Settled 2026-12-29: the Mac is for setup and occasional use, with cloud builds (section 9).
+Publishing comes after the basic app; internal TestFlight builds start in phase 0.
+
+1. Which iOS version is the minimum? A2UI needs 17 and the newer Vision requests 18. Proposal: 26, so the current one and the one before.
+2. Is the core open source? The crates say MIT OR Apache-2.0; the app and server aren't decided.
+3. Name.
+
+## Sources
+
+Checked 2026-12-29:
+[MapLibre iOS changelog](https://github.com/maplibre/maplibre-native/blob/main/platform/ios/CHANGELOG.md),
+[Android changelog](https://github.com/maplibre/maplibre-native/blob/main/platform/android/CHANGELOG.md),
+[Android PMTiles guide](https://maplibre.org/maplibre-native/android/examples/data/PMTiles/) (local archives with `pmtiles://file://`; the iOS equivalent is unconfirmed, part of spike A),
+[MapLibre newsletter, March 2026](https://maplibre.org/news/2026-04-01-maplibre-newsletter-march-2026/) (native 3D terrain branch),
+[MapLibre Compose](https://maplibre.org/maplibre-compose/),
+[Skip](https://skip.dev/docs/gettingstarted/),
+[UniFFI changelog](https://github.com/mozilla/uniffi-rs/blob/main/CHANGELOG.md),
+[Protomaps downloads](https://docs.protomaps.com/basemaps/downloads),
+[IIIF Georeference Extension](https://iiif.io/api/extension/georef/),
+[Allmaps](https://allmaps.org/),
+[A2UI](https://github.com/a2ui-project/a2ui),
+[A2UI for Compose](https://developer.android.com/develop/ui/compose/agentic),
+[json-render](https://github.com/vercel-labs/json-render),
+[Design tokens format](https://www.designtokens.org/tr/2025.10/),
+[xtool releases](https://github.com/xtool-org/xtool/releases),
+[Xcode Cloud](https://developer.apple.com/xcode-cloud/get-started/),
+[Expo UI](https://docs.expo.dev/versions/latest/sdk/ui/universal/).
+From memory, to check before relying on them: Apple's review requirements in 6.3 and the
+Android localhost rules in section 5.

@@ -1,0 +1,211 @@
+{
+ "title": "All pairs in one corner",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [
+  {
+   "type": "add",
+   "px": [
+    902.1,
+    1144.5
+   ],
+   "m": [
+    -270,
+    -500
+   ],
+   "s": 4
+  },
+  {
+   "type": "add",
+   "px": [
+    1015.6,
+    1149.3
+   ],
+   "m": [
+    -60,
+    -420
+   ],
+   "s": 4
+  },
+  {
+   "type": "add",
+   "px": [
+    998.7,
+    1053.7
+   ],
+   "m": [
+    -180,
+    -250
+   ],
+   "s": 4
+  },
+  {
+   "type": "add",
+   "px": [
+    890.7,
+    1051.2
+   ],
+   "m": [
+    -380,
+    -330
+   ],
+   "s": 4
+  },
+  {
+   "type": "add",
+   "px": [
+    1078.9,
+    1059.6
+   ],
+   "m": [
+    -30,
+    -200
+   ],
+   "s": 4
+  }
+ ],
+ "expect": {
+  "pairs": [
+   {
+    "id": 1,
+    "n": 1,
+    "px": [
+     902.1,
+     1144.5
+    ],
+    "m": [
+     -270,
+     -500
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 1.4
+   },
+   {
+    "id": 2,
+    "n": 2,
+    "px": [
+     1015.6,
+     1149.3
+    ],
+    "m": [
+     -60,
+     -420
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 1.4
+   },
+   {
+    "id": 3,
+    "n": 3,
+    "px": [
+     998.7,
+     1053.7
+    ],
+    "m": [
+     -180,
+     -250
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 1.7
+   },
+   {
+    "id": 4,
+    "n": 4,
+    "px": [
+     890.7,
+     1051.2
+    ],
+    "m": [
+     -380,
+     -330
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 2.2
+   },
+   {
+    "id": 5,
+    "n": 5,
+    "px": [
+     1078.9,
+     1059.6
+    ],
+    "m": [
+     -30,
+     -200
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 2
+   }
+  ],
+  "pending": {
+   "px": null,
+   "m": null
+  },
+  "prompt": {
+   "key": "spread",
+   "tone": "plain"
+  },
+  "verdict": "good",
+  "method": "auto",
+  "fit": {
+   "method": "affine",
+   "error_m": 1.7
+  },
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "affine",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "projective",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "spline",
+    "enabled": false,
+    "need": 1
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 6
+  },
+  "can": {
+   "undo": true,
+   "redo": false,
+   "accept": true,
+   "preview": true,
+   "link": true
+  },
+  "accepted": false
+ }
+}

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pair picker prototype</title>
+<meta name="claude:search" content="Clickable phone-screen prototype for matching points between a photo of a trail board and a map. You move both pictures under crosshairs or press and hold with a lens, add numbered pairs, see the error, preview the photo over the map, and read how precise your picks were. Also called a georeferencing or control-point screen.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="tokens.css">
+<style>
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-text-size-adjust:100%}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}canvas:focus-visible{outline-offset:-3px}
+h1,h2,h3,p{margin:0}
+.stage{height:100%;display:flex;flex-direction:column}
+.device{flex:1;min-height:0;position:relative;background:var(--surface);overflow:hidden}
+#screen,.screen{height:100%}.screen{display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.screen>header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:0 var(--space-s);height:48px;flex:none}
+.screen>header h2{font-size:17px;font-weight:650}.screen>header span:last-child{text-align:right}
+.slot{flex:none}.slot:empty{display:none}.slot:has(>.panes){flex:1;min-height:0;display:flex}
+.panes{flex:1;display:flex;flex-direction:column;--share:.5}
+.pane{position:relative;overflow:hidden;flex:1 1 0}.pane:first-child{flex:none;height:calc(var(--share)*(100% - 14px))}
+.pane canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}.pane canvas:active{cursor:grabbing}
+.tag{position:absolute;left:8px;top:8px;background:rgba(20,21,17,.78);color:#fff;font-size:13px;font-weight:600;padding:3px 9px;border-radius:7px;pointer-events:none}
+.tools{position:absolute;right:8px;top:8px;display:flex;gap:8px}.tools .btn{box-shadow:0 1px 4px rgba(0,0,0,.35);background:var(--surface)}.tools .btn[aria-pressed=true]{background:var(--ink);color:var(--surface)}
+.divider{flex:none;height:14px;background:var(--surface);cursor:row-resize;touch-action:none;display:grid;place-items:center}.divider::after{content:"";width:40px;height:4px;border-radius:2px;background:var(--line)}
+.only-second .pane:first-child,.only-second .divider{display:none}
+.btn{min-height:44px;border:0;border-radius:var(--radius-control);padding:0 14px;background:var(--raised);display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:600;white-space:nowrap}
+.btn svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.btn.icon{width:48px;padding:0}.btn.primary{background:var(--accent);color:var(--on-accent);width:100%}.btn.text{background:none;color:var(--accent);padding:0 8px}.btn.quiet{background:none;padding:0 4px;text-decoration:underline;text-underline-offset:3px;font-size:14px}
+.btn:disabled{opacity:.38;cursor:default}
+.strip{display:flex;gap:8px;overflow-x:auto;padding:10px 12px 2px;scrollbar-width:none}.strip:empty{display:none}
+.chip{flex:none;min-height:44px;border:2px solid transparent;border-radius:22px;background:var(--raised);padding:0 13px 0 5px;display:flex;align-items:center;gap:8px;font-size:14px;font-variant-numeric:tabular-nums}
+.chip b{width:30px;height:30px;border-radius:50%;background:var(--pair);color:#fff;display:grid;place-items:center}.chip[aria-pressed=true]{border-color:var(--accent)}.chip[aria-pressed=true] b{background:var(--accent);color:var(--on-accent)}
+.chip.flagged{border-color:var(--warn)}.chip.flagged span{color:var(--warn);font-weight:700}.chip.off{opacity:.55;text-decoration:line-through}.chip:not(:has(span)){padding-right:5px}
+.prompt{display:flex;align-items:center;gap:10px;padding:8px 14px 4px;min-height:60px}.prompt p{flex:1;font-size:15px;line-height:1.35}.prompt[data-tone=warn] p{color:var(--warn);font-weight:600}.prompt[data-tone=good] p{color:var(--good);font-weight:600}
+.actions{display:flex;gap:8px;padding:6px 12px max(12px,env(safe-area-inset-bottom))}.actions .wide{flex:1}.actions .wide:has(.slider){flex:1.6}
+.slider{display:flex;align-items:center;gap:10px;font-size:14px;height:44px}.slider input{flex:1;accent-color:var(--accent)}
+.sheet{position:absolute;inset:auto 0 0;background:var(--surface);border-radius:var(--radius-sheet) var(--radius-sheet) 0 0;box-shadow:0 -6px 30px rgba(0,0,0,.35);padding:6px 16px 20px;max-height:85%;overflow:auto;z-index:3}
+.grab{width:38px;height:5px;border-radius:3px;background:var(--line);margin:2px auto 0}.sheet header{display:flex;justify-content:space-between;align-items:center}.sheet h3{font-size:18px}.sheet .body{color:var(--ink-soft);font-size:15px;margin-bottom:12px}
+.choice{display:block;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:none;padding:10px 34px 10px 2px;position:relative;min-height:56px}.choice span{display:block;font-size:14px;color:var(--ink-soft)}.choice[aria-checked=true]::after{content:"✓";position:absolute;right:8px;top:14px;color:var(--accent);font-weight:800;font-size:20px}.choice:disabled{opacity:.45}
+.lens{position:fixed;border-radius:50%;border:3px solid #fff;box-shadow:0 4px 18px rgba(0,0,0,.5);pointer-events:none;z-index:9}
+#loading{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px}
+#toast{position:fixed;left:50%;bottom:120px;transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:10px 16px;border-radius:12px;z-index:20;width:max-content;max-width:88vw}
+.bar{flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 12px;background:var(--ink);color:var(--surface);font-size:14px}.bar button{background:none;border:0;min-height:44px;font-weight:650;text-decoration:underline;text-underline-offset:3px}
+#panel{position:fixed;inset:0;background:var(--ground);z-index:10;overflow:auto;padding:16px 16px 40px;display:none}#panel.open{display:block}
+#panel h1{font-size:26px;line-height:1.1;letter-spacing:-.01em}#panel h2{font-size:17px;margin:24px 0 8px}#panel p{color:var(--ink-soft);max-width:62ch}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:8px 0 8px 6px;border-bottom:1px solid var(--line);font-weight:500}th{color:var(--ink-soft);font-size:13px;vertical-align:bottom}th:first-child,td:first-child{text-align:left;padding-left:0;font-weight:650}
+#truth{margin:10px 0;font-size:15px}.row{display:flex;gap:8px;flex-wrap:wrap}textarea{width:100%;height:120px;margin-top:8px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+#states a{display:block;padding:11px 0;border-bottom:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:15px}#states a:hover{color:var(--accent)}#states a[aria-current=true]{font-weight:700;color:var(--accent)}
+.credit{margin-top:24px;font-size:13px}
+@media(orientation:landscape) and (max-height:560px){.bar{display:none}.panes{flex-direction:row}.pane:first-child{height:auto;width:calc(var(--share)*(100% - 14px))}.divider{height:auto;width:14px;cursor:col-resize}.divider::after{width:4px;height:40px}.screen>header{height:44px}.prompt{min-height:44px;padding-block:2px}.actions{padding-block:4px 8px}.strip{padding-top:6px}}
+@media(min-width:860px) and (min-height:561px){
+ .stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,440px);align-items:stretch}.bar,#closePanel{display:none}
+ .left{display:grid;place-items:center;background:var(--raised);padding:20px;height:100vh}.device{flex:none;width:min(412px,100%);height:min(860px,calc(100vh - 40px));border-radius:44px;border:10px solid #161714;box-shadow:0 20px 50px rgba(0,0,0,.3)}
+ #panel{position:static;display:block;height:100vh;padding:32px 28px}
+}
+@media(max-width:859px),(max-height:560px){.left{display:contents}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="bar"><span>Prototype</span><button type="button" id="openPanel">Test panel</button></div>
+  <div class="left"><div class="device"><div id="screen"></div><div id="loading">Loading the map…</div></div></div>
+  <aside id="panel" aria-label="Test panel">
+    <button type="button" id="closePanel" class="btn">Back to the screen</button>
+    <h1>Match a trail board to the map</h1>
+    <p style="margin-top:8px">The photo is simulated, so this page knows the right answer and can measure your picks. Add pairs whichever way suits each spot, then copy the results.</p>
+    <h2>Two ways to pick, any time</h2>
+    <p><b>Crosshair:</b> move both pictures until the same spot is under both crosshairs, then tap Add pair.</p>
+    <p style="margin-top:8px"><b>Press and hold:</b> hold a finger still on either picture, slide to the spot in the lens, let go. Then hold the same spot on the other picture, or put it under the crosshair and tap Add pair.</p>
+    <h2>Your picks</h2>
+    <table id="modes"><thead><tr><th>Way</th><th>Pairs</th><th>Miss on photo</th><th>Miss on ground</th><th>Time each</th></tr></thead><tbody></tbody></table>
+    <p id="truth"></p>
+    <div class="row"><button type="button" id="copy" class="btn">Copy results</button><button type="button" id="reset" class="btn">Start over</button></div>
+    <textarea id="copied" aria-label="Results to copy" readonly hidden></textarea>
+    <h2>Every state of the screen</h2>
+    <nav id="states"></nav>
+    <p class="credit">Medians. Map data © OpenStreetMap contributors (ODbL). Elevation: Terrain Tiles on AWS, USGS 3DEP. The board is a drawing for testing, not a National Park Service sign.</p>
+  </aside>
+</div>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

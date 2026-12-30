@@ -1,0 +1,124 @@
+{
+ "title": "Two pairs: a rough fit, so the map follows",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [
+  {
+   "type": "add",
+   "px": [
+    943.3,
+    1024.6
+   ],
+   "m": [
+    -305,
+    -240
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1454.3,
+    585.4
+   ],
+   "m": [
+    207,
+    1011
+   ],
+   "s": 6
+  }
+ ],
+ "expect": {
+  "pairs": [
+   {
+    "id": 1,
+    "n": 1,
+    "px": [
+     943.3,
+     1024.6
+    ],
+    "m": [
+     -305,
+     -240
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": null
+   },
+   {
+    "id": 2,
+    "n": 2,
+    "px": [
+     1454.3,
+     585.4
+    ],
+    "m": [
+     207,
+     1011
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": null
+   }
+  ],
+  "pending": {
+   "px": null,
+   "m": null
+  },
+  "prompt": {
+   "key": "third",
+   "tone": "plain"
+  },
+  "verdict": "unchecked",
+  "method": "auto",
+  "fit": {
+   "method": "similarity",
+   "error_m": null
+  },
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "affine",
+    "enabled": false,
+    "need": 1
+   },
+   {
+    "id": "projective",
+    "enabled": false,
+    "need": 2
+   },
+   {
+    "id": "spline",
+    "enabled": false,
+    "need": 4
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 3
+  },
+  "can": {
+   "undo": true,
+   "redo": false,
+   "accept": false,
+   "preview": false,
+   "link": true
+  },
+  "accepted": false
+ }
+}

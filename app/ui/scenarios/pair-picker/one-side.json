@@ -1,0 +1,74 @@
+{
+ "title": "Held on the photo, not yet picked on the map",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [
+  {
+   "type": "pickImage",
+   "px": [
+    943.3,
+    1024.6
+   ],
+   "s": 3
+  }
+ ],
+ "expect": {
+  "pairs": [],
+  "pending": {
+   "px": [
+    943.3,
+    1024.6
+   ],
+   "m": null,
+   "s": 3
+  },
+  "prompt": {
+   "key": "now_ground",
+   "tone": "plain"
+  },
+  "verdict": "none",
+  "method": "auto",
+  "fit": null,
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": false,
+    "need": 2
+   },
+   {
+    "id": "affine",
+    "enabled": false,
+    "need": 3
+   },
+   {
+    "id": "projective",
+    "enabled": false,
+    "need": 4
+   },
+   {
+    "id": "spline",
+    "enabled": false,
+    "need": 6
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 1
+  },
+  "can": {
+   "undo": true,
+   "redo": false,
+   "accept": false,
+   "preview": false,
+   "link": false
+  },
+  "accepted": false
+ }
+}

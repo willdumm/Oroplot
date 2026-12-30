@@ -1,0 +1,335 @@
+{
+ "title": "The user has looked at it and kept it",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [
+  {
+   "type": "add",
+   "px": [
+    943.3,
+    1024.6
+   ],
+   "m": [
+    -305,
+    -240
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1454.3,
+    585.4
+   ],
+   "m": [
+    207,
+    1011
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1665,
+    1260.2
+   ],
+   "m": [
+    1207,
+    -77
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    448.9,
+    1120.3
+   ],
+   "m": [
+    -1159,
+    -853
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1207.2,
+    605.5
+   ],
+   "m": [
+    -219,
+    795
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1526.7,
+    803.2
+   ],
+   "m": [
+    525,
+    631
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1772,
+    996.3
+   ],
+   "m": [
+    1112,
+    439
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1059.9,
+    1129.4
+   ],
+   "m": [
+    6,
+    -345
+   ],
+   "s": 6
+  },
+  {
+   "type": "add",
+   "px": [
+    1795.5,
+    437
+   ],
+   "m": [
+    708,
+    1550
+   ],
+   "s": 6
+  },
+  {
+   "type": "select",
+   "id": 3
+  },
+  {
+   "type": "select",
+   "id": 3
+  }
+ ],
+ "expect": {
+  "pairs": [
+   {
+    "id": 1,
+    "n": 1,
+    "px": [
+     943.3,
+     1024.6
+    ],
+    "m": [
+     -305,
+     -240
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 1.1
+   },
+   {
+    "id": 2,
+    "n": 2,
+    "px": [
+     1454.3,
+     585.4
+    ],
+    "m": [
+     207,
+     1011
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 8.6
+   },
+   {
+    "id": 3,
+    "n": 3,
+    "px": [
+     1665,
+     1260.2
+    ],
+    "m": [
+     1207,
+     -77
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 81.2
+   },
+   {
+    "id": 4,
+    "n": 4,
+    "px": [
+     448.9,
+     1120.3
+    ],
+    "m": [
+     -1159,
+     -853
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 15.6
+   },
+   {
+    "id": 5,
+    "n": 5,
+    "px": [
+     1207.2,
+     605.5
+    ],
+    "m": [
+     -219,
+     795
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 29.4
+   },
+   {
+    "id": 6,
+    "n": 6,
+    "px": [
+     1526.7,
+     803.2
+    ],
+    "m": [
+     525,
+     631
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 27.2
+   },
+   {
+    "id": 7,
+    "n": 7,
+    "px": [
+     1772,
+     996.3
+    ],
+    "m": [
+     1112,
+     439
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 55.9
+   },
+   {
+    "id": 8,
+    "n": 8,
+    "px": [
+     1059.9,
+     1129.4
+    ],
+    "m": [
+     6,
+     -345
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 15.6
+   },
+   {
+    "id": 9,
+    "n": 9,
+    "px": [
+     1795.5,
+     437
+    ],
+    "m": [
+     708,
+     1550
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": 69.9
+   }
+  ],
+  "pending": {
+   "px": null,
+   "m": null
+  },
+  "prompt": {
+   "key": "good",
+   "tone": "good"
+  },
+  "verdict": "good",
+  "method": "auto",
+  "fit": {
+   "method": "projective",
+   "error_m": 43.2
+  },
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "affine",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "projective",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "spline",
+    "enabled": true,
+    "need": 0
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 10
+  },
+  "can": {
+   "undo": true,
+   "redo": false,
+   "accept": true,
+   "preview": true,
+   "link": true
+  },
+  "accepted": false
+ }
+}

@@ -1,0 +1,92 @@
+{
+ "title": "One pair",
+ "size": [
+  2400,
+  1800
+ ],
+ "events": [
+  {
+   "type": "add",
+   "px": [
+    943.3,
+    1024.6
+   ],
+   "m": [
+    -305,
+    -240
+   ],
+   "s": 6
+  }
+ ],
+ "expect": {
+  "pairs": [
+   {
+    "id": 1,
+    "n": 1,
+    "px": [
+     943.3,
+     1024.6
+    ],
+    "m": [
+     -305,
+     -240
+    ],
+    "src": "map",
+    "off": false,
+    "selected": false,
+    "flagged": false,
+    "error_m": null
+   }
+  ],
+  "pending": {
+   "px": null,
+   "m": null
+  },
+  "prompt": {
+   "key": "second",
+   "tone": "plain"
+  },
+  "verdict": "none",
+  "method": "auto",
+  "fit": null,
+  "methods": [
+   {
+    "id": "auto",
+    "enabled": true,
+    "need": 0
+   },
+   {
+    "id": "similarity",
+    "enabled": false,
+    "need": 1
+   },
+   {
+    "id": "affine",
+    "enabled": false,
+    "need": 2
+   },
+   {
+    "id": "projective",
+    "enabled": false,
+    "need": 3
+   },
+   {
+    "id": "spline",
+    "enabled": false,
+    "need": 5
+   }
+  ],
+  "primary": {
+   "key": "add",
+   "n": 2
+  },
+  "can": {
+   "undo": true,
+   "redo": false,
+   "accept": false,
+   "preview": false,
+   "link": false
+  },
+  "accepted": false
+ }
+}
