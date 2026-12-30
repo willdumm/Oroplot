@@ -26,8 +26,8 @@ struct ScreenView: View {
           .background(Color.token("surface"))
           .navigationTitle(text("title")).navigationBarTitleDisplayMode(.inline)
           .toolbar {
-            ToolbarItem(placement: .cancellationAction) { one(c, "leading", scope) }
-            ToolbarItem(placement: .confirmationAction) { one(c, "trailing", scope) }
+            ToolbarItem(placement: .cancellationAction) { one(c, "leading", scope).fixedSize() }
+            ToolbarItem(placement: .confirmationAction) { one(c, "trailing", scope).fixedSize() }
           }
       })
     case "PanePair":
