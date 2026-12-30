@@ -47,7 +47,7 @@ explicitly included in your agreement with the Licensor.
 
 ## How to obtain one
 
-Contact **wrhdumm@gmail.com** to discuss pricing and
+Contact **apps@dummthings.dev** to discuss pricing and
 terms. Actual rights and obligations are governed by the signed commercial
 license agreement, not this summary document.
 
