@@ -44,8 +44,11 @@ simulator (run 52778274595, 2026-12-30); nothing has been on a phone yet.
 - A changed label shows 0.1-0.3 s after the file is saved (three tries, no build).
 - A change to Swift code takes 5 minutes from push to results, of which the app build is under 2.
 - The preview over the map is not drawn yet.
+- A tag `trial-<n>` builds for phones and uploads to TestFlight (`app/ios/testflight.sh`), about 3 minutes from tag to
+  uploaded. First accepted upload: `trial-2`, 2026-12-30. Apple's cloud signs it, so no certificate is stored.
+- From April 2027 Apple takes only builds made with Xcode 27 or later; the cloud Mac now uses the iOS 26.5 SDK.
 
-To do: TestFlight (a tag `trial-<n>` runs `app/ios/testflight.sh`; it needs the App Store Connect key), then the gate in `plan.md`, section 9, on a phone.
+To do: the gate in `plan.md`, section 9, on a phone.
 
 ## E. Sky masks: not in our photos
 

@@ -1,5 +1,5 @@
 name: iOS
-# macOS minutes count tenfold on a private repository, so this runs only when the app's native side changes.
+# A run takes about 5 minutes, so it starts only when the app's native side changes.
 on:
   push:
     branches: [experiments/app]
