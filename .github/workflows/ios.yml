@@ -3,9 +3,10 @@ name: iOS
 on:
   push:
     branches: [experiments/app]
+    tags: ['trial-*'] # sends a build to TestFlight
     paths: ['app/ios/**', 'terrain-core/**', '.github/workflows/ios.yml']
   workflow_dispatch:
-concurrency: { group: ios, cancel-in-progress: true }
+concurrency: { group: 'ios-${{ github.ref }}', cancel-in-progress: true }
 permissions: { contents: read }
 jobs:
   screens:
@@ -15,6 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: node app/proto/pair-picker/make-scenarios.mjs --check && node app/tools/check-ui.mjs
   simulator:
+    if: github.ref_type == 'branch'
     needs: screens
     runs-on: macos-26
     timeout-minutes: 30
@@ -55,3 +57,25 @@ jobs:
             out
             app/ios/build.log
             app/ios/touches.xcresult
+  testflight:
+    if: github.ref_type == 'tag'
+    needs: screens
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Engine
+        run: rustup target add aarch64-apple-ios && cd terrain-core && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo rustc --release -p mobile-ffi --lib --crate-type staticlib --target aarch64-apple-ios
+      - run: brew install xcodegen
+      - name: Recorded solves
+        run: app/ios/get-bench.sh "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+      - name: Build and upload
+        run: app/ios/testflight.sh
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          BUILD_NUMBER: ${{ github.run_number }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: archive-log, path: app/ios/archive.log }

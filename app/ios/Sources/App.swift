@@ -29,7 +29,7 @@ struct Home: View {
         } header: { Text("Load screens from a computer") } footer: { Text("Run app/tools/dev-server.mjs there. Changes then show here within a second.") }
         Section("Every state of the screen") { ForEach(scenarios, id: \.self) { u in Button(u.deletingPathExtension().lastPathComponent) { open(u) } } }
       }
-      .navigationTitle("Terrapic trial")
+      .navigationTitle("Oroplot trial")
     }
     .fullScreenCover(isPresented: Binding(get: { picker != nil }, set: { if !$0 { close() } })) { if let picker { ScreenView(picker: picker) } }
     .task {

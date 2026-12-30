@@ -45,7 +45,7 @@ simulator (run 52778274595, 2026-12-30); nothing has been on a phone yet.
 - A change to Swift code takes 5 minutes from push to results, of which the app build is under 2.
 - The preview over the map is not drawn yet.
 
-To do: signing and TestFlight, then the gate in `plan.md`, section 9, on a phone.
+To do: TestFlight (a tag `trial-<n>` runs `app/ios/testflight.sh`; it needs the App Store Connect key), then the gate in `plan.md`, section 9, on a phone.
 
 ## E. Sky masks: not in our photos
 

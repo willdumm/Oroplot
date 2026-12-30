@@ -1,13 +1,16 @@
 # XcodeGen project: edit this, never the .xcodeproj (which is not kept).
 name: Terrapic
 options:
-  bundleIdPrefix: com.dummthings
+  bundleIdPrefix: dev.dummthings
   deploymentTarget: { iOS: "18.0" }
 settings:
   base:
     SWIFT_VERSION: "5.0" # language mode; move to 6 once the bindings and system calls are clean under it
     SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/ffi
     OTHER_LDFLAGS: -lmobile_ffi
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1" # testflight.sh sets it
     "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../../terrain-core/target/aarch64-apple-ios-sim/release
     "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../../terrain-core/target/aarch64-apple-ios/release
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
@@ -35,10 +38,13 @@ targets:
         type: folder
         buildPhase: resources
         optional: true
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.dummthings.oroplot, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon } }
     info:
       path: Generated/Info.plist
       properties:
-        CFBundleDisplayName: Terrapic trial
+        CFBundleDisplayName: Oroplot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSLocalNetworkUsageDescription: Loads screens from your computer while the app is being developed.

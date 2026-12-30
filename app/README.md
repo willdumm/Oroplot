@@ -1,6 +1,6 @@
-# terrapic app
+# Oroplot, the terrapic mobile app
 
-The mobile app: offline maps, monoplots, photographed maps as layers. Phase 0: trials, no product yet.
+App ID `dev.dummthings.oroplot`, future site oroplot.dummthings.dev. The mobile app: offline maps, monoplots, photographed maps as layers. Phase 0: trials, no product yet.
 
 - `docs/plan.md`: the plan, phases, decisions
 - `docs/native-boundary.md`: what is Rust and what is native

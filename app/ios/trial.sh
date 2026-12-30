@@ -2,7 +2,7 @@
 # On a Mac, after the build: takes a picture of each state, times a live reload and the recorded solves.
 #   app/ios/trial.sh <Terrapic.app> <out dir>
 set -euo pipefail
-app=$1 out=$2 id=com.dummthings.Terrapic here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$out"
+app=$1 out=$2 id=dev.dummthings.oroplot here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$out"
 xcrun simctl install booted "$app"
 shot() { sleep "${2:-2.5}"; xcrun simctl io booted screenshot "$out/$1.png" >/dev/null 2>&1; }
 for s in empty one-side four suspect conflict selected; do
