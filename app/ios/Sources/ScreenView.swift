@@ -2,13 +2,17 @@ import SwiftUI
 
 /// Draws an A2UI screen file with SwiftUI controls. Covers what ui/catalog.json has, no more.
 struct ScreenView: View {
-  let picker: Picker
+  @Bindable var picker: Picker
 
   var body: some View {
     node("root", .null)
       .overlay(alignment: .top) {
         if let note = picker.note { Text(note).font(.footnote).padding(8).background(.yellow).foregroundStyle(.black).padding(.top, 60) }
       }
+      .alert("Match accepted", isPresented: Binding(get: { picker.done != nil }, set: { if !$0 { picker.done = nil } }), presenting: picker.done) { _ in
+        Button("See it on the map") { picker.dispatch("set", .obj(["key": .str("show"), "value": .str("second")])) }
+        Button("Back to start") { picker.leave() }
+      } message: { Text("\($0) The finished app will add the photo to your map here.") }
   }
 
   private func node(_ id: String, _ scope: J) -> AnyView {

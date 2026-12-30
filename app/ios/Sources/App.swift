@@ -34,6 +34,10 @@ struct Home: View {
     .fullScreenCover(isPresented: Binding(get: { picker != nil }, set: { if !$0 { close() } })) { if let picker { ScreenView(picker: picker) } }
     .task {
       if let s = env["TERRAPIC_SCENARIO"] { open(scenarios.first { $0.lastPathComponent == "\(s).json" }, still: true) }
+      // For pictures of the preview: how strong the photo is over the map.
+      if let k = env["TERRAPIC_PREVIEW"].flatMap(Double.init) {
+        picker?.dispatch("set", .obj(["key": .str("overlay"), "value": .num(k)])); picker?.dispatch("set", .obj(["key": .str("show"), "value": .str("second")]))
+      }
     }
   }
 

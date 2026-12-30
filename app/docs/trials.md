@@ -27,7 +27,10 @@ photo 3147 (444 tiles, 15 MB, branch `trial-data`) runs the same on every machin
 |---|---|---|---|---|
 | This laptop (i5-6267U), 4 threads | 1.5 s | 19.5 s | 175.240 / 174.998 | 11.209 / 11.348 |
 | iPhone 17 simulator on a cloud Mac, 5 threads | 0.5-0.6 s | 5.0-5.4 s | 175.240 / 174.998 | 11.209 / 11.348 |
-| iPhone | to do: "Engine speed on this phone" in the trial app | | | |
+| iPhone 13 Pro, iOS 27.2.1, 6 threads | 0.8 s | 6.7 s | 175.240 / 174.998 | 11.209 / 11.348 |
+
+**Passed** (2026-12-30): same answers as the laptop, heat normal before and after, 259 MB in use afterwards.
+Loading the 444 tiles takes 0.8 s. Not measured: peak memory, and heat over many solves in a row.
 
 ## C. Pair picker prototype: done
 
@@ -36,14 +39,14 @@ See `ui/pair-picker.md`. Median misses of 1.5 and 2.3 image pixels, with a thumb
 ## D. Cloud build and screens from files
 
 The trial app is in `app/ios`; `.github/workflows/ios.yml` builds it and `app/ios/trial.sh` tries it. Works in the
-simulator (run 52778274595, 2026-12-30); nothing has been on a phone yet.
+simulator, and on an iPhone 13 Pro through TestFlight (2026-12-30), where the user found that matching points "works great".
 
 - The pair picker is drawn by our own SwiftUI renderer from the same files as the web prototype. All seven states
   photographed look right, light and dark, except a cut-off Cancel label, since fixed.
 - The touch test passes: both ways of picking, mixing them, undo, drags, pinch and turn.
 - A changed label shows 0.1-0.3 s after the file is saved (three tries, no build).
 - A change to Swift code takes 5 minutes from push to results, of which the app build is under 2.
-- The preview over the map is not drawn yet.
+- The preview flattens the photo onto the ground once per fit (`Warp.swift`), then moves it like the map picture.
 - A tag `trial-<n>` builds for phones and uploads to TestFlight (`app/ios/testflight.sh`), about 3 minutes from tag to
   uploaded. First accepted upload: `trial-2`, 2026-12-30. Apple's cloud signs it, so no certificate is stored.
 - From April 2027 Apple takes only builds made with Xcode 27 or later; the cloud Mac now uses the iOS 26.5 SDK.

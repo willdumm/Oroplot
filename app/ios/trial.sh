@@ -12,6 +12,10 @@ xcrun simctl ui booted appearance dark
 SIMCTL_CHILD_TERRAPIC_SCENARIO=good xcrun simctl launch --terminate-running-process booted $id >/dev/null; shot good-dark
 xcrun simctl ui booted appearance light
 
+for k in 0.7 0.2; do
+  SIMCTL_CHILD_TERRAPIC_SCENARIO=good SIMCTL_CHILD_TERRAPIC_PREVIEW=$k xcrun simctl launch --terminate-running-process booted $id >/dev/null; shot "preview-$k"
+done
+
 echo "== live reload"
 node "$here/../tools/dev-server.mjs" 8940 > "$out/reload.txt" & server=$!
 SIMCTL_CHILD_TERRAPIC_SCENARIO=good SIMCTL_CHILD_TERRAPIC_DEV=http://127.0.0.1:8940 xcrun simctl launch --terminate-running-process booted $id >/dev/null; sleep 4

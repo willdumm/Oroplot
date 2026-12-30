@@ -13,7 +13,7 @@ struct Pin {
 /// -1 if it points up (the ground). The lens is a second, smaller one.
 final class Canvas: UIView {
   let flip: Double
-  private let picture = CALayer(), marks = Marks()
+  private let picture = CALayer(), draped = CALayer(), marks = Marks()
   private let origin: CGPoint, unit: Double
   var look = Look() { didSet { place() } }
 
@@ -27,6 +27,8 @@ final class Canvas: UIView {
     picture.bounds = CGRect(x: 0, y: 0, width: image.cgImage?.width ?? 1, height: image.cgImage?.height ?? 1)
     picture.minificationFilter = .trilinear
     layer.addSublayer(picture)
+    draped.anchorPoint = .zero; draped.minificationFilter = .trilinear; draped.isHidden = true
+    layer.addSublayer(draped)
     marks.canvas = self; marks.backgroundColor = .clear; marks.isUserInteractionEnabled = false
     marks.contentMode = .redraw
     addSubview(marks)
@@ -45,11 +47,32 @@ final class Canvas: UIView {
   }
   private func place() {
     CATransaction.begin(); CATransaction.setDisableActions(true)
-    picture.position = toScreen(origin)
-    picture.setAffineTransform(CGAffineTransform(rotationAngle: look.r).scaledBy(x: look.s * unit, y: look.s * unit))
+    lay(picture, origin, unit)
+    if let overlay { lay(draped, overlay.origin, overlay.unit) }
     CATransaction.commit()
     marks.setNeedsDisplay()
   }
+
+  private func lay(_ l: CALayer, _ origin: CGPoint, _ unit: Double) {
+    l.position = toScreen(origin)
+    l.setAffineTransform(CGAffineTransform(rotationAngle: look.r).scaledBy(x: look.s * unit, y: look.s * unit))
+  }
+
+  /// A second picture over the first, under the marks.
+  var overlay: Overlay? {
+    didSet {
+      CATransaction.begin(); CATransaction.setDisableActions(true)
+      draped.contents = overlay?.image; draped.isHidden = overlay == nil
+      draped.bounds = CGRect(x: 0, y: 0, width: overlay?.image.width ?? 0, height: overlay?.image.height ?? 0)
+      CATransaction.commit()
+      place()
+    }
+  }
+  var overlayStrength = 1.0 {
+    didSet { CATransaction.begin(); CATransaction.setDisableActions(true); draped.opacity = Float(overlayStrength); CATransaction.commit() }
+  }
+  /// The user's own position.
+  var here: CGPoint? { didSet { marks.setNeedsDisplay() } }
 
   var pins: [Pin] = [] { didSet { marks.setNeedsDisplay() } }
   /// Where the fit puts each point, as lines from the pins.
@@ -64,6 +87,10 @@ final class Canvas: UIView {
       c.setStrokeColor(Tokens.color("pair").cgColor); c.setLineWidth(2)
       for (a, b) in v.misfits { c.move(to: v.toScreen(a)); c.addLine(to: v.toScreen(b)) }
       c.strokePath()
+      if let here = v.here.map(v.toScreen) {
+        c.setFillColor(UIColor(red: 0.11, green: 0.45, blue: 0.91, alpha: 1).cgColor); c.setStrokeColor(UIColor.white.cgColor); c.setLineWidth(2.5)
+        c.addEllipse(in: CGRect(x: here.x - 7, y: here.y - 7, width: 14, height: 14)); c.drawPath(using: .fillStroke)
+      }
       if let x = v.crosshair { cross(c, x.color, x.dim ? 0.45 : 1) }
       for p in v.pins { pin(c, p, v.toScreen(p.at)) }
     }

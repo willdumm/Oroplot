@@ -4,6 +4,7 @@ import SwiftUI
 struct BenchView: View {
   @State private var lines: [String] = []
   @State private var busy = false
+  @State private var copied: Bool?
   private let files = Bundle.main.urls(forResourcesWithExtension: "json", subdirectory: "Bench") ?? []
 
   var body: some View {
@@ -11,12 +12,18 @@ struct BenchView: View {
       if files.isEmpty { Text("This build has no recorded solves in it.") }
       Button(busy ? "Solving…" : "Run") { run() }.disabled(busy || files.isEmpty)
       ForEach(lines, id: \.self) { Text($0).font(.footnote.monospaced()).textSelection(.enabled) }
-      if !lines.isEmpty { Button("Copy results") { UIPasteboard.general.string = lines.joined(separator: "\n") } }
+      if !lines.isEmpty, !busy {
+        let all = lines.joined(separator: "\n")
+        Button(copied == nil ? "Copy results" : copied == true ? "Copied" : "Couldn't copy: use Share") {
+          UIPasteboard.general.string = all; copied = UIPasteboard.general.string == all
+        }.accessibilityIdentifier("copy")
+        ShareLink("Share results", item: all)
+      }
     }.navigationTitle("Engine speed")
   }
 
   private func run() {
-    busy = true; lines = ["\(Self.device()), iOS \(UIDevice.current.systemVersion), heat before: \(heat())"]
+    busy = true; copied = nil; lines = ["\(Self.device()), iOS \(UIDevice.current.systemVersion), heat before: \(heat())"]
     Task {
       for f in files {
         let result = await Task.detached(priority: .userInitiated) { Result { try bench(path: f.path, repeats: 2) } }.value

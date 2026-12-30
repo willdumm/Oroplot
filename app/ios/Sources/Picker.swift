@@ -9,12 +9,15 @@ import UIKit
   private(set) var components: [String: J] = [:]
   private(set) var resolve = Resolver(model: .null, strings: [:])
   private(set) var note: String? // a problem in a reloaded file
+  var done: String? // what was accepted, in words, until the user answers
   private var ui: [String: J] = ["show": .str("both"), "sheet": .bool(false), "linked": .bool(true), "overlay": .num(0.7)]
   @ObservationIgnored private var js = JSContext()!
   @ObservationIgnored private var state = J.null
   @ObservationIgnored private var view = J.null
   @ObservationIgnored private var lines = J.null
   @ObservationIgnored private weak var leader: Pane? // the picture moved first; the other follows
+  @ObservationIgnored private var flattener: Flattener? // only while the preview is open
+  @ObservationIgnored private var fitChanged = true
   @ObservationIgnored let photo: Pane
   @ObservationIgnored let ground: Pane
   @ObservationIgnored var leave: () -> Void = {}
@@ -25,6 +28,7 @@ import UIKit
                  zoom: 0.08...6, limits: CGRect(x: 0, y: 0, width: 2400, height: 1800))
     ground = Pane(image: UIImage(named: "map.jpg")!, origin: CGPoint(x: -2600, y: 2200), unit: 1 / 0.7, flip: -1, home: Look(x: 0, y: 120), span: CGSize(width: 3400, height: 2600),
                   zoom: 0.06...4, limits: CGRect(x: -2600, y: -2200, width: 5200, height: 4400))
+    ground.canvas.here = Self.here
     load(files)
     for (pane, event) in [(photo, "pickImage"), (ground, "pickGround")] {
       pane.moved = { [weak self, unowned pane] in self?.follow(pane) }
@@ -66,13 +70,38 @@ import UIKit
       ui[context["key"].string ?? ""] = context["value"]
       if context["key"].string == "linked", context["value"].truthy { leader = photo; follow(photo) }
       redraw()
+      if context["key"].string == "show", ui["show"]?.string == "second" { showWholeBoard() }
     case "locate": var v = ground.canvas.look; v.x = Self.here.x; v.y = Self.here.y; v.s = max(v.s, 0.25); ground.glide(v, byUser: true)
     case "cancel": leave()
     case "primary": primary()
+    case "accept":
+      send(["type": .str("accept")])
+      let used = view["pairs"].array.filter { !$0["off"].truthy }.count, error = view["fit"]["error_m"]
+      let off = resolve(.obj(["@call": .str("distance"), "args": .obj(["metres": error])]), scope: .null).string ?? ""
+      if view["accepted"].truthy { done = "\(used) pairs, \(error == .null ? "not checked" : "about \(off) off")." }
     default:
       send(context.object.merging(["type": .str(name)]) { a, _ in a })
       if name == "select", let p = view["pairs"].array.first(where: { $0["selected"].truthy }) { centre(on: p, glide: true) }
     }
+  }
+  /// Moves the map so that the preview shows all of the board, once the map has the whole screen.
+  private func showWholeBoard() {
+    guard var v = matching(photo, photo.canvas.look), let c = js.objectForKeyedSubscript("boardCentre").call(withArguments: [])?.toArray() as? [Double], c.count == 2 else { return }
+    v.x = c[0]; v.y = c[1]
+    Task {
+      try? await Task.sleep(for: .milliseconds(60))
+      let size = ground.bounds.size; v.s = min(size.width / 3600, size.height / 2600) * 1.1
+      ground.glide(v)
+    }
+  }
+  private func drapePhoto() {
+    guard ui["show"]?.string == "second" else { flattener = nil; ground.canvas.overlay = nil; fitChanged = true; return }
+    ground.canvas.overlayStrength = ui["overlay"]?.number ?? 0.7
+    guard fitChanged else { return }
+    fitChanged = false
+    if flattener == nil { flattener = Flattener(photo: UIImage(named: "board.jpg")!, limits: CGRect(x: -2600, y: -2200, width: 5200, height: 4400)) }
+    let nodes = js.objectForKeyedSubscript("mesh").call(withArguments: [40, 30])?.toArray() as? [Double]
+    ground.canvas.overlay = nodes.flatMap { flattener?.overlay(nodes: $0, columns: 40) }
   }
   /// Adds or moves a pair from what is under the crosshairs. If one side is held already, only the other is taken.
   private func primary() {
@@ -90,7 +119,7 @@ import UIKit
   // MARK: state to screen
   private func take(_ v: JSValue?) {
     guard let s = v?.toString(), let j = try? J.parse(Data(s.utf8)), j.has("view") else { note = "the screen logic gave no answer"; return }
-    state = j["state"]; view = j["view"]; lines = j["lines"]
+    state = j["state"]; view = j["view"]; lines = j["lines"]; fitChanged = true
     redraw()
   }
   private func redraw() {
@@ -110,8 +139,9 @@ import UIKit
       pane.canvas.pins = pins
       pane.canvas.crosshair = both ? (color: accent, dim: held != .null) : nil
     }
+    drapePhoto()
     ground.canvas.misfits = view["pairs"].array.compactMap { p in
-      guard p["error_m"] != .null, let id = p["id"].number, lines["\(Int(id))"] != .null else { return nil }
+      guard both, p["error_m"] != .null, let id = p["id"].number, lines["\(Int(id))"] != .null else { return nil }
       return (p["m"].cgPoint, lines["\(Int(id))"].cgPoint)
     }
   }

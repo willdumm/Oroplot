@@ -30,5 +30,24 @@ import XCTest
     photo.pinch(withScale: 2, velocity: 2); photo.rotate(0.5, withVelocity: 1)
     XCTAssert(add.label.hasSuffix("3"), add.label)
   }
+  /// Done answers, the preview draws the photo, and the slider changes it.
+  func testDoneAndPreview() {
+    continueAfterFailure = false
+    let app = XCUIApplication(); app.launchEnvironment["TERRAPIC_SCENARIO"] = "good"; app.launch()
+    let done = app.buttons["done"], map = app.otherElements["map_pane"]
+    XCTAssert(done.waitForExistence(timeout: 10)); done.tap()
+    let see = app.alerts.buttons["See it on the map"]; XCTAssert(see.waitForExistence(timeout: 5)); see.tap()
+    let slider = app.sliders.firstMatch; XCTAssert(slider.waitForExistence(timeout: 5)); sleep(2)
+    let strong = map.screenshot().pngRepresentation
+    slider.adjust(toNormalizedSliderPosition: 0.05); sleep(1)
+    XCTAssertNotEqual(strong, map.screenshot().pngRepresentation)
+    app.buttons["back"].tap(); XCTAssert(app.buttons["primary"].waitForExistence(timeout: 5))
+    done.tap(); app.alerts.buttons["Back to start"].tap(); XCTAssert(app.buttons["start"].waitForExistence(timeout: 5))
+  }
+  func testCopyResults() {
+    let app = XCUIApplication(); app.launch(); app.buttons["Engine speed on this phone"].tap(); app.buttons["Run"].tap()
+    let copy = app.buttons["copy"]; XCTAssert(copy.waitForExistence(timeout: 90)); copy.tap()
+    XCTAssert(app.buttons["Copied"].waitForExistence(timeout: 5), copy.label)
+  }
   private func add_(_ a: XCTAttachment) { add(a) }
 }
