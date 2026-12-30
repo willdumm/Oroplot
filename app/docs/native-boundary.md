@@ -54,9 +54,8 @@ The Android column is from memory and needs checking.
    suggest pairs. Two or three good names would give a rough fit without any picking, and the
    user corrects from there. A label sits beside its feature, so a suggestion gets a wide error and
    is never accepted by itself.
-2. **The sky mask.** It could settle photos where our detector picks the wrong ridge, at no cost. Unknown: which
-   iPhones store it, and whether it is sharp enough at a distant skyline. Check with real photos
-   before building on it. Apple may well treat snow or cloud differently from what we need.
+2. **The sky mask.** Checked 2026-12-30: none of our iPhone 13 Pro photos stores one (`trials.md`, E). Do not
+   plan on it. Making one from a few taps (iOS 27) is still open.
 3. **ARKit during capture.** Walking a few metres while framing gives a scaled baseline. That is the piece
    the Live Photo solve lacks today. It helps for nearby ground, not for ridges kilometres away.
 

@@ -1,0 +1,57 @@
+name: iOS
+# macOS minutes count tenfold on a private repository, so this runs only when the app's native side changes.
+on:
+  push:
+    branches: [experiments/app]
+    paths: ['app/ios/**', 'terrain-core/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+concurrency: { group: ios, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: node app/proto/pair-picker/make-scenarios.mjs --check && node app/tools/check-ui.mjs
+  simulator:
+    needs: screens
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            terrain-core/target/aarch64-apple-ios-sim
+          key: ios-${{ hashFiles('terrain-core/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ios-${{ hashFiles('terrain-core/Cargo.lock') }}-
+      - name: Engine
+        run: rustup target add aarch64-apple-ios-sim && cd terrain-core && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo rustc --release -p mobile-ffi --lib --crate-type staticlib --target aarch64-apple-ios-sim
+      - run: brew install xcodegen
+      - name: Recorded solves
+        run: app/ios/get-bench.sh "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+      - name: Build
+        working-directory: app/ios
+        run: |
+          xcrun simctl boot 'iPhone 17'
+          xcodegen
+          set -o pipefail
+          time xcodebuild build-for-testing -project Terrapic.xcodeproj -scheme Terrapic -configuration Release -sdk iphonesimulator \
+            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tee build.log | grep -E 'error:|warning: .*Sources|BUILD' 
+      - name: Try it
+        run: app/ios/trial.sh app/ios/build/Build/Products/Release-iphonesimulator/Terrapic.app out
+      - name: Touches
+        working-directory: app/ios
+        run: |
+          xcodebuild test-without-building -project Terrapic.xcodeproj -scheme Terrapic -configuration Release \
+            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build -resultBundlePath touches.xcresult | tail -30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial
+          path: |
+            out
+            app/ios/build.log
+            app/ios/touches.xcresult

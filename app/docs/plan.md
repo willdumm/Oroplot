@@ -171,7 +171,7 @@ capture are native components that the JSON only places.
 
 | Option | Swift | Compose | Verdict |
 |---|---|---|---|
-| **A2UI 1.0** (Google, Apache 2.0) | Official SwiftUI renderer, 0.14, iOS 17+ | Google’s renderer, alpha, still on 0.9.1 | **Use the format**, with our own catalog |
+| **A2UI 1.0** (Google, Apache 2.0) | Our own small renderer (`app/ios/Sources/ScreenView.swift`). The official one is at 0.14, iOS 17+ | Google’s renderer, alpha, still on 0.9.1 | **Use the format**, with our own catalog |
 | json-render (Vercel Labs, Apache 2.0) | SwiftUI renderer | none found | Good, but no Android |
 | Our own schema | write it | write it | Same work, no head start |
 
@@ -187,7 +187,11 @@ None of them compiles to SwiftUI source: a renderer in the app reads the JSON. T
 It doesn’t catch gesture, timing or drawing mistakes. Those are most of the work in our two main views, so
 they need real testing on a phone.
 
-**Risks.** The Swift renderer is before 1.0, and its last two releases both had breaking changes. Compose is a version
+**Why not the official Swift renderer** (decided 2026-12-30): all 14 components are ours and have to be written by hand either way; it would only
+save filling in the values, about 60 lines. Its last three releases all had breaking changes. The file format stays A2UI 1.0,
+so switching later stays possible. Our Swift and web versions agree on every value of every recorded state.
+
+**Risks.** The official Swift renderer is before 1.0. Compose is a version
 behind. The catalog is ours and small (14 components, 6 functions), so if a renderer gets in
 the way we write our own for the same files; the web one is about 100 lines. Keep the
 catalog about meaning ("Prompt", "PairChip"), not boxes and padding, or every screen will look foreign on both platforms.

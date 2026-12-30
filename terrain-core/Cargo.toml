@@ -9,6 +9,7 @@ members = [
     "crates/monoplot",
     "crates/monoplot-cli",
     "crates/monoplot-wasm",
+    "crates/mobile-ffi",
 ]
 
 [workspace.package]
