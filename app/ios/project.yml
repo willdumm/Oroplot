@@ -8,7 +8,6 @@ settings:
     SWIFT_VERSION: "5.0" # language mode; move to 6 once the bindings and system calls are clean under it
     SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/ffi
     OTHER_LDFLAGS: -lmobile_ffi
-    TARGETED_DEVICE_FAMILY: "1"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1" # testflight.sh sets it
     "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../../terrain-core/target/aarch64-apple-ios-sim/release
@@ -38,7 +37,7 @@ targets:
         type: folder
         buildPhase: resources
         optional: true
-    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.dummthings.oroplot, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon } }
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.dummthings.oroplot, TARGETED_DEVICE_FAMILY: "1", ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon } }
     info:
       path: Generated/Info.plist
       properties:
