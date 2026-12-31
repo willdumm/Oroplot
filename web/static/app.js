@@ -944,9 +944,10 @@ function ridgeArgs() {
     ridge_camera: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
   };
 }
+/** Every fourth column of the skyline; a column's middle is half a pixel from its left edge. */
 function skylinePoints() {
   const pts = [];
-  for (let x = 0; x < S.rows.length; x += 4) if (S.rows[x] != null) pts.push([x, S.rows[x]]);
+  for (let x = 0; x < S.rows.length; x += 4) if (S.rows[x] != null) pts.push([x + 0.5, S.rows[x]]);
   return pts;
 }
 
