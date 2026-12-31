@@ -49,7 +49,7 @@ points on the ground:
    ffi (UniFFI)                                                      monoplot-wasm
  --------------------------------------------------------------------------------------
    app-core    screen logic, projects, regions, outbox            (new)
-   engine      ops: solve, render, project, unproject, clip, pair (moved out of monoplot-wasm)
+   engine      ops: solve, render, project, unproject, clip, pair (done 2026-12-31)
    georef      transforms, residuals, warping, format import      (new)
    tiles       contours, slope shading, warped overlays, server   (new)
    monoplot  sfm-core  skyline  terrain  pmtiles-sync  geo-util    (exist)
@@ -57,9 +57,8 @@ points on the ground:
 
 What the current code means for this:
 
-- `monoplot-wasm`'s `Core` has no browser dependency: it takes an op name and JSON, and returns
-  JSON. Move `ops`, `clip`, `pair`, `placing` and `store` into an `engine` crate, and leave
-  `monoplot-wasm` as a wrapper.
+- The `engine` crate takes an op name and JSON, and returns JSON. `monoplot-wasm` and `mobile-ffi`
+  only wrap it.
 - `PmtilesSource::open(path)` already reads local archives synchronously. With downloaded
   regions the phone doesn't need the browser's miss, fetch and rerun loop. Online use does.
 - `pmtiles-sync` can also write archives, so the app can cut its own regions (section 5).
@@ -255,6 +254,7 @@ The web page shows every tool at once. The phone shows one step at a time:
 
 1. **Capture or open.** The app's camera saves position and accuracy, heading and accuracy,
    gravity, and the lens intrinsics, all better than EXIF. Keep the Live Photo clip.
+   Where the phone can make a sky mask as it takes the picture, it asks for one.
    Imported photos use the web app's EXIF path.
 2. **Solve automatically.** Use what is there: skyline, clip, second photo.
 3. **Check.** Ridgelines over the photo, with a plain verdict: good, doubtful (and why), or not
@@ -267,20 +267,10 @@ A photo can be saved at any step and finished later, on the phone or on the web.
 
 ### 6.2 The file
 
-One versioned format for app, web and server. It is a folder, zipped for sharing:
-
-```
-monoplot.json   schema version, UUID, title, author, license, capture time
-                camera: lon, lat, alt, vertical datum, yaw, pitch, roll,
-                        focal length and principal point as fractions of image size
-                solve:  method, misfit, sigmas, engine version, elevation sources, accepted by user
-                evidence: control points, ridge matches, skyline edits (so it can be re-solved)
-drawings.geojson
-photo.jpg | photo.heic      clip.mov (optional, never published by default)
-```
-
-The web protocol's camera is in pixels of a reduced image (longer side at most 1024). Storing fractions avoids
-tying the file to that size.
+One versioned format for app, web and server: a folder, zipped for sharing. Draft in
+[monoplot-format.md](monoplot-format.md). It is built from existing parts: OGC GeoPose for the pose, COLMAP's camera models
+for the lens and its distortion, GeoJSON for drawings. Around them it records what the solve depended on (refraction,
+elevation data, datum) and the evidence, so that it can be solved again.
 
 ### 6.3 Publishing
 
@@ -454,12 +444,12 @@ stops building.
 
 ## 12. Open questions
 
+Settled by the end of 2026: the name, Oroplot; the license, AGPL with a contributor agreement.
 Settled 2026-12-29: the Mac is for setup and occasional use, with cloud builds (section 9).
 Publishing comes after the basic app; internal TestFlight builds start in phase 0.
 
 1. Which iOS version is the minimum? A2UI needs 17 and the newer Vision requests 18. Proposal: 26, so the current one and the one before.
-2. Is the core open source? The crates say MIT OR Apache-2.0; the app and server aren't decided.
-3. Name.
+2. The file format's open points, at the end of [monoplot-format.md](monoplot-format.md).
 
 ## Sources
 

@@ -1,7 +1,7 @@
 # Web demo: engine worker protocol
 
 The page (`static/app.js`) talks to a module Web Worker (`static/worker.js`)
-that owns the WASM engine (`terrain-core/crates/monoplot-wasm`) and fetches
+that owns the WASM engine (`terrain-core/crates/engine`, wrapped by `monoplot-wasm`) and fetches
 DEM tiles from Mapterhorn
 (`https://download.mapterhorn.com/planet.pmtiles`, Terrarium WebP, z ≤ 12).
 The photo never leaves the browser.

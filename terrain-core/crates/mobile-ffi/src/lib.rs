@@ -1,7 +1,7 @@
 //! The engine for native apps. The same operations and JSON as the web worker, plus a recorded
 //! benchmark that gives the same job to a laptop, a simulator and a phone.
 
-use monoplot_wasm::{Core, SourceConfig};
+use engine::{Core, SourceConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::RwLock;

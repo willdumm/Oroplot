@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/engine",
     "crates/geo-util",
     "crates/pmtiles-sync",
     "crates/sfm-core",
@@ -19,6 +20,7 @@ license = "AGPL-3.0-or-later"
 version = "0.1.0"
 
 [workspace.dependencies]
+engine = { path = "crates/engine" }
 geo-util = { path = "crates/geo-util" }
 pmtiles-sync = { path = "crates/pmtiles-sync" }
 sfm-core = { path = "crates/sfm-core" }

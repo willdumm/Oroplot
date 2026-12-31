@@ -242,7 +242,7 @@ class DemSource {
     return `${this.cfg.kind}|${this.identity()}`;
   }
 
-  /** Engine-side description (see monoplot-wasm SourceConfig). */
+  /** Engine-side description (see SourceConfig in the engine crate). */
   get engineConfig() {
     return { key: this.key, min_zoom: this.minZoom, max_zoom: this.maxZoom, encoding: this.encoding, tile_size: this.tileSize };
   }

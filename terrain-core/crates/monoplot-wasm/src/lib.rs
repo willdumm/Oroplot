@@ -1,24 +1,9 @@
-//! WebAssembly build of the monoplotting engine for the browser demo.
-//!
-//! The engine is synchronous but tiles arrive asynchronously. [`Engine::run`]
-//! therefore works as a miss-and-retry loop with the host: a run records the
-//! tiles it lacked ([`Engine::take_wanted`]); the host fetches them, passes
-//! them to [`Engine::add_tile`] and reruns, until nothing is wanted.
+//! WebAssembly wrapper of the `engine` crate for the web page. All behaviour is in `engine`.
 
-mod clip;
-mod pair;
-mod placing;
-mod ops;
-mod store;
-
-pub use clip::Clip;
-pub use pair::Pair;
-pub use monoplot::ridgehint::{ridge_lines, RidgeLine};
-pub use ops::{detect, CameraJson, Core, SourceConfig};
-pub use store::{StoreSource, TilePool, TileStore};
 #[cfg(feature = "threads")]
 pub use wasm_bindgen_rayon::init_thread_pool;
 
+use engine::{detect, Clip, Core, Pair, SourceConfig};
 use terrain::TileId;
 use wasm_bindgen::prelude::*;
 
@@ -162,7 +147,7 @@ pub fn decode_tile(bytes: &[u8], encoding: &str) -> Result<Vec<f32>, JsError> {
 }
 
 /// Skyline detection on an RGBA image; returns `{rows, uncertain, diffuse_share}` as JSON
-/// (`ops::detect`). `hints_json`: `""` or a JSON array of per-column hint rows (`null` = none).
+/// (`engine::detect`). `hints_json`: `""` or a JSON array of per-column hint rows (`null` = none).
 #[wasm_bindgen]
 pub fn detect_skyline_rgba(
     width: u32,
@@ -180,16 +165,13 @@ pub fn detect_skyline_rgba(
         .map_err(|e| JsError::new(&e))
 }
 
-/// Focal length from EXIF fields (JSON, see `ops::lens_focal`); returns JSON, `null` when
+/// Focal length from EXIF fields (JSON, see `engine::lens_focal`); returns JSON, `null` when
 /// the EXIF gives none.
 #[wasm_bindgen]
 pub fn lens_focal(args_json: &str) -> Result<String, JsError> {
     let args: serde_json::Value =
         serde_json::from_str(args_json).map_err(|e| JsError::new(&e.to_string()))?;
-    ops::lens_focal(&args)
+    engine::lens_focal(&args)
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e))
 }
-
-#[cfg(test)]
-mod tests;

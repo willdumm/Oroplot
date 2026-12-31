@@ -55,7 +55,8 @@ The Android column is from memory and needs checking.
    user corrects from there. A label sits beside its feature, so a suggestion gets a wide error and
    is never accepted by itself.
 2. **The sky mask.** Checked 2026-12-30: none of our iPhone 13 Pro photos stores one (`trials.md`, E). Do not
-   plan on it. Making one from a few taps (iOS 27) is still open.
+   plan on it. The app's own camera may get one by asking for it when taking the picture, on phones that support
+   it (the user's plan, 2026-12-31; to be tried). Making one from a few taps (iOS 27) is still open.
 3. **ARKit during capture.** Walking a few metres while framing gives a scaled baseline. That is the piece
    the Live Photo solve lacks today. It helps for nearby ground, not for ridges kilometres away.
 

@@ -4,6 +4,7 @@ App ID `dev.dummthings.oroplot`, future site oroplot.dummthings.dev. The mobile 
 
 - `docs/plan.md`: the plan, phases, decisions
 - `docs/native-boundary.md`: what is Rust and what is native
+- `docs/monoplot-format.md`: the monoplot file, a draft
 - `docs/ui/<screen>.md`: one spec per screen
 - `ui/`: the UI as data. `catalog.json` (the components screens may use), `screens/` (layouts, A2UI 1.0),
   `strings/`, `tokens.json`, `actions.json`, `scenarios/` (events and the state they must give)

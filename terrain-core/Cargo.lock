@@ -356,6 +356,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "geo-util",
+ "monoplot",
+ "nalgebra 0.33.3",
+ "serde",
+ "serde_json",
+ "sfm-core",
+ "skyline",
+ "terrain",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -670,11 +685,9 @@ dependencies = [
 name = "mobile-ffi"
 version = "0.1.0"
 dependencies = [
- "monoplot",
- "monoplot-wasm",
+ "engine",
  "serde",
  "serde_json",
- "sfm-core",
  "terrain",
  "thiserror 2.0.21",
  "tiles",
@@ -719,14 +732,8 @@ dependencies = [
 name = "monoplot-wasm"
 version = "0.1.0"
 dependencies = [
- "approx",
- "geo-util",
- "monoplot",
- "nalgebra 0.33.3",
- "serde",
+ "engine",
  "serde_json",
- "sfm-core",
- "skyline",
  "terrain",
  "wasm-bindgen",
  "wasm-bindgen-rayon",

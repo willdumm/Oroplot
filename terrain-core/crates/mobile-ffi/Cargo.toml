@@ -9,11 +9,7 @@ version.workspace = true
 crate-type = ["staticlib", "cdylib", "lib"]
 
 [dependencies]
-# Core lives in monoplot-wasm until the `engine` crate is split out (app/docs/plan.md, phase 1).
-monoplot-wasm = { path = "../monoplot-wasm" }
-# Turns on threads for the engine, which the web build leaves off.
-monoplot.workspace = true
-sfm-core.workspace = true
+engine.workspace = true
 terrain.workspace = true
 tiles.workspace = true
 serde.workspace = true
