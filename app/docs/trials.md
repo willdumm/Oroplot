@@ -108,5 +108,8 @@ The preview slider, Done and Copy results work on the user's phone (2026-12-31).
 
 31 HEIC files from an iPhone 13 Pro (some of them copies), 3147 among them, hold one extra image each: the HDR gain map.
 None has a sky mask. This was checked by the names of the stored images, so a mask that an export had removed
-would be missed; one photo sent straight from the phone would settle that. Until then, plan on our own
-detector plus the user's strokes.
+would be missed. 3147 sent from the phone through Files (2026-12-31) also holds only the gain map, but it arrived as a
+JPEG, so iOS had converted it and this doesn't fully settle it.
+
+**Plan on our own detector plus the user's strokes.** When the app first opens photos from the library (phase 3), have it
+list the extra images iOS offers for each, which is the sure test. ProRAW photos are untested.
