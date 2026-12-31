@@ -11,7 +11,7 @@ import SwiftUI
   let region: Region
   let view: MLNMapView
   private let files: URL, server: TileServer, requests = Requests()
-  private var idle: CheckedContinuation<Void, Never>?, errors: [String: Int] = [:], left: Date?
+  private var idle: CheckedContinuation<Bool, Never>?, errors: [String: Int] = [:], left: Date?
 
   static var available: Bool { folder != nil }
   private static var folder: URL? { Bundle.main.url(forResource: "region", withExtension: "json", subdirectory: "Region")?.deletingLastPathComponent() }
@@ -82,14 +82,13 @@ import SwiftUI
   }
   private func ms(_ since: Date) -> Int { Int(Date.now.timeIntervalSince(since) * 1000) }
   private func settled(within seconds: Double) async -> Bool {
-    let timer = Task { try await Task.sleep(for: .seconds(seconds)); done() }
-    await withCheckedContinuation { idle = $0 }
+    let timer = Task { try await Task.sleep(for: .seconds(seconds)); finish(false) }
     defer { timer.cancel() }
-    return view.isFullyLoaded
+    return await withCheckedContinuation { idle = $0 }
   }
-  private func done() { idle?.resume(); idle = nil }
+  private func finish(_ complete: Bool) { idle?.resume(returning: complete); idle = nil }
 
-  func mapViewDidBecomeIdle(_ mapView: MLNMapView) { done() }
+  func mapViewDidBecomeIdle(_ mapView: MLNMapView) { finish(true) }
   func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showSlope() }
   func mapViewDidFailLoadingMap(_ mapView: MLNMapView, withError error: Error) { report.append("map: \(error.localizedDescription)") }
   func mapView(_ mapView: MLNMapView, tileDidTriggerAction operation: MLNTileOperation, x: Int, y: Int, z: Int, wrap: Int, overscaledZ: Int, sourceID: String) {
