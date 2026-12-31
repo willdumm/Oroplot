@@ -15,6 +15,7 @@ monoplot-wasm = { path = "../monoplot-wasm" }
 monoplot.workspace = true
 sfm-core.workspace = true
 terrain.workspace = true
+tiles.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

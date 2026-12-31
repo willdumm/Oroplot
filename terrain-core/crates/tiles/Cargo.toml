@@ -1,0 +1,11 @@
+[package]
+name = "tiles"
+description = "Map tiles made on the device from the elevation model, served to the map on localhost"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+terrain.workspace = true
+png.workspace = true
+

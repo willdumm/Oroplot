@@ -23,7 +23,10 @@ struct Home: View {
     NavigationStack {
       List {
         Section { Button("Match a trail board to the map") { open(nil) }.accessibilityIdentifier("start") }
-        Section { NavigationLink("Engine speed on this phone") { BenchView() } }
+        Section {
+          NavigationLink("Engine speed on this phone") { BenchView() }
+          if OfflineMap.available { NavigationLink("Offline map") { OfflineMapView(place: nil) } }
+        }
         Section {
           TextField("192.168.1.20:8940", text: $computer).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
         } header: { Text("Load screens from a computer") } footer: { Text("Run app/tools/dev-server.mjs there. Changes then show here within a second.") }
@@ -31,6 +34,7 @@ struct Home: View {
       }
       .navigationTitle("Oroplot trial")
     }
+    .fullScreenCover(isPresented: .constant(env["TERRAPIC_MAP"] != nil)) { NavigationStack { OfflineMapView(place: env["TERRAPIC_MAP"]) } }
     .fullScreenCover(isPresented: Binding(get: { picker != nil }, set: { if !$0 { close() } })) { if let picker { ScreenView(picker: picker) } }
     .task {
       if let s = env["TERRAPIC_SCENARIO"] { open(scenarios.first { $0.lastPathComponent == "\(s).json" }, still: true) }

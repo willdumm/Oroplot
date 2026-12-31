@@ -677,6 +677,7 @@ dependencies = [
  "sfm-core",
  "terrain",
  "thiserror 2.0.21",
+ "tiles",
  "uniffi",
 ]
 
@@ -1418,6 +1419,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tiles"
+version = "0.1.0"
+dependencies = [
+ "png 0.17.16",
+ "terrain",
 ]
 
 [[package]]

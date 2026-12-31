@@ -146,3 +146,51 @@ pub fn bench(path: String, repeats: u32) -> Result<Vec<BenchRow>, EngineError> {
     }
     Ok(rows)
 }
+
+#[derive(uniffi::Record)]
+pub struct TileStats {
+    pub tiles: u64,
+    pub refused: u64,
+    pub busy_ms: f64,
+    pub slowest_ms: f64,
+    pub starts: u64,
+}
+
+/// Contours and slope shading for the map, on an address only this app knows. See `tiles::server`.
+#[derive(uniffi::Object)]
+pub struct TileServer {
+    server: tiles::Server,
+}
+
+/// Decoded elevation the tile server keeps: 32 tiles of 1 MB.
+const TILE_CACHE_BYTES: usize = 32 << 20;
+
+#[uniffi::export]
+impl TileServer {
+    /// Starts serving from the elevation file `dem` (PMTiles).
+    #[uniffi::constructor]
+    pub fn new(dem: String) -> Result<Self, EngineError> {
+        let source = terrain::PmtilesSource::open(dem).map_err(failed)?;
+        let terrain = terrain::Terrain::new(vec![Box::new(source)], TILE_CACHE_BYTES).map_err(failed)?;
+        Ok(Self { server: tiles::Server::start(terrain).map_err(failed)? })
+    }
+
+    pub fn address(&self) -> String {
+        self.server.address()
+    }
+
+    /// Call when the app goes to the background.
+    pub fn pause(&self) {
+        self.server.pause();
+    }
+
+    /// Call when the app comes back. True if the address changed, so the map needs its style again.
+    pub fn resume(&self) -> Result<bool, EngineError> {
+        self.server.resume().map_err(failed)
+    }
+
+    pub fn stats(&self) -> TileStats {
+        let tiles::Stats { tiles, refused, busy_ms, slowest_ms, starts } = self.server.stats();
+        TileStats { tiles, refused, busy_ms, slowest_ms, starts }
+    }
+}

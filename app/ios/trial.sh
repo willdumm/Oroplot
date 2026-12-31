@@ -16,6 +16,11 @@ for k in 0.7 0.2; do
   SIMCTL_CHILD_TERRAPIC_SCENARIO=good SIMCTL_CHILD_TERRAPIC_PREVIEW=$k xcrun simctl launch --terminate-running-process booted $id >/dev/null; shot "preview-$k"
 done
 
+echo "== offline map"
+i=0; for p in -153.2,57.6,10.5 -153.0,57.62,13 -153.0,57.62,14.3,slope -152.74,57.7,12; do
+  SIMCTL_CHILD_TERRAPIC_MAP=$p xcrun simctl launch --terminate-running-process booted $id >/dev/null; i=$((i + 1)); shot "map-$i" 8
+done
+
 echo "== live reload"
 node "$here/../tools/dev-server.mjs" 8940 > "$out/reload.txt" & server=$!
 SIMCTL_CHILD_TERRAPIC_SCENARIO=good SIMCTL_CHILD_TERRAPIC_DEV=http://127.0.0.1:8940 xcrun simctl launch --terminate-running-process booted $id >/dev/null; sleep 4

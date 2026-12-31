@@ -279,6 +279,41 @@ void uniffi_mobile_ffi_fn_method_engine_set_sources(uint64_t ptr, RustBuffer jso
 RustBuffer uniffi_mobile_ffi_fn_method_engine_take_wanted(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_TILESERVER
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_TILESERVER
+uint64_t uniffi_mobile_ffi_fn_clone_tileserver(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_TILESERVER
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_TILESERVER
+void uniffi_mobile_ffi_fn_free_tileserver(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_TILESERVER_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_TILESERVER_NEW
+uint64_t uniffi_mobile_ffi_fn_constructor_tileserver_new(RustBuffer dem, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_ADDRESS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_ADDRESS
+RustBuffer uniffi_mobile_ffi_fn_method_tileserver_address(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_PAUSE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_PAUSE
+void uniffi_mobile_ffi_fn_method_tileserver_pause(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_RESUME
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_RESUME
+int8_t uniffi_mobile_ffi_fn_method_tileserver_resume(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_STATS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_STATS
+RustBuffer uniffi_mobile_ffi_fn_method_tileserver_stats(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_BENCH
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_BENCH
 RustBuffer uniffi_mobile_ffi_fn_func_bench(RustBuffer path, uint32_t repeats, RustCallStatus *_Nonnull out_status
@@ -574,9 +609,39 @@ uint16_t uniffi_mobile_ffi_checksum_method_engine_take_wanted(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_ADDRESS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_ADDRESS
+uint16_t uniffi_mobile_ffi_checksum_method_tileserver_address(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_PAUSE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_PAUSE
+uint16_t uniffi_mobile_ffi_checksum_method_tileserver_pause(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_RESUME
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_RESUME
+uint16_t uniffi_mobile_ffi_checksum_method_tileserver_resume(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_STATS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_STATS
+uint16_t uniffi_mobile_ffi_checksum_method_tileserver_stats(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_ENGINE_NEW
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_ENGINE_NEW
 uint16_t uniffi_mobile_ffi_checksum_constructor_engine_new(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_TILESERVER_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_TILESERVER_NEW
+uint16_t uniffi_mobile_ffi_checksum_constructor_tileserver_new(void
     
 );
 #endif

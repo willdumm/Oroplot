@@ -4,7 +4,7 @@ on:
   push:
     branches: [experiments/app]
     tags: ['trial-*'] # sends a build to TestFlight
-    paths: ['app/ios/**', 'terrain-core/**', '.github/workflows/ios.yml']
+    paths: ['app/ios/**', 'app/map/**', 'terrain-core/**', '.github/workflows/ios.yml']
   workflow_dispatch:
 concurrency: { group: 'ios-${{ github.ref }}', cancel-in-progress: true }
 permissions: { contents: read }
@@ -32,6 +32,7 @@ jobs:
       - name: Engine
         run: rustup target add aarch64-apple-ios-sim && cd terrain-core && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo rustc --release -p mobile-ffi --lib --crate-type staticlib --target aarch64-apple-ios-sim
       - run: brew install xcodegen
+      - run: app/ios/get-region.sh
       - name: Recorded solves
         run: app/ios/get-bench.sh "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
       - name: Build
@@ -49,7 +50,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild test-without-building -project Terrapic.xcodeproj -scheme Terrapic -configuration Release \
-            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build -resultBundlePath touches.xcresult | grep -E '^Test Case|error:|TEST EXECUTE'
+            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build -resultBundlePath touches.xcresult | grep -E '^Test Case|^MAP|places complete|back after|error:|TEST EXECUTE'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,6 +69,7 @@ jobs:
       - name: Engine
         run: rustup target add aarch64-apple-ios && cd terrain-core && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo rustc --release -p mobile-ffi --lib --crate-type staticlib --target aarch64-apple-ios
       - run: brew install xcodegen
+      - run: app/ios/get-region.sh
       - name: Recorded solves
         run: app/ios/get-bench.sh "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
       - name: Build and upload

@@ -23,7 +23,7 @@ struct BenchView: View {
   }
 
   private func run() {
-    busy = true; copied = nil; lines = ["\(Self.device()), iOS \(UIDevice.current.systemVersion), heat before: \(heat())"]
+    busy = true; copied = nil; lines = ["\(Self.device()), iOS \(UIDevice.current.systemVersion), heat before: \(Self.heat())"]
     Task {
       for f in files {
         let result = await Task.detached(priority: .userInitiated) { Result { try bench(path: f.path, repeats: 2) } }.value
@@ -35,15 +35,15 @@ struct BenchView: View {
         case .failure(let e): lines.append("\(f.lastPathComponent): \(e)")
         }
       }
-      lines.append("heat after: \(heat()), memory now \(Self.memory()) MB"); busy = false
+      lines.append("heat after: \(Self.heat()), memory now \(Self.memory()) MB"); busy = false
     }
   }
-  private func heat() -> String { ["normal", "fair", "serious", "critical"][ProcessInfo.processInfo.thermalState.rawValue] }
+  static func heat() -> String { ["normal", "fair", "serious", "critical"][ProcessInfo.processInfo.thermalState.rawValue] }
   private static func device() -> String {
     var u = utsname(); uname(&u)
     return withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
   }
-  private static func memory() -> Int {
+  static func memory() -> Int {
     var i = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
     let ok = withUnsafeMutablePointer(to: &i) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
     return ok == KERN_SUCCESS ? Int(i.phys_footprint / 1_048_576) : -1

@@ -1,0 +1,33 @@
+// Writes app/map/: the offline map's style, its fonts and its icons.
+//   BASEMAPS=<@protomaps/basemaps index.js, if not installed here> node app/tools/make-style.mjs
+// In the style, {region} is the folder with the region's files, {map} is app/map, {server} is the tile server's address.
+import { mkdir, writeFile } from 'node:fs/promises';
+const { layers, namedFlavor } = await import(process.env.BASEMAPS ?? '@protomaps/basemaps');
+const out = new URL('../map/', import.meta.url), assets = 'https://raw.githubusercontent.com/protomaps/basemaps-assets/main/';
+const save = async (from, to) => { const r = await fetch(assets + from); if (!r.ok) throw Error(`${r.status} ${from}`); const f = new URL(to, out); await mkdir(new URL('.', f), { recursive: true }); await writeFile(f, Buffer.from(await r.arrayBuffer())); };
+
+const list = layers('basemap', namedFlavor('light'), { lang: 'en' });
+const before = (id, ...more) => { const i = list.findIndex(l => l.id === id); if (i < 0) throw Error(`no layer ${id}`); list.splice(i, 0, ...more); };
+before('roads_runway',
+  { id: 'hillshade', type: 'hillshade', source: 'dem', paint: { 'hillshade-exaggeration': 0.45, 'hillshade-shadow-color': '#4a4238', 'hillshade-highlight-color': '#fffdf5', 'hillshade-accent-color': '#6b6256' } },
+  { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5, 'raster-fade-duration': 0 } });
+const contour = { source: 'contours', 'source-layer': 'contours' }, brown = '#8a6a45';
+before('roads_tunnels_other_casing',
+  { id: 'contours', type: 'line', ...contour, filter: ['==', ['get', 'index'], 0], paint: { 'line-color': brown, 'line-opacity': 0.55, 'line-width': 0.6 } },
+  { id: 'contours_index', type: 'line', ...contour, filter: ['==', ['get', 'index'], 1], paint: { 'line-color': brown, 'line-opacity': 0.8, 'line-width': 1.2 } });
+before('address_label',
+  { id: 'contours_label', type: 'symbol', ...contour, filter: ['==', ['get', 'index'], 1], layout: { 'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['get', 'ft']], ' ft'], 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'symbol-spacing': 300 }, paint: { 'text-color': brown, 'text-halo-color': '#f6f3ec', 'text-halo-width': 1.5 } });
+const made = (kind, end, type, minzoom) => ({ type, tiles: [`{server}/${kind}/{z}/{x}/{y}.${end}`], minzoom, maxzoom: 14, volatile: true });
+await mkdir(out, { recursive: true });
+await writeFile(new URL('style.json', out), JSON.stringify({
+  version: 8, name: 'Oroplot offline map', glyphs: '{map}/fonts/{fontstack}/{range}.pbf', sprite: '{map}/sprites/light',
+  sources: {
+    basemap: { type: 'vector', url: 'pmtiles://{region}/basemap.pmtiles', attribution: 'Protomaps © OpenStreetMap' },
+    dem: { type: 'raster-dem', url: 'pmtiles://{region}/dem.pmtiles', encoding: 'terrarium', tileSize: 512, attribution: 'Mapterhorn' },
+    contours: made('contours', 'pbf', 'vector', 10), slope: { ...made('slope', 'png', 'raster', 10), tileSize: 256 },
+  },
+  layers: list,
+}, null, 1) + '\n');
+for (const font of ['Noto Sans Regular', 'Noto Sans Medium', 'Noto Sans Italic']) for (const range of ['0-255', '256-511', '8192-8447']) await save(`fonts/${encodeURIComponent(font)}/${range}.pbf`, `fonts/${font}/${range}.pbf`.replaceAll(' ', '%20'));
+await save('fonts/OFL.txt', 'fonts/OFL.txt');
+for (const f of ['light.json', 'light.png', 'light@2x.json', 'light@2x.png']) await save(`sprites/v4/${f}`, `sprites/${f}`);

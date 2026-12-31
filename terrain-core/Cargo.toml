@@ -6,6 +6,7 @@ members = [
     "crates/sfm-core",
     "crates/skyline",
     "crates/terrain",
+    "crates/tiles",
     "crates/monoplot",
     "crates/monoplot-cli",
     "crates/monoplot-wasm",
@@ -23,6 +24,7 @@ pmtiles-sync = { path = "crates/pmtiles-sync" }
 sfm-core = { path = "crates/sfm-core" }
 skyline = { path = "crates/skyline" }
 terrain = { path = "crates/terrain" }
+tiles = { path = "crates/tiles" }
 monoplot = { path = "crates/monoplot" }
 nalgebra = "0.33"
 rayon = "1.10"

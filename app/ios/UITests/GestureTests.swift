@@ -49,5 +49,21 @@ import XCTest
     let copy = app.buttons["copy"]; XCTAssert(copy.waitForExistence(timeout: 90)); copy.tap()
     XCTAssert(app.buttons["Copied"].waitForExistence(timeout: 5), copy.label)
   }
+  /// The map completes from local files alone, before and after a stay in the background.
+  func testOfflineMap() {
+    continueAfterFailure = false
+    let app = XCUIApplication(); app.launch(); app.buttons["Offline map"].tap()
+    let check = app.buttons["map_check"], report = app.staticTexts["map_report"]; XCTAssert(check.waitForExistence(timeout: 15)); sleep(3)
+    func run(_ times: Int) {
+      check.tap()
+      let done = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in report.exists && report.label.components(separatedBy: "places complete").count == times + 1 }, object: nil)
+      XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 130), .completed, report.exists ? report.label : "no report")
+    }
+    run(1); XCUIDevice.shared.press(.home); sleep(25); app.activate(); XCTAssert(check.waitForExistence(timeout: 10)); run(2)
+    let text = report.label, a = XCTAttachment(string: text); a.lifetime = .keepAlways; add(a); print("MAP \(text)")
+    XCTAssertEqual(text.components(separatedBy: "8 of 8 places").count, 3, text)
+    XCTAssertEqual(text.components(separatedBy: "internet requests 0").count, 3, text)
+    XCTAssert(text.contains("address kept"), text)
+  }
   private func add_(_ a: XCTAttachment) { add(a) }
 }

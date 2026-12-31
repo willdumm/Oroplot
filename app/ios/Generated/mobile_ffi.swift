@@ -497,6 +497,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
     typealias FfiType = Double
     typealias SwiftType = Double
@@ -507,6 +523,30 @@ fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
 
     public static func write(_ value: Double, into buf: inout [UInt8]) {
         writeDouble(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
     }
 }
 
@@ -763,6 +803,185 @@ public func FfiConverterTypeEngine_lower(_ value: Engine) -> UInt64 {
 
 
 
+
+
+/**
+ * Contours and slope shading for the map, on an address only this app knows. See `tiles::server`.
+ */
+public protocol TileServerProtocol: AnyObject, Sendable {
+    
+    func address()  -> String
+    
+    /**
+     * Call when the app goes to the background.
+     */
+    func pause() 
+    
+    /**
+     * Call when the app comes back. True if the address changed, so the map needs its style again.
+     */
+    func resume() throws  -> Bool
+    
+    func stats()  -> TileStats
+    
+}
+/**
+ * Contours and slope shading for the map, on an address only this app knows. See `tiles::server`.
+ */
+open class TileServer: TileServerProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mobile_ffi_fn_clone_tileserver(self.handle, $0) }
+    }
+    /**
+     * Starts serving from the elevation file `dem` (PMTiles).
+     */
+public convenience init(dem: String)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeEngineError_lift) {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_constructor_tileserver_new(
+        FfiConverterString.lower(dem),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mobile_ffi_fn_free_tileserver(handle, $0) }
+    }
+
+    
+
+    
+open func address() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_tileserver_address(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Call when the app goes to the background.
+     */
+open func pause()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_tileserver_pause(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Call when the app comes back. True if the address changed, so the map needs its style again.
+     */
+open func resume()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_tileserver_resume(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func stats() -> TileStats  {
+    return try!  FfiConverterTypeTileStats_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_tileserver_stats(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTileServer: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TileServer
+
+    public static func lift(_ handle: UInt64) throws -> TileServer {
+        return TileServer(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TileServer) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TileServer {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TileServer, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTileServer_lift(_ handle: UInt64) throws -> TileServer {
+    return try FfiConverterTypeTileServer.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTileServer_lower(_ value: TileServer) -> UInt64 {
+    return FfiConverterTypeTileServer.lower(value)
+}
+
+
+
+
 /**
  * One solve of a recording. `missing` must be 0, or the answer used incomplete terrain.
  */
@@ -867,6 +1086,72 @@ public func FfiConverterTypeBenchRow_lift(_ buf: RustBuffer) throws -> BenchRow 
 #endif
 public func FfiConverterTypeBenchRow_lower(_ value: BenchRow) -> RustBuffer {
     return FfiConverterTypeBenchRow.lower(value)
+}
+
+
+public struct TileStats: Equatable, Hashable {
+    public var tiles: UInt64
+    public var refused: UInt64
+    public var busyMs: Double
+    public var slowestMs: Double
+    public var starts: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tiles: UInt64, refused: UInt64, busyMs: Double, slowestMs: Double, starts: UInt64) {
+        self.tiles = tiles
+        self.refused = refused
+        self.busyMs = busyMs
+        self.slowestMs = slowestMs
+        self.starts = starts
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TileStats: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTileStats: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TileStats {
+        return
+            try TileStats(
+                tiles: FfiConverterUInt64.read(from: &buf), 
+                refused: FfiConverterUInt64.read(from: &buf), 
+                busyMs: FfiConverterDouble.read(from: &buf), 
+                slowestMs: FfiConverterDouble.read(from: &buf), 
+                starts: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TileStats, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.tiles, into: &buf)
+        FfiConverterUInt64.write(value.refused, into: &buf)
+        FfiConverterDouble.write(value.busyMs, into: &buf)
+        FfiConverterDouble.write(value.slowestMs, into: &buf)
+        FfiConverterUInt64.write(value.starts, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTileStats_lift(_ buf: RustBuffer) throws -> TileStats {
+    return try FfiConverterTypeTileStats.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTileStats_lower(_ value: TileStats) -> RustBuffer {
+    return FfiConverterTypeTileStats.lower(value)
 }
 
 
@@ -1123,7 +1408,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_ffi_checksum_method_engine_take_wanted() != 51545) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_ffi_checksum_method_tileserver_address() != 23244) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_ffi_checksum_method_tileserver_pause() != 8896) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_ffi_checksum_method_tileserver_resume() != 6033) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_ffi_checksum_method_tileserver_stats() != 6605) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_ffi_checksum_constructor_engine_new() != 49138) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_ffi_checksum_constructor_tileserver_new() != 38613) {
         return InitializationResult.apiChecksumMismatch
     }
 
