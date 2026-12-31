@@ -2,7 +2,7 @@
 
 Started 2026-12-30. What each has to show is in `plan.md`, section 10.
 
-## A. Offline map: works on a phone in airplane mode, long suspend still to test
+## A. Offline map: passed
 
 A 50 km square, read from the archives' indexes:
 
@@ -41,6 +41,8 @@ Its Check button visits eight places, on the iPhone 17 simulator (2026-12-31):
 
 **On the user's phone in airplane mode** (2026-12-31, `trial-4`): 8 of 8 places complete in 0.7-1.1 s each, 82 tiles made at
 26 ms each (slowest 70 ms), no tile errors, no requests to the internet, 211 MB in use, heat normal.
+After 36 minutes in the background the server was back in 1 ms at the same address, and again 8 of 8 places completed, in
+0.4-1.6 s each, with no errors and the same memory.
 
 **Downloading a region takes about 100 requests, not 2,921.** That is this region's number of tiles, which a download tile by
 tile would need one request each for. Read as byte ranges from the big archives, with ranges joined until 5% extra is read:
@@ -51,7 +53,7 @@ tile would need one request each for. Read as byte ranges from the big archives,
 | Terrain z13 | 400 | 11 |
 | Basemap z0-14 | 2,113 | 55 |
 
-To do, on a phone: suspend for minutes with the phone locked, battery.
+Not measured: battery use.
 
 ## B. The engine on a phone
 
