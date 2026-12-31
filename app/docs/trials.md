@@ -88,7 +88,19 @@ simulator, and on an iPhone 13 Pro through TestFlight (2026-12-30), where the us
   uploaded. First accepted upload: `trial-2`, 2026-12-30. Apple's cloud signs it, so no certificate is stored.
 - From April 2027 Apple takes only builds made with Xcode 27 or later; the cloud Mac now uses the iOS 26.5 SDK.
 
-To do: the gate in `plan.md`, section 9, on a phone.
+**The gate (`plan.md`, section 9), so far:**
+
+| Change | From edit to seen |
+|---|---|
+| Label, simulator | 0.05-0.5 s |
+| Label, the user's phone over WireGuard, away from home | 0.53 and 0.42 s |
+| Swift code, to the cloud simulator's pictures | about 15-20 min for the full run |
+| Swift code, to uploaded for TestFlight | 3 min 16 s, 7 min 17 s, 5 min 21 s (`trial-2` to `trial-4`), then Apple's processing, not measured |
+
+Four label changes were made on the phone's connection; it confirmed two, then its connection closed (cause not known).
+The times include the mobile connection's delay (44-100 ms there and back).
+
+To do: time a gesture change until it can be tried on the phone, and the user's decision, Swift or Expo.
 
 ## E. Sky masks: not in our photos
 
