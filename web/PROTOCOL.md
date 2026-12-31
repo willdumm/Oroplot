@@ -78,6 +78,19 @@ wins, and coarser zooms fill gaps. Each entry is:
   note}`. `table` = lens focal over the sensor width of a known phone camera
   (`monoplot/data/lens_sensors.json`), used when it agrees with the 35 mm
   equivalent within 6%; else the 35 mm equivalent (diagonal convention).
+- `photo_motion {width, height, maker_note?, acceleration?, taken?, taken_fraction?, taken_zone?,
+  gps_date?, gps_time?, gps_error_m?}` → `{down, gps_age_s, gps_error_m}`, each null when unknown:
+  what solves from motion take from a photo. `width`, `height`: the upright image. `maker_note`: its
+  bytes (Apple's holds the phone's acceleration), or `acceleration` as read from it. `taken…`: the EXIF
+  `DateTimeOriginal`, `SubSecTimeOriginal`, `OffsetTimeOriginal`; `gps_date`, `gps_time` (`[h, m, s]`)
+  the GPS stamps. `down`: in the image's camera axes (x right, y down, z forward).
+- `pair_track {photos: [shot, shot]}` → null without both fixes, else `{metres, error_m, range: [min,
+  max], limit}`: the distance between two photos by their GPS, plausible within `range`; `limit`:
+  the longest way possible in the time between, where GPS says more. A `shot` is what a photo's
+  metadata says: `{gps: {lon, lat}, alt, taken_s, model}` with `photo_motion`'s result; any may be null.
+- `pair_focals {photos: [{width, height, hfov_deg, lens}, …]}` → `[first, second]` for `pair_solve`.
+  `lens` as for `lens_focal`. One lens has the first's `hfov_deg` in both photos; the second's may be null.
+- `click_sigma {m_per_px}` → σ (m) of a point clicked on a map, for a control point's `map_sigma_m`.
 - A clip (a short video from a moving camera), one at a time, in this order:
   - `clip_start {}` → `null`: drops the last clip.
   - `clip_frame {width, height, grey: ArrayBuffer}` (grey transferred: 8-bit, row-major,
@@ -85,11 +98,12 @@ wins, and coarser zooms fill gaps. Each entry is:
     result, so that frames do not pile up.
   - `clip_solve {focal_px}` (at the frames' size) → the bundle adjustment's report
     (`{rms_px, frames, tracks_used, …}`). Ends the clip; may be repeated with another focal.
-  - `clip_register {lon, lat, alt?, gps_age?, radius?, duration, speed: [min, max], gravity?}` →
-    `{camera, solutions: [{cost, yaw, speed_m_s, offset_from_prior_m}, …]}`, best first.
+  - `clip_register {lon, lat, alt?, gps?, gps_age_s?, radius?, duration, speed: [min, max], gravity?}` →
+    `{camera, solutions: [{cost, yaw, speed_m_s, offset_from_prior_m}, …], verdict}`, best first.
     `camera` is that of the middle frame (index `frames >> 1`) at the frames' size.
-    `gps_age`: age of the GPS fix in s; `radius`: how far from the position to search, in m
-    (default 3000; the way moved in `gps_age` is added); `duration`: from the first to the last frame, in s;
+    `gps` (`{lon, lat}`), `gps_age_s`: the clip's own fix and its age, which counts only while
+    `lon`, `lat` are still that fix; `radius`: how far from the position to search, in m
+    (default 3000, also for 0; the way moved in the fix's age is added); `duration`: from the first to the last frame, in s;
     `speed` in m/s; `gravity`: "down" in the middle frame's camera axes (x right, y down,
     z forward); with it, the search over headings is the FFT one.
 - Two photos of one scene from different places, one pair at a time, in this order:
@@ -100,18 +114,31 @@ wins, and coarser zooms fill gaps. Each entry is:
   - `pair_solve {focal_px: [first, second]}` (each at its photo's size) → `{matches, used,
     rms_px}`. An error says why the pair cannot be used: too few matching features, no common
     camera movement, or taken from the same place. May be repeated with other focals.
-  - `pair_register {lon, lat, alt?, accuracy, second?, direction_accuracy?, distance: [min,
-    max], gravity?, altitude?}` → `{camera, solutions: [{cost, yaw, baseline_m,
-    offset_from_prior_m, …}, …]}`, best first. `lon`, `lat`: the first photo's position, off by
-    `accuracy` m (the search reaches four times that, 500 to 3000 m); `second`: `[lon, lat]` of
-    the second, the direction to it off by `direction_accuracy` degrees; `distance` between
-    them in m; `gravity`: `[first, second]`, each `null` or as in `clip_register`;
+  - `pair_register {lon, lat, alt?, altitude?, radius?, distance: [min, max], photos?: [shot, shot]}` →
+    `{camera, solutions: [{cost, yaw, baseline_m, offset_from_prior_m, …}, …], verdict}`, best
+    first. `lon`, `lat`: where the first photo is taken to be from; its error is the fix's while it is
+    still that photo's fix, else 100 m, and the search reaches four times that (at least `radius`,
+    500 to 3000 m). The direction to the second photo comes from the `photos`' fixes (`shot` as for
+    `pair_track`) if they are further apart than their errors. `distance` between them in m;
     `altitude`: as in `solve` ("ground" holds the cameras near standing height).
-- `solve {prior, skyline, control, yaw_search_deg}` → `{camera, misfit_px,
+  - Both registrations' `verdict` is `{low, code}`: `ok`, or with `low` true `rival_heading` (`yaw`: a
+    heading that fits almost as well), `poor_fit`, or `range_end` (the speed or distance is at an end
+    of its range, so the terrain did not determine it).
+- `solve {prior, skyline_rows, control, yaw_search_deg}` → `{camera, verdict, misfit_px,
   inliers, ms}`
   - `prior`: a Camera JSON whose `alt` may be `null` (= ground + 1.6 m) and
     whose `yaw` may be `null` (= unknown heading: search the full 360°).
-  - `skyline`: `[[x, y], …]` points (e.g. every 4th detected column).
+  - `skyline_rows`: the skyline's row per column as from `detect`, less what the user erased. With
+    fewer than 20 points in it (it uses every 4th column), fewer than 3 control points and no ridges,
+    the error is "too little skyline to solve". In its place, `skyline`: chosen points `[[x, y], …]`;
+    a column's middle is at x + 0.5.
+  - `refine` (optional): the prior was set by hand, so search 5° around its heading and pitch on the
+    ground, and for its position only with 3 or more control points or ridges. Search arguments
+    that are given take precedence.
+  - `verdict`: `{low, code}`, whether to trust the result: `ok`, or with `low` true `ridges_off`
+    (`ridges`: indices of hints that miss their stroke, usually the wrong ridge), `ridges_unsettled`,
+    `points_missed` (`points`: `[{index, px, sigma_px}]` far beyond their σ, `px` null behind the
+    camera) or `loose` (misfit over 8 px, or under half the points kept). The wording is the app's.
   - `control`: `[{px: [x, y], lon, lat, alt: number|null, map_sigma_m?, map_ellipse?}]` (may be
     empty; a null `alt` means on the ground). `map_sigma_m` (optional, default 0 = exact) is the
     σ (m, per horizontal axis) of the map position; the page derives it from the zoom of the

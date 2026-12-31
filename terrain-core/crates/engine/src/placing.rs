@@ -1,10 +1,19 @@
 //! The last step of a solve from motion: its camera model placed on the terrain.
 
 use crate::ops::{CameraJson, Res};
+use crate::verdict;
 use serde_json::{json, Value};
 use sfm_core::register::{self, Model, Resume, Step};
 use std::sync::Arc;
 use terrain::Terrain;
+
+/// What sets a scene's scale: a number of the solutions, plausible within a range.
+pub struct Scale {
+    pub key: &'static str,
+    pub range: (f64, f64),
+    /// Highest cost of a solution to trust.
+    pub cost_max: f64,
+}
 
 /// Placing a solved model, over the attempts it takes while terrain arrives.
 #[derive(Default)]
@@ -16,7 +25,8 @@ pub struct Placing {
 impl Placing {
     /// One attempt to register `model` to `terrain`; `missing` says whether the attempt has
     /// lacked tiles. If it has, the caller loads them and tries again. Returns the camera of
-    /// the image `frame` and the solutions. `key` tells one registration from another.
+    /// the image `frame`, the solutions and the verdict. `key` tells one registration from another.
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         &mut self,
         model: &Model,
@@ -24,6 +34,7 @@ impl Placing {
         options: register::Options,
         frame: &str,
         key: &str,
+        scale: Scale,
         missing: &(dyn Fn() -> bool + Sync),
     ) -> Res<Value> {
         let options = register::Options {
@@ -92,6 +103,7 @@ impl Placing {
                 })
             })
             .collect();
-        Ok(json!({ "camera": camera, "solutions": solutions }))
+        let verdict = verdict::of_motion(&solutions, scale.key, scale.range, scale.cost_max);
+        Ok(json!({ "camera": camera, "solutions": solutions, "verdict": verdict }))
     }
 }

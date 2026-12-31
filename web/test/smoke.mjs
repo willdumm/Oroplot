@@ -3,6 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { Runner, PMTILES_URL } from '../dist/engine.js';
+import { clickSigma, hfovFrom35mm } from '../dist/geo.js';
 
 const wasm = await readFile(new URL('../dist/pkg/monoplot_wasm_bg.wasm', import.meta.url));
 const log = (...a) => console.log(...a);
@@ -50,6 +51,7 @@ async function gornergrat(label, runner, { blind = true } = {}) {
   const skyline = render.skyline.map((y, x) => (y === null ? null : [x + 0.5, y])).filter((p, x) => p && x % 4 === 0);
   const prior = { ...camera, alt: null, yaw: camera.yaw + 15, pitch: camera.pitch + 2 };
   const solve = await runner.handle('solve', { prior, skyline, control: [], yaw_search_deg: 25 }, progress);
+  assert.deepEqual(solve.verdict, { low: false, code: 'ok' });
   const dyaw = wrap(solve.camera.yaw - camera.yaw);
   const dpitch = solve.camera.pitch - camera.pitch;
   log(`[${label}] solve: yaw error ${dyaw.toFixed(3)}, pitch error ${dpitch.toFixed(3)}, misfit ${solve.misfit_px?.toFixed(2)} px,`
@@ -123,6 +125,21 @@ assert.equal(lens.source, 'table');
 assert.ok(Math.abs(lens.focal_px - (4.15 / 4.89) * 1024) < 1e-6);
 assert.equal(await runner.handle('lens_focal', { width: 1024, height: 768 }), null);
 
+// The page's own copies of two formulas agree with the engine.
+const f35 = { f35: 26, frame_w: 4032, frame_h: 3024 };
+const equivalent = await runner.handle('lens_focal', { width: 576, height: 1024, ...f35 });
+assert.ok(Math.abs(equivalent.hfov_deg - hfovFrom35mm(f35.f35, 576, 1024, f35.frame_w, f35.frame_h)) < 1e-9);
+assert.ok(Math.abs(await runner.handle('click_sigma', { m_per_px: 2.5 }) - clickSigma(2.5)) < 1e-9);
+
+// The other calculations, with what the page sends for photos that say nothing.
+const silent = { gps: null, alt: null, taken_s: null, model: null, down: null, gps_age_s: null, gps_error_m: null };
+const noTags = { maker_note: null, taken: null, taken_fraction: null, taken_zone: null, gps_date: null, gps_time: null, gps_error_m: null };
+assert.deepEqual(await runner.handle('photo_motion', { width: 4032, height: 3024, ...noTags }), { down: null, gps_age_s: null, gps_error_m: null });
+assert.equal(await runner.handle('pair_track', { photos: [silent, silent] }), null);
+const plain = { width: 1600, height: 1200, hfov_deg: 90, lens: { lens_model: null, focal_mm: null, f35: null, digital_zoom: null, frame_w: null, frame_h: null } };
+assert.deepEqual((await runner.handle('pair_focals', { photos: [plain, { ...plain, hfov_deg: null }] })).map(Math.round), [800, 800]);
+
+await assert.rejects(runner.handle('solve', { prior, skyline_rows: new Array(1024).fill(null), control: [] }), /too little skyline/);
 await assert.rejects(runner.handle('nope'), /unknown op/);
 await assert.rejects(runner.handle('render', { camera: { lon: 1 } }), /bad arguments/);
 

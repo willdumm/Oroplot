@@ -62,9 +62,9 @@ What the current code means for this:
 - `PmtilesSource::open(path)` already reads local archives synchronously. With downloaded
   regions the phone doesn't need the browser's miss, fetch and rerun loop. Online use does.
 - `pmtiles-sync` can also write archives, so the app can cut its own regions (section 5).
-- Some of the solving logic lives in `web/static/*.js`, not Rust: search defaults, ridge and
-  skyline arguments, second-photo focal lengths, Live Photo metadata, warnings about doubtful
-  results. Move it to Rust **before** writing Swift, or it will be written three times.
+- The solving logic that lived in `web/static/*.js` is in the engine since 2026-12-31: search
+  defaults, skyline sampling, second-photo focal lengths, Live Photo metadata, and whether to trust
+  a result. The engine gives that verdict as a code and numbers; the wording stays with each app.
 - Use typed UniFFI records for new code. Keep the JSON ops as they are to begin with. Pixels
   and tiles cross as bytes or file paths, never JSON.
 

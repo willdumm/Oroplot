@@ -1,8 +1,7 @@
 // Monoplot front-end: wires the photo, terrain and map panes, the sidebar and the engine worker together.
 import { Engine, IS_MOCK } from './client.js';
 import { greyAt, loadPhoto, photoOf, readExif } from './photo.js';
-import { isClip, openClip, decodeClip, readStillExtras } from './clip.js';
-import { fixError, gpsTrack } from './pair.js';
+import { isClip, openClip, decodeClip, readMotionTags } from './clip.js';
 import { MapView } from './mapview.js';
 import { paintOverlay, hitTest, hitRidge } from './overlay.js';
 import { SourcesPanel } from './sources.js';
@@ -28,7 +27,7 @@ let T3 = null; // 3D terrain view (terrainui.js), created at the end of this fil
 
 const S = {
   photo: null,
-  // The clip whose middle frame is the photo: {duration, frames, tracked, down, gpsAge, gps, focal, busy}.
+  // The clip whose middle frame is the photo: {duration, frames, tracked, down, gps_age_s, gps, focal, busy}.
   clip: null,
   // A second photo of the scene: {ready, sizes, extras, exif (each of both photos), hfov, track, focal}.
   pair: null,
@@ -661,8 +660,8 @@ async function onClip(file, still) {
       onPicture: async (canvas) => {
         const photo = photoOf(canvas);
         const [exif, extras] = still
-          ? await Promise.all([readExif(still, photo.W, photo.H), readStillExtras(still, photo.W, photo.H)])
-          : [await readExif(null, photo.W, photo.H), { down: null, gpsAge: null }];
+          ? await Promise.all([readExif(still, photo.W, photo.H), stillMotion(still, photo.W, photo.H)])
+          : [await readExif(null, photo.W, photo.H), { down: null, gps_age_s: null }];
         if (stale()) throw new Error('stopped');
         if (!exif.gps && video.gps) { exif.gps = { lon: video.gps.lon, lat: video.gps.lat }; exif.alt = video.gps.alt; }
         clip = { duration: video.duration, frames: n, tracked: false, focal: null, gps: exif.gps, ...extras };
@@ -704,22 +703,21 @@ $('clipBtn').addEventListener('click', () => {
       if (clip.focal !== focal) { clip.focal = null; await call('clip_solve', { focal_px: focal }); clip.focal = focal; }
     },
     register: (opts) => call('clip_register', {
-      // The fix's age counts only while the start is still the fix.
-      lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, gps_age: atFix(clip.gps) ? clamp(Math.abs(clip.gpsAge ?? 0), 0, 60) : 0,
-      radius: Number($('locMode').value) || null, duration: clip.duration, speed, gravity: clip.down,
+      lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, gps: clip.gps, gps_age_s: clip.gps_age_s,
+      radius: Number($('locMode').value), duration: clip.duration, speed, gravity: clip.down,
     }, opts),
     scale: { name: 'Speed', unit: 'm/s', range: speed, of: (s) => s.speed_m_s },
   });
 });
 const focalFor = (hfov, width) => width / 2 / Math.tan((hfov * Math.PI) / 360);
-/** Whether the starting position is still this GPS fix. */
-const atFix = (gps) => !!gps && S.prior.lon === gps.lon && S.prior.lat === gps.lat;
+/** What a photo's metadata says about how it was taken: {down, gps_age_s, gps_error_m}. */
+const stillMotion = async (file, width, height) => call('photo_motion', { width, height, ...await readMotionTags(file) });
 /**
  * Runs a solve from motion and shows its camera. `what` names its input; `solve` works out the
  * camera's movement and `register` places it on the terrain; `scale` is the quantity whose
- * range sets the scene's scale; `costMax` is the highest cost of a solution to trust.
+ * range sets the scene's scale.
  */
-async function solveFromMotion({ what, advice, solve, register, scale, costMax = Infinity }) {
+async function solveFromMotion({ what, advice, solve, register, scale }) {
   const { photo } = S, { W, H } = photo, t0 = performance.now(), prog = $('progress');
   cancelAll();
   S.solving = true; syncUI();
@@ -733,7 +731,7 @@ async function solveFromMotion({ what, advice, solve, register, scale, costMax =
     S.model = null;
     S.camera = { ...r.camera, width: W, height: H };
     S.tune = { yaw: 0, pitch: 0, roll: 0, fov: 0, alt: 0, e: 0, n: 0 };
-    showMotionResult(r, what, scale, costMax, performance.now() - t0);
+    showMotionResult(r, what, scale, performance.now() - t0);
     map?.setSolved(S.camera); T3?.poseChanged(currentCamera());
     $('showModel').checked = true; hideUnusedSkyline(); T3?.refresh();
     scheduleRefresh({ render: true, project: true }, 0);
@@ -741,7 +739,7 @@ async function solveFromMotion({ what, advice, solve, register, scale, costMax =
     if (S.photo === photo) notify(`The ${what} could not be solved: ${e.message}. ${advice}`, 'error');
   } finally { S.solving = false; prog.hidden = true; syncUI(); }
 }
-function showMotionResult(r, what, { name, unit, range, of }, costMax, ms) {
+function showMotionResult(r, what, { name, unit, of }, ms) {
   const c = S.camera, best = r.solutions[0], found = `${fmt(of(best), 0)} ${unit}`;
   fillKv($('resultKv'), [
     ['Position', `${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}`],
@@ -755,13 +753,14 @@ function showMotionResult(r, what, { name, unit, range, of }, costMax, ms) {
     ['Time', `${(ms / 1000).toFixed(1)} s`],
   ]);
   buildTune();
-  // At an end of the range the scale was held by the range, not found from the terrain.
-  const atEnd = of(best) < range[0] * 1.02 || of(best) > range[1] * 0.98;
-  const rival = r.solutions.find((s) => Math.abs(wrap180(s.yaw - best.yaw)) > 15 && s.cost < 1.3 * best.cost);
-  const poor = best.cost > costMax, low = atEnd || poor || !!rival;
-  notify(rival ? `Low confidence: heading ${fmt(rival.yaw, 0)}° fits almost as well as ${fmt(best.yaw, 0)}°. Check the overlay, the view angle and the position.`
-    : poor ? 'Low confidence: the scene fits the terrain poorly. Check the overlay, the view angle and the position.'
-    : atEnd ? `Low confidence: the solution's ${name.toLowerCase()} (${found}) is at the end of the range. Check the overlay, or widen the range and solve again.` : '', 'warn');
+  const { low, code, yaw } = r.verdict;
+  notify({
+    ok: '',
+    rival_heading: `Low confidence: heading ${fmt(yaw, 0)}° fits almost as well as ${fmt(best.yaw, 0)}°. Check the overlay, the view angle and the position.`,
+    poor_fit: 'Low confidence: the scene fits the terrain poorly. Check the overlay, the view angle and the position.',
+    // Held by the range, not found from the terrain.
+    range_end: `Low confidence: the solution's ${name.toLowerCase()} (${found}) is at the end of the range. Check the overlay, or widen the range and solve again.`,
+  }[code], 'warn');
   S.result = { low, text: `${low ? 'Low confidence' : `Solved from the ${what}`} · ${found} · heading ${fmt(c.yaw, 0)}°` };
   syncUI();
 }
@@ -769,10 +768,6 @@ function showMotionResult(r, what, { name, unit, range, of }, costMax, ms) {
 // ---------- a second photo ----------
 /** Longest side (px) at which the photos are matched (the engine's pair::MATCH_SIZE). */
 const MATCH_SIZE = 1600;
-/** Taken as the error (m) of a place set by hand. */
-const PLACED_ERROR = 100;
-/** A pair's registration cost from which it is not to be trusted: right ones were below 66. */
-const PAIR_COST_MAX = 70;
 
 /** Finds the features of the open photo and of this one, for a solve from both. */
 async function onSecondPhoto(file) {
@@ -784,7 +779,7 @@ async function onSecondPhoto(file) {
     const other = await loadPhoto(file);
     if (stale()) return;
     $('pairInfo').textContent = 'finding features…';
-    const extras = await Promise.all([photo, other].map((p) => readStillExtras(p.file, p.W, p.H)));
+    const motion = await Promise.all([photo, other].map((p) => stillMotion(p.file, p.W, p.H)));
     if (stale()) return;
     await call('pair_start');
     const sizes = [];
@@ -796,14 +791,16 @@ async function onSecondPhoto(file) {
     }
     other.full.close?.(); // a large bitmap that is not needed again
     const lens = await call('lens_focal', { width: other.W, height: other.H, ...other.exif.lens }).catch(() => null);
+    // What the engine takes from the photos' metadata.
+    const shots = [photo, other].map(({ exif }, i) => ({ gps: exif.gps, alt: exif.alt, taken_s: exif.date && exif.date / 1000, model: exif.model, ...motion[i] }));
+    const track = await call('pair_track', { photos: shots });
     if (stale()) return;
-    Object.assign(pair, { ready: true, sizes, extras, exif: [photo.exif, other.exif], hfov: lens?.hfov_deg ?? other.exif.hfov ?? null });
+    Object.assign(pair, { ready: true, sizes, shots, lenses: [photo.exif.lens, other.exif.lens], hfov: lens?.hfov_deg ?? other.exif.hfov ?? null });
     const thumb = $('pairThumb');
     thumb.width = other.W; thumb.height = other.H; thumb.getContext('2d').drawImage(other.work, 0, 0);
-    const track = pair.track = gpsTrack(pair.exif, pair.extras);
     $('distMin').value = track ? track.range[0] : ''; $('distMax').value = track ? track.range[1] : '';
     $('distHint').textContent = track
-      ? `Between the places where the photos were taken: ${fmt(track.metres, 0)} m by their GPS, ${track.limit ? `but the time between them allows ${fmt(track.limit, 0)} m at most` : `give or take ${fmt(track.error, 0)} m`}. It sets the scale of the scene.`
+      ? `Between the places where the photos were taken: ${fmt(track.metres, 0)} m by their GPS, ${track.limit ? `but the time between them allows ${fmt(track.limit, 0)} m at most` : `give or take ${fmt(track.error_m, 0)} m`}. It sets the scale of the scene.`
       : 'Between the places where the photos were taken; it sets the scale of the scene. The photos do not both have GPS, so give a range.';
     $('pairInfo').textContent = file.name;
   } catch (e) {
@@ -812,13 +809,6 @@ async function onSecondPhoto(file) {
     notify(`The second photo could not be used: ${e.message}`, 'error');
   }
   syncUI();
-}
-/** Each photo's focal length (px) at the size it was matched at. */
-function pairFocals({ exif: [a, b], sizes: [[wa, ha], [wb, hb]], hfov }) {
-  const fa = focalFor(S.hfov, wa);
-  // The same lens: also when the view angle was set by hand.
-  const same = ['lens_model', 'focal_mm', 'f35', 'digital_zoom'].every((k) => a.lens[k] === b.lens[k]);
-  return [fa, same || !hfov ? (fa * Math.max(wb, hb)) / Math.max(wa, ha) : focalFor(hfov, wb)];
 }
 $('pairInput').addEventListener('change', (e) => { onSecondPhoto(e.target.files[0]); e.target.value = ''; });
 $('pairBtn').addEventListener('click', () => {
@@ -830,26 +820,15 @@ $('pairBtn').addEventListener('click', () => {
     what: 'photo pair',
     advice: 'Check that both photos show the same scene from different places, and check the position, the view angle and the distance.',
     solve: async () => {
-      const focal = pairFocals(pair);
+      const { sizes, lenses } = pair;
+      const focal = await call('pair_focals', { photos: sizes.map(([width, height], i) => ({ width, height, hfov_deg: [S.hfov, pair.hfov][i], lens: lenses[i] })) });
       if (String(pair.focal) !== String(focal)) { pair.focal = null; await call('pair_solve', { focal_px: focal }); pair.focal = focal; }
     },
-    register: (opts) => {
-      const { track, extras, exif: [a] } = pair, { lon, lat } = S.prior;
-      // The way to the second photo counts from the start, wherever that was moved to; one
-      // that GPS cannot tell from none gives no direction.
-      const known = !!track?.known;
-      const [east, north] = track?.step ?? [0, 0];
-      return call('pair_register', {
-        lon, lat, alt: S.alt, altitude: $('altMode').value,
-        // The search reaches four times this far.
-        accuracy: Math.max(atFix(a.gps) ? fixError(extras[0]) : PLACED_ERROR, Number($('locMode').value) / 4),
-        second: known ? offsetEN(lon, lat, east, north) : null,
-        direction_accuracy: known ? (Math.atan(track.error / track.metres) * 180) / Math.PI : 0,
-        distance, gravity: extras.map((x) => x.down),
-      }, opts);
-    },
+    register: (opts) => call('pair_register', {
+      lon: S.prior.lon, lat: S.prior.lat, alt: S.alt, altitude: $('altMode').value,
+      radius: Number($('locMode').value), distance, photos: pair.shots,
+    }, opts),
     scale: { name: 'Distance', unit: 'm', range: distance, of: (s) => s.baseline_m },
-    costMax: PAIR_COST_MAX,
   });
 });
 // Cleared after use, so that the same file can be opened again.
@@ -938,26 +917,13 @@ const controlArgs = () => S.control.map((c) => ({ px: c.px, lon: c.lon, lat: c.l
 function ridgeArgs() {
   const cam = currentCamera();
   if (!S.ridgeHints.length || !cam) return {};
-  const { W, H } = S.photo;
-  return {
-    ridges: S.ridgeHints.map((h) => ({ ridge: h.ridge, stroke: h.stroke })),
-    ridge_camera: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
-  };
+  return { ridges: S.ridgeHints.map((h) => ({ ridge: h.ridge, stroke: h.stroke })), ridge_camera: cam };
 }
-/** Every fourth column of the skyline; a column's middle is half a pixel from its left edge. */
-function skylinePoints() {
-  const pts = [];
-  for (let x = 0; x < S.rows.length; x += 4) if (S.rows[x] != null) pts.push([x + 0.5, S.rows[x]]);
-  return pts;
-}
+const tooLittleSkyline = (e) => /too little skyline/.test(e.message);
 
 $('solveBtn').addEventListener('click', async () => {
   if (!S.prior || !S.rows || S.solving) return;
   cancelAll(); restoreSkyline();
-  const skyline = skylinePoints();
-  if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) {
-    notify('There is too little skyline left to solve. Re-detect or restore erased columns.', 'warn'); return;
-  }
   const { W, H } = S.photo, photo = S.photo;
   S.solving = true; syncUI();
   const prior = {
@@ -969,9 +935,9 @@ $('solveBtn').addEventListener('click', async () => {
   prog.textContent = radius ? 'Searching the camera location (this takes a while)…' : $('altMode').value === 'search' ? 'Searching the camera height (this takes a while)…' : 'Starting solve…';
   try {
     const r = await call('solve', {
-      prior, skyline, gps: S.gps,
+      prior, skyline_rows: S.rows, gps: S.gps,
       control: controlArgs(), ...ridgeArgs(),
-      yaw_search_deg: S.yawUnknown ? 180 : Number($('searchRange').value),
+      yaw_search_deg: Number($('searchRange').value),
       altitude: $('altMode').value, location_radius_m: radius,
     }, { onProgress: (m) => { prog.textContent = m; } });
     if (S.photo !== photo) return; // another photo was opened meanwhile
@@ -984,7 +950,8 @@ $('solveBtn').addEventListener('click', async () => {
     scheduleRefresh({ render: true, project: true }, 0);
   } catch (e) {
     const msg = String(e.message || e);
-    if (/coverage|outside|elevation|dem|tile/i.test(msg)) {
+    if (tooLittleSkyline(e)) notify('There is too little skyline left to solve. Re-detect or restore erased columns.', 'warn');
+    else if (/coverage|outside|elevation|dem|tile/i.test(msg)) {
       notify(`No terrain data for this location (${msg}). Move the camera marker to an area covered by the terrain data.`, 'error');
     } else {
       notify(`Alignment failed: ${msg}. Try correcting the camera position, setting the heading, erasing trees and clouds from the skyline, or adding control points.`, 'error');
@@ -1011,26 +978,15 @@ function showResult(r) {
     ['Time', r.ms != null ? `${(r.ms / 1000).toFixed(1)} s solving, ${((r.fetch_ms || 0) / 1000).toFixed(1)} s fetching terrain` : '-'],
   ]);
   buildTune();
-  let low = true;
-  const frac = r.inliers == null || !S.control.length ? 1 : r.inliers / S.control.length;
-  // A point missed by many times the error its click and map σ allow: the pose (often a
-  // wrong place found by the search) disagrees with it, or the point itself is wrong.
-  // px is null when the point is behind the camera.
-  const bad = (r.point_misfits || []).map((m, i) => ({ ...m, i })).filter(m => m.px == null || (m.px > 5 * m.sigma_px && m.px > 10));
-  // A ridge that does not reach its stroke at the solution: usually the wrong ridgeline was dragged.
-  const badRidges = (r.ridge_fits?.hints || []).map((h, i) => ({ ...h, i })).filter(h => h.paired < 3 || h.rms_px > 25);
-  if (badRidges.length) {
-    notify(`Low confidence: ridge ${badRidges.map(h => `R${h.i + 1}`).join(', ')} does not fit the edge you traced. It may be a different ridge: delete it and solve again, or match another line.`, 'warn');
-  } else if (r.ridge_fits && !r.ridge_fits.converged) {
-    notify('Low confidence: the ridge pairing did not settle; this is the best pose it passed through. Check the overlay, then solve again from here or add another ridge.', 'warn');
-  } else if (bad.length) {
-    const list = bad.map(m => `point ${m.i + 1} by ${m.px == null ? 'a lot (it is behind the camera)' : `${fmt(m.px, 0)} px`}, against a σ of ${fmt(m.sigma_px, 0)} px`).join('; ');
-    notify(`Low confidence: the solution misses ${list}. The search may have found the wrong place, or the point's map location or pixel is off. Check the points, narrow the search radius, or add a point further away.`, 'warn');
-  } else if (r.misfit_px > 8 || frac < 0.5) {
-    notify(`Low confidence: the model skyline only loosely matches (misfit ${fmt(r.misfit_px, 1)} px${S.control.length ? `, ${r.inliers} of ${S.control.length} control points kept` : ''}). Check the overlay, fix the skyline or location and solve again, or adjust it by hand.`, 'warn');
-  } else {
-    low = false; notify('');
-  }
+  const { low, code, ridges = [], points = [] } = r.verdict;
+  const missed = points.map((m) => `point ${m.index + 1} by ${m.px == null ? 'a lot (it is behind the camera)' : `${fmt(m.px, 0)} px`}, against a σ of ${fmt(m.sigma_px, 0)} px`).join('; ');
+  notify({
+    ok: '',
+    ridges_off: `Low confidence: ridge ${ridges.map((i) => `R${i + 1}`).join(', ')} does not fit the edge you traced. It may be a different ridge: delete it and solve again, or match another line.`,
+    ridges_unsettled: 'Low confidence: the ridge pairing did not settle; this is the best pose it passed through. Check the overlay, then solve again from here or add another ridge.',
+    points_missed: `Low confidence: the solution misses ${missed}. The search may have found the wrong place, or the point's map location or pixel is off. Check the points, narrow the search radius, or add a point further away.`,
+    loose: `Low confidence: the model skyline only loosely matches (misfit ${fmt(r.misfit_px, 1)} px${S.control.length ? `, ${r.inliers} of ${S.control.length} control points kept` : ''}). Check the overlay, fix the skyline or location and solve again, or adjust it by hand.`,
+  }[code], 'warn');
   S.result = { low, text: `${low ? 'Low confidence' : 'Solved'} · ${S.control.length ? 'points' : 'misfit'} ${fmt(r.misfit_px, 1)} px${S.control.length ? ' off' : ''} · heading ${fmt(c.yaw, 0)}°` };
   syncUI();
 }
@@ -1143,20 +1099,13 @@ function resetPose() {
 /** Re-run the solver with the current pose as the prior and a narrow search. */
 async function resolveHere() {
   if (!S.camera || !S.rows || S.solving) return;
-  const skyline = skylinePoints();
-  if (skyline.length < 20 && S.control.length < 3 && !S.ridgeHints.length) { notify('There is too little skyline left to solve.', 'warn'); return; }
   cancelAll(); restoreSkyline();
   const cam = currentCamera(), { W, H } = S.photo, photo = S.photo;
   S.solving = true; syncUI();
   const prog = $('progress'); prog.hidden = false; prog.textContent = 'Refining from the current pose…';
   try {
     const r = await call('solve', {
-      prior: { lon: cam.lon, lat: cam.lat, alt: cam.alt, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, hfov_deg: cam.hfov_deg, width: W, height: H },
-      skyline, control: controlArgs(), ...ridgeArgs(),
-      yaw_search_deg: 5, pitch_search_deg: 5, altitude: 'ground',
-      // Fewer points would search for the position away from the pose set by hand; ridge
-      // hints are solved by the point solver.
-      solver: S.control.length >= 3 || S.ridgeHints.length ? 'auto' : 'classic',
+      prior: cam, skyline_rows: S.rows, control: controlArgs(), ...ridgeArgs(), refine: true,
     }, { onProgress: (m) => { prog.textContent = m; } });
     if (S.photo !== photo) return;
     S.model = null;
@@ -1165,7 +1114,9 @@ async function resolveHere() {
     showResult(r);
     poseUpdated(true);
     scheduleRefresh({ render: true, project: true }, 0);
-  } catch (e) { notify(`Refining failed: ${e.message}`, 'error'); }
+  } catch (e) {
+    if (tooLittleSkyline(e)) notify('There is too little skyline left to solve.', 'warn'); else notify(`Refining failed: ${e.message}`, 'error');
+  }
   finally { S.solving = false; prog.hidden = true; syncUI(); }
 }
 $('resolveBtn').addEventListener('click', resolveHere);

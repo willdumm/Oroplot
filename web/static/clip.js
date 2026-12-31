@@ -247,48 +247,15 @@ export async function decodeClip(clip, { onFrame, onPicture }) {
 }
 
 // ---------- the still's metadata ----------
-/** Acceleration vector (g; device axes) from an Apple maker note, or null. */
-export function appleAcceleration(note) {
-  const v = new DataView(note.buffer, note.byteOffset, note.byteLength);
-  if (v.byteLength < 16 || tag(v, 0) !== 'Appl') return null;
-  const little = tag(v, 12).startsWith('II');
-  for (let i = 0, n = v.getUint16(14, little); i < n && 28 + 12 * i <= v.byteLength; i++) {
-    const o = 16 + 12 * i;
-    if (v.getUint16(o, little) !== 8 || v.getUint16(o + 2, little) !== 10 || v.getUint32(o + 4, little) !== 3) continue;
-    const at = v.getUint32(o + 8, little);
-    if (at + 24 > v.byteLength) return null;
-    const a = [0, 8, 16].map((d) => v.getInt32(at + d, little) / v.getInt32(at + d + 4, little));
-    return a.every(Number.isFinite) ? a : null;
-  }
-  return null;
-}
-
-/**
- * "Down" in the camera axes (x right, y down, z forward) of an upright image from the phone's
- * acceleration vector (x right, y to the top, z out of the screen). Of the four ways to hold
- * the phone, the one with gravity most nearly down the image is the one it was shown in.
- */
-export function cameraDown([ax, ay, az], width, height) {
-  const turns = [[-ay, -ax], [ax, -ay], [ay, ax], [-ax, ay]]; // landscape, portrait, and both upside down
-  const best = turns.reduce((b, t, i) => (t[1] > turns[b][1] ? i : b), 0);
-  if ((best % 2 === 0) !== width > height) return null; // not the way the image is stored
-  return [...turns[best], -az];
-}
-
-/** Seconds since the epoch of EXIF's "YYYY:MM:DD HH:MM:SS" with a zone like "-08:00". */
-const exifTime = (s, zone) => Date.parse(`${s.slice(0, 10).replace(/:/g, '-')}T${s.slice(11, 19)}${zone}`) / 1000;
-
-/** What solves from motion take from a photo besides the usual EXIF: {down, gpsAge (s), gpsError (m)} (each may be null). */
-export async function readStillExtras(file, width, height) {
+/** The tags of a photo that say how it was taken, as the engine's `photo_motion` op takes them. */
+export async function readMotionTags(file) {
   const t = await parse(file, { tiff: true, exif: true, gps: true, makerNote: true, reviveValues: false, translateValues: false, mergeOutput: true }).catch(() => null) ?? {};
-  const a = t.makerNote instanceof Uint8Array ? appleAcceleration(t.makerNote) : null;
-  let gpsAge = null;
-  if (t.DateTimeOriginal && t.OffsetTimeOriginal && t.GPSDateStamp && t.GPSTimeStamp) {
-    const shot = exifTime(t.DateTimeOriginal, t.OffsetTimeOriginal) + Number(`0.${t.SubSecTimeOriginal ?? 0}`);
-    const [h, m, s] = Array.from(typeof t.GPSTimeStamp === 'string' ? t.GPSTimeStamp.split(':') : t.GPSTimeStamp, Number);
-    const age = shot - (exifTime(`${t.GPSDateStamp} 00:00:00`, 'Z') + 3600 * h + 60 * m + s);
-    if (Number.isFinite(age)) gpsAge = age;
-  }
-  const gpsError = Number.isFinite(t.GPSHPositioningError) ? t.GPSHPositioningError : null;
-  return { down: a && cameraDown(a, width, height), gpsAge, gpsError };
+  const text = (v) => (v == null ? null : String(v));
+  const time = typeof t.GPSTimeStamp === 'string' ? t.GPSTimeStamp.split(':') : t.GPSTimeStamp;
+  return {
+    maker_note: t.makerNote instanceof Uint8Array ? Array.from(t.makerNote) : null,
+    taken: text(t.DateTimeOriginal), taken_fraction: text(t.SubSecTimeOriginal), taken_zone: text(t.OffsetTimeOriginal),
+    gps_date: text(t.GPSDateStamp), gps_time: time?.length === 3 ? Array.from(time, Number) : null,
+    gps_error_m: Number.isFinite(t.GPSHPositioningError) ? t.GPSHPositioningError : null,
+  };
 }

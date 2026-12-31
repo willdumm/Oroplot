@@ -2,7 +2,10 @@
 
 use crate::clip::Clip;
 use crate::pair::Pair;
+use crate::photo::photo_motion;
+use crate::shots::{pair_focals, pair_track};
 use crate::store::{StoreSource, TilePool, TileStore};
+use crate::verdict::{self, Fit};
 use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
 use monoplot::altitude::{AltitudeOptions, GpsPrior, HEIGHT_LADDER_M};
 use monoplot::ctrl::{self, HeightMode};
@@ -47,6 +50,18 @@ const PREFETCH_NEAR_M: f64 = 8_000.0;
 const PREFETCH_GROUND_MARGIN_M: f64 = 1_200.0;
 const PREFETCH_GROUND_STEP_M: f64 = 100.0;
 const PREFETCH_GROUND_TILES: usize = 200;
+/// Every how many columns of a detected skyline a solve uses, and how many of those it needs
+/// when nothing else places the camera.
+const SKYLINE_STEP: usize = 4;
+const MIN_SKYLINE_POINTS: usize = 20;
+/// Control points that place a camera without a skyline.
+const ENOUGH_CONTROL: usize = 3;
+/// Half-width (degrees) of the heading and pitch searches around a pose set by hand.
+const REFINE_SEARCH_DEG: f64 = 5.0;
+/// Screen pixels of error in a click on a map feature (aim and identification), and the base
+/// map's own error (m).
+const CLICK_PX: f64 = 4.0;
+const MAP_ERROR_M: f64 = 3.0;
 /// Decoded-tile cache of the terrain (512 px f32 tiles are 1 MiB each).
 const DECODED_CACHE_BYTES: usize = 768 << 20;
 
@@ -72,7 +87,7 @@ pub struct CameraJson {
 
 impl CameraJson {
     fn intrinsics(&self) -> Intrinsics {
-        let fx = (self.width as f64 / 2.0) / (self.hfov_deg.to_radians() / 2.0).tan();
+        let fx = focal_px(self.hfov_deg, self.width as f64);
         Intrinsics::pinhole(fx, fx, self.width as f64 / 2.0, self.height as f64 / 2.0)
     }
 
@@ -116,7 +131,34 @@ impl CameraJson {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Res<T> {
+/// Focal length (px) of a centred view `hfov_deg` wide across `width` px.
+pub fn focal_px(hfov_deg: f64, width: f64) -> f64 {
+    (width / 2.0) / (hfov_deg.to_radians() / 2.0).tan()
+}
+
+/// The points of a detected skyline (a row per column) that a solve uses. A column's middle is
+/// half a pixel from its left edge.
+fn skyline_points(rows: &[Option<f64>]) -> Vec<[f64; 2]> {
+    let columns = rows.iter().enumerate().step_by(SKYLINE_STEP);
+    columns.filter_map(|(x, y)| Some([x as f64 + 0.5, (*y)?])).collect()
+}
+
+/// Calculations that need no terrain.
+pub fn calc(op: &str, args: &Value) -> Res<Value> {
+    match op {
+        "lens_focal" => lens_focal(args),
+        "photo_motion" => photo_motion(args),
+        "pair_track" => pair_track(args),
+        "pair_focals" => pair_focals(args),
+        "click_sigma" => {
+            let m_per_px = args["m_per_px"].as_f64().ok_or("click_sigma: m_per_px required")?;
+            Ok(json!((CLICK_PX * m_per_px).hypot(MAP_ERROR_M)))
+        }
+        _ => Err(format!("unknown op '{op}'")),
+    }
+}
+
+pub fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Res<T> {
     serde_json::from_value(v.clone()).map_err(|e| format!("bad arguments: {e}"))
 }
 
@@ -412,7 +454,15 @@ impl Core {
             }
             None => None,
         };
-        let skyline: Vec<[f64; 2]> = parse(&args["skyline"])?;
+        // `skyline_rows`: a row per column, as `detect` gives them; `skyline`: chosen points.
+        let rows: Option<Vec<Option<f64>>> = match args.get("skyline_rows") {
+            None | Some(Value::Null) => None,
+            Some(r) => Some(parse(r)?),
+        };
+        let skyline: Vec<[f64; 2]> = match &rows {
+            Some(rows) => skyline_points(rows),
+            None => parse(&args["skyline"])?,
+        };
         let control: Vec<Control> = match args.get("control") {
             None | Some(Value::Null) => Vec::new(),
             Some(c) => parse(c)?,
@@ -434,8 +484,26 @@ impl Core {
                 })
                 .collect(),
         };
+        if rows.is_some()
+            && skyline.len() < MIN_SKYLINE_POINTS
+            && control.len() < ENOUGH_CONTROL
+            && ridges.is_empty()
+        {
+            return Err("too little skyline to solve".into());
+        }
+        // Around a pose set by hand: a narrow search on the ground, without a search for the
+        // position unless there is enough to place the camera anew.
+        let refine = args.get("refine").and_then(Value::as_bool).unwrap_or(false);
+        let search_deg = |key: &str| {
+            let given = args.get(key).and_then(Value::as_f64);
+            given.or(refine.then_some(REFINE_SEARCH_DEG))
+        };
+        let solver = match args.get("solver").and_then(Value::as_str) {
+            None if refine && control.len() < ENOUGH_CONTROL && ridges.is_empty() => Some("classic"),
+            given => given,
+        };
         let yaw_known = prior_json.yaw.is_some();
-        let search = match args.get("yaw_search_deg").and_then(Value::as_f64) {
+        let search = match search_deg("yaw_search_deg") {
             Some(s) if yaw_known => s.clamp(1.0, 180.0),
             _ if yaw_known => 25.0,
             _ => 180.0,
@@ -444,9 +512,7 @@ impl Core {
         let mut opts = SessionOptions::default();
         opts.solve.yaw_search_deg = search;
         // The photo rarely says how far up it looks, so search a wide pitch band around the prior.
-        let pitch_search = args
-            .get("pitch_search_deg")
-            .and_then(Value::as_f64)
+        let pitch_search = search_deg("pitch_search_deg")
             .map_or(DEFAULT_PITCH_SEARCH_DEG, |p| p.clamp(1.0, 60.0));
         opts.solve.pitch_search_deg = pitch_search;
         opts.eye_height_m = EYE_HEIGHT_M;
@@ -481,7 +547,7 @@ impl Core {
         let ground = terrain
             .elevation(prior_json.lon, prior_json.lat)
             .ok_or_else(|| format!("no terrain data at {}, {}", prior_json.lon, prior_json.lat))?;
-        let altitude_mode = args.get("altitude").and_then(Value::as_str);
+        let altitude_mode = args.get("altitude").and_then(Value::as_str).or(refine.then_some("ground"));
         let search_height = height_is_searched(altitude_mode, prior_json.alt, ground)?;
         let mut radius = args
             .get("location_radius_m")
@@ -496,7 +562,7 @@ impl Core {
             (Some("ground"), None) => Some(HeightMode::Ground),
             _ => None,
         };
-        opts.ctrl = match args.get("solver").and_then(Value::as_str) {
+        opts.ctrl = match solver {
             // Ridge hints are solved by the point solver only; held on the ground unless the
             // height is known or searched (a ridge says little about it).
             None | Some("auto") if !ridges.is_empty() => Some(ctrl::CtrlOptions {
@@ -513,7 +579,7 @@ impl Core {
         let use_ctrl = opts.ctrl.is_some();
         // One or two points with a skyline and a search radius: the points are in the
         // location search from the start (docs/methods.md §5).
-        let ctrl1_height = (matches!(args.get("solver").and_then(Value::as_str), None | Some("auto"))
+        let ctrl1_height = (matches!(solver, None | Some("auto"))
             && ridges.is_empty()
             && (1..=2).contains(&control.len())
             && !skyline.is_empty()
@@ -762,8 +828,18 @@ impl Core {
                 q.inliers.iter().filter(|&&i| i).count(),
             )
         };
+        let points = session.point_misfits();
+        let ridge_solve = session.ridge_solve();
+        let verdict = verdict::of_solve(&Fit {
+            misfit_px: misfit,
+            control: control.len(),
+            inliers,
+            points: &points,
+            ridges: ridge_solve.map(|r| (&r.fits[..], r.converged)),
+        });
         Ok(json!({
             "camera": CameraJson::from_camera(&solved.camera),
+            "verdict": verdict,
             "misfit_px": misfit,
             "inliers": inliers,
             "converged": q.converged,
@@ -776,12 +852,12 @@ impl Core {
             "position_sigma_m": weakest_m,
             "extra_map_sigma_m": extra_map_sigma_m,
             "ridge_points": session.ridge_control().iter().map(|c| json!({ "px": c.px, "lon": c.world.lon, "lat": c.world.lat, "alt": c.world.alt })).collect::<Vec<_>>(),
-            "ridge_fits": session.ridge_solve().map(|r| json!({
+            "ridge_fits": ridge_solve.map(|r| json!({
                 "converged": r.converged,
                 "rounds": r.rounds,
                 "hints": r.fits.iter().map(|f| json!({ "samples": f.samples, "paired": f.paired, "rms_px": f.rms_px })).collect::<Vec<_>>(),
             })),
-            "point_misfits": session.point_misfits().iter().map(|&(px, sigma_px)| json!({ "px": px, "sigma_px": sigma_px })).collect::<Vec<_>>(),
+            "point_misfits": points.iter().map(|&(px, sigma_px)| json!({ "px": px, "sigma_px": sigma_px })).collect::<Vec<_>>(),
             "trials": args.get("debug").and_then(Value::as_bool).unwrap_or(false).then_some(debug_trials),
         }))
     }
@@ -910,7 +986,7 @@ pub fn detect(width: u32, height: u32, rgba: &[u8], hints: Option<&[Option<f64>]
 /// `ExifImageWidth`, `ExifImageHeight`). Returns `null` when the EXIF gives no focal,
 /// else `{focal_px, hfov_deg, rel_sigma, source: "table"|"equivalent35", note, lens}`,
 /// where `lens` = `{model, camera, sensor_width_mm, zoom}` for a table focal, else null.
-pub fn lens_focal(args: &Value) -> Res<Value> {
+fn lens_focal(args: &Value) -> Res<Value> {
     use monoplot::lens::{focal_from_exif, FocalSource, LensExif};
     let dim = |k: &str| -> Res<u32> {
         args.get(k)

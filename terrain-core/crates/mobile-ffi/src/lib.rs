@@ -71,6 +71,13 @@ impl Default for Engine {
     }
 }
 
+/// Calculations that need no terrain (`web/PROTOCOL.md`), from and to JSON.
+#[uniffi::export]
+pub fn calc(op: String, args_json: String) -> Result<String, EngineError> {
+    let args = serde_json::from_str(&args_json).map_err(failed)?;
+    Ok(engine::calc(&op, &args).map_err(failed)?.to_string())
+}
+
 /// One solve of a recording. `missing` must be 0, or the answer used incomplete terrain.
 #[derive(Debug, Serialize, uniffi::Record)]
 pub struct BenchRow {

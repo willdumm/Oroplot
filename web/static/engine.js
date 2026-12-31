@@ -10,7 +10,7 @@ import { FetchSource, PMTiles, FileSource, SharedPromiseCache, EtagMismatch, fin
 // in Runner.loadWasm, not at the top level: a top-level await would hold up worker.js's
 // onmessage and lose the first requests.
 const threaded = globalThis.crossOriginIsolated === true;
-let Engine, detect_skyline_rgba, lens_focal, tile_image_size;
+let Engine, detect_skyline_rgba, calc, tile_image_size;
 
 export const PMTILES_URL = 'https://download.mapterhorn.com/planet.pmtiles';
 /** High-resolution (z13 and finer) tiles live in one archive per z6 parent tile. */
@@ -32,6 +32,8 @@ const RUN_MAX_GAP = 64 << 10;
 /** Most bytes one request may cover. */
 const RUN_MAX_BYTES = 4 << 20;
 const TERRAIN_OPS = new Set(['elevation', 'solve', 'render', 'project', 'unproject', 'clip_register', 'pair_register']);
+/** Calculations that need no terrain. */
+const CALC_OPS = new Set(['lens_focal', 'photo_motion', 'pair_track', 'pair_focals', 'click_sigma']);
 const TILE_TYPE_PNG = 2;
 const TILE_TYPE_WEBP = 4;
 
@@ -426,7 +428,7 @@ export class Runner {
   loadWasm() {
     this.wasmPromise ??= (async () => {
       const m = await (threaded ? import('./pkg-mt/monoplot_wasm.js') : import('./pkg/monoplot_wasm.js'));
-      ({ Engine, detect_skyline_rgba, lens_focal, tile_image_size } = m);
+      ({ Engine, detect_skyline_rgba, calc, tile_image_size } = m);
       await m.default(this.wasm === undefined ? undefined : { module_or_path: this.wasm });
       if (threaded) await m.initThreadPool(Math.max(1, navigator.hardwareConcurrency || 1));
       this.engine = new Engine();
@@ -518,9 +520,6 @@ export class Runner {
         const { width, height, rgba, hints } = args;
         return JSON.parse(detect_skyline_rgba(width, height, new Uint8Array(rgba), hints ? JSON.stringify(hints) : ''));
       }
-      case 'lens_focal':
-        await this.loadWasm();
-        return JSON.parse(lens_focal(JSON.stringify(args)));
       case 'clip_start':
         await this.loadWasm();
         return this.engine.clip_start() ?? null;
@@ -536,6 +535,10 @@ export class Runner {
       case 'pair_solve':
         return JSON.parse(this.engine.pair_solve(...args.focal_px));
       default:
+        if (CALC_OPS.has(op)) {
+          await this.loadWasm();
+          return JSON.parse(calc(op, JSON.stringify(args)));
+        }
         if (!TERRAIN_OPS.has(op)) throw new Error(`unknown op '${op}'`);
         await this.init();
         if (op === 'solve' || REGISTER_OPS.has(op)) {

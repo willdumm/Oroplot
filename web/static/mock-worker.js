@@ -82,7 +82,7 @@ const ops = {
     }
     return { rows, uncertain: false, diffuse_share: 0 };
   },
-  async solve({ prior, skyline, control, altitude, location_radius_m }, post) {
+  async solve({ prior, skyline_rows, control, altitude, location_radius_m }, post) {
     post('fetching 42 terrain tiles');
     await sleep(500);
     post(prior.yaw == null ? 'searching all headings' : 'searching headings');
@@ -100,7 +100,7 @@ const ops = {
       hfov_deg: prior.hfov_deg + jitter(1.5),
     };
     const agl_m = camera.alt - ground(camera.lon, camera.lat);
-    return { camera, misfit_px: +(2.4 + Math.random() * 1.5 + (control.length ? 0 : 1)).toFixed(2), inliers: Math.round(skyline.length * 0.86), agl_m, height_searched: altitude === 'search', location_searched: location_radius_m > 0, moved_m: location_radius_m > 0 ? Math.round(location_radius_m * 0.3) : null, ms: 1650 };
+    return { camera, verdict: { low: false, code: 'ok' }, misfit_px: +(2.4 + Math.random() * 1.5 + (control.length ? 0 : 1)).toFixed(2), inliers: Math.round((skyline_rows.length / 4) * 0.86), agl_m, height_searched: altitude === 'search', location_searched: location_radius_m > 0, moved_m: location_radius_m > 0 ? Math.round(location_radius_m * 0.3) : null, ms: 1650 };
   },
   async render({ camera }) {
     await sleep(40);

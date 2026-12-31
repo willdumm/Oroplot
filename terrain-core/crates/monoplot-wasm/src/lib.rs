@@ -165,13 +165,12 @@ pub fn detect_skyline_rgba(
         .map_err(|e| JsError::new(&e))
 }
 
-/// Focal length from EXIF fields (JSON, see `engine::lens_focal`); returns JSON, `null` when
-/// the EXIF gives none.
+/// Calculations that need no terrain (`engine::calc`), from and to JSON.
 #[wasm_bindgen]
-pub fn lens_focal(args_json: &str) -> Result<String, JsError> {
+pub fn calc(op: &str, args_json: &str) -> Result<String, JsError> {
     let args: serde_json::Value =
         serde_json::from_str(args_json).map_err(|e| JsError::new(&e.to_string()))?;
-    engine::lens_focal(&args)
+    engine::calc(op, &args)
         .map(|v| v.to_string())
         .map_err(|e| JsError::new(&e))
 }

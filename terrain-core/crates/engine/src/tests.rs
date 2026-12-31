@@ -238,7 +238,7 @@ fn lens_focal_uses_the_sensor_table_and_falls_back_to_the_equivalent() {
         "lens_model": "iPhone 6s back camera 4.15mm f/2.2",
         "focal_mm": 4.15, "f35": 29, "frame_w": 4032, "frame_h": 3024,
     });
-    let r = crate::ops::lens_focal(&six_s).unwrap();
+    let r = crate::calc("lens_focal", &six_s).unwrap();
     let want = 4.15 / 4.89 * 1024.0;
     assert!((r["focal_px"].as_f64().unwrap() - want).abs() < 1e-9, "{r}");
     assert_eq!(r["source"], "table");
@@ -247,7 +247,7 @@ fn lens_focal_uses_the_sensor_table_and_falls_back_to_the_equivalent() {
     assert!((hfov - 2.0 * (512.0 / want).atan().to_degrees()).abs() < 1e-9);
 
     // Unknown camera: the 35 mm-equivalent (diagonal convention), as the page computes it.
-    let r = crate::ops::lens_focal(&json!({ "width": 4000, "height": 3000, "f35": 26 })).unwrap();
+    let r = crate::calc("lens_focal", &json!({ "width": 4000, "height": 3000, "f35": 26 })).unwrap();
     assert_eq!(r["source"], "equivalent35");
     assert!(r["lens"].is_null());
     let want = 26.0 * 5000.0 / 36f64.hypot(24.0);
@@ -255,11 +255,11 @@ fn lens_focal_uses_the_sensor_table_and_falls_back_to_the_equivalent() {
 
     // No focal at all, and bad dimensions.
     assert!(
-        crate::ops::lens_focal(&json!({ "width": 10, "height": 10 }))
+        crate::calc("lens_focal", &json!({ "width": 10, "height": 10 }))
             .unwrap()
             .is_null()
     );
-    assert!(crate::ops::lens_focal(&json!({ "width": 0, "height": 10, "f35": 26 })).is_err());
+    assert!(crate::calc("lens_focal", &json!({ "width": 0, "height": 10, "f35": 26 })).is_err());
 }
 
 #[test]
@@ -650,7 +650,7 @@ fn a_clip_must_be_tracked_and_solved_before_it_is_registered() {
 #[test]
 fn a_pair_needs_two_photos_with_something_in_common() {
     let c = core();
-    let args = json!({"lon": LON, "lat": LAT, "accuracy": 10.0, "distance": [50.0, 150.0]});
+    let args = json!({"lon": LON, "lat": LAT, "distance": [50.0, 150.0]});
     let unsolved = run(&c, "pair_register", args).unwrap_err();
     assert!(unsolved.contains("not solved"), "{unsolved}");
     let mut pair = c.pair.lock().unwrap();
@@ -662,4 +662,73 @@ fn a_pair_needs_two_photos_with_something_in_common() {
     let blank = pair.solve([500.0; 2]).unwrap_err();
     assert!(blank.contains("too little in common"), "{blank}");
     assert!(pair.push_photo(640, 480, &[128; 640 * 480]).is_err());
+}
+
+/// The skyline of `truth` as `detect` gives it, a row per column.
+fn skyline_rows(c: &Core, truth: &Value) -> Vec<Option<f64>> {
+    let r = run(c, "render", json!({ "camera": truth })).unwrap();
+    serde_json::from_value(r["skyline"].clone()).unwrap()
+}
+
+#[test]
+fn solve_takes_the_detected_rows_and_judges_its_result() {
+    let c = core();
+    let truth = camera(Some(40.0), -2.0);
+    let rows = skyline_rows(&c, &truth);
+    let points: Vec<[f64; 2]> = rows
+        .iter()
+        .enumerate()
+        .step_by(4)
+        .filter_map(|(x, y)| y.map(|y| [x as f64 + 0.5, y]))
+        .collect();
+    let solve = |extra: Value| {
+        let mut args = json!({"prior": camera(Some(43.0), 0.0), "yaw_search_deg": 25.0});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        run(&c, "solve", args)
+    };
+    let r = solve(json!({ "skyline_rows": rows })).unwrap();
+    assert_eq!(r, solve(json!({ "skyline": points })).unwrap());
+    assert!((r["camera"]["yaw"].as_f64().unwrap() - 40.0).abs() < 0.01, "{r}");
+    assert_eq!(r["verdict"], json!({"low": false, "code": "ok"}));
+
+    // Another skyline: the solve finds something, and says that it is no good.
+    let jagged: Vec<f64> = (0..512).map(|x| 100.0 + 60.0 * f64::from(x / 40 % 2)).collect();
+    let r = solve(json!({ "skyline_rows": jagged })).unwrap();
+    assert_eq!(r["verdict"], json!({"low": true, "code": "loose"}), "{r}");
+
+    let mut short = vec![None; 512];
+    short[..76].copy_from_slice(&rows[200..276]);
+    let e = solve(json!({ "skyline_rows": short })).unwrap_err();
+    assert!(e.contains("too little skyline"), "{e}");
+}
+
+#[test]
+fn refining_searches_narrowly_around_the_pose_set_by_hand() {
+    let (c, truth, control) = misplaced_camera_with_points();
+    let rows = skyline_rows(&c, &truth);
+    let mut prior = truth.clone();
+    prior["yaw"] = json!(43.0);
+    prior["pitch"] = json!(-7.0);
+    let solve = |extra: Value| {
+        let mut args = json!({"prior": prior, "skyline_rows": rows});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        run(&c, "solve", args).unwrap()
+    };
+    let explicit = json!({"yaw_search_deg": 5, "pitch_search_deg": 5, "altitude": "ground",
+                          "solver": "classic", "control": control[..2]});
+    let r = solve(json!({"refine": true, "control": control[..2]}));
+    assert_eq!(r, solve(explicit));
+    assert_eq!(r["solver"], json!("classic"));
+    assert!((r["camera"]["yaw"].as_f64().unwrap() - 40.0).abs() < 0.1, "{r}");
+    // Enough points place the camera anew.
+    let r = solve(json!({"refine": true, "control": control}));
+    assert_eq!(r["solver"], json!("points"));
+}
+
+#[test]
+fn a_clicks_error_grows_with_the_maps_scale() {
+    let sigma = |m: f64| crate::calc("click_sigma", &json!({ "m_per_px": m })).unwrap();
+    assert_eq!(sigma(0.0), json!(3.0));
+    assert_eq!(sigma(1.0), json!(5.0));
+    assert!(crate::calc("nope", &json!({})).unwrap_err().contains("unknown op"));
 }

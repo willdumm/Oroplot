@@ -29,7 +29,7 @@ export const metersPerPixel = (lat, zoom) => (78271.517 * Math.cos(lat * DEG)) /
 const CLICK_PX = 4;
 /** σ (m) floor of a map position: the base map's own error. */
 const MAP_FLOOR_M = 3;
-/** σ (m, per axis) of a point clicked where one screen pixel spans `mPerPx` metres. */
+/** The engine's `click_sigma`, without the wait for it: σ (m, per axis) of a point clicked where one screen pixel spans `mPerPx` metres. */
 export const clickSigma = (mPerPx) => Math.hypot(CLICK_PX * mPerPx, MAP_FLOOR_M);
 
 /** Closed GeoJSON ring for a view cone (or full circle when yaw is null). */
@@ -54,6 +54,7 @@ export function conePolygon(lon, lat, yaw, hfov, radius) {
  * editors crop or resize without updating either. Give that frame as frameW x frameH; the
  * image is taken to be a centred crop of it, scaled so that it spans the frame along one
  * axis. Without a frame (or with an unusable one) the image itself is the frame.
+ * The same as the engine's `lens_focal` without a sensor table, to have it before the engine is loaded.
  */
 export function hfovFrom35mm(f35, width, height, frameW, frameH) {
   let fw = frameW > 0 && frameH > 0 ? frameW : width;

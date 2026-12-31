@@ -9,11 +9,14 @@
 mod clip;
 mod ops;
 mod pair;
+mod photo;
 mod placing;
+mod shots;
 mod store;
+mod verdict;
 
 pub use clip::Clip;
-pub use ops::{detect, lens_focal, CameraJson, Core, SourceConfig};
+pub use ops::{calc, detect, CameraJson, Core, SourceConfig};
 pub use pair::Pair;
 pub use store::{StoreSource, TilePool, TileStore};
 

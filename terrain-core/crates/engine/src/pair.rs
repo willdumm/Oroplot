@@ -1,13 +1,58 @@
 //! Structure from motion on two photos of one scene: the camera of the first one comes out,
 //! registered to the terrain.
 
-use crate::ops::{height_is_searched, Res, EYE_HEIGHT_M};
-use crate::placing::Placing;
+use crate::ops::{parse, height_is_searched, Res, EYE_HEIGHT_M};
+use crate::placing::{Placing, Scale};
+use crate::shots::{whereabouts, LonLat, Shot};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sfm_core::pair::{self, Photo, Place, FRAMES};
 use sfm_core::register::{self, Model};
 use std::sync::Arc;
 use terrain::Terrain;
+
+/// A registration's cost from which it is not to be trusted: right ones were below 66.
+const COST_MAX: f64 = 70.0;
+/// The search reaches this many times the first position's error (`sfm_core::pair`).
+const RADIUS_SIGMAS: f64 = 4.0;
+
+/// Arguments of [`Pair::register`].
+#[derive(Deserialize)]
+struct RegisterArgs {
+    /// Where the first photo is taken to be from; `alt` (m) is a soft prior.
+    lon: f64,
+    lat: f64,
+    alt: Option<f64>,
+    /// "ground", "search" or "auto" (by `alt`), as in `solve`.
+    altitude: Option<String>,
+    /// How far (m) to search at least, from 0 on.
+    #[serde(default)]
+    radius: f64,
+    /// Shortest and longest plausible distance between the photos (m).
+    distance: (f64, f64),
+    /// What the photos' metadata says.
+    #[serde(default)]
+    photos: [Shot; 2],
+}
+
+impl RegisterArgs {
+    fn place(&self, ground: f64) -> Res<Place> {
+        let start = LonLat { lon: self.lon, lat: self.lat };
+        let w = whereabouts(start, &self.photos);
+        let flying = height_is_searched(self.altitude.as_deref(), self.alt, ground)?;
+        Ok(Place {
+            lon: self.lon,
+            lat: self.lat,
+            alt: self.alt,
+            accuracy: w.accuracy.max(self.radius / RADIUS_SIGMAS),
+            second: w.second,
+            direction_accuracy: w.direction_accuracy,
+            distance: self.distance,
+            gravity: [self.photos[0].down, self.photos[1].down],
+            standing: (!flying).then_some(EYE_HEIGHT_M),
+        })
+    }
+}
 
 /// Two photos on their way through matching, bundle adjustment and registration.
 #[derive(Default)]
@@ -56,8 +101,7 @@ impl Pair {
         self.placing = Placing::default();
     }
 
-    /// One attempt to register the solved pair to `terrain` (see [`Placing::run`]). `args` are a
-    /// [`Place`] and `altitude`: "ground", "search" or "auto" (by `alt`), as in `solve`.
+    /// One attempt to register the solved pair to `terrain` (see [`Placing::run`]).
     pub fn register(
         &mut self,
         terrain: &Arc<Terrain>,
@@ -65,21 +109,23 @@ impl Pair {
         missing: &(dyn Fn() -> bool + Sync),
     ) -> Res<Value> {
         let model = self.model.as_ref().ok_or("the pair is not solved")?;
-        let mut place: Place =
-            serde_json::from_value(args.clone()).map_err(|e| format!("bad arguments: {e}"))?;
-        let (lon, lat) = (place.lon, place.lat);
+        let a: RegisterArgs = parse(args)?;
+        let (lon, lat) = (a.lon, a.lat);
         let ground = terrain
             .elevation(lon, lat)
             .ok_or_else(|| format!("no terrain data at {lon}, {lat}"))?;
-        let mode = args.get("altitude").and_then(Value::as_str);
-        let flying = height_is_searched(mode, place.alt, ground)?;
-        place.standing = (!flying).then_some(EYE_HEIGHT_M);
+        let scale = Scale {
+            key: "baseline_m",
+            range: a.distance,
+            cost_max: COST_MAX,
+        };
         self.placing.run(
             model,
             terrain,
-            place.options(),
+            a.place(ground)?.options(),
             FRAMES[0],
             &args.to_string(),
+            scale,
             missing,
         )
     }
