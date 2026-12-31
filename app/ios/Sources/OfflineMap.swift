@@ -16,6 +16,7 @@ import SwiftUI
   static var available: Bool { folder != nil }
   private static var folder: URL? { Bundle.main.url(forResource: "region", withExtension: "json", subdirectory: "Region")?.deletingLastPathComponent() }
 
+  /// `place`: "lon,lat,zoom", and ",1" to show slopes.
   init(at place: String? = nil) throws {
     guard let files = Self.folder else { throw CocoaError(.fileNoSuchFile) }
     self.files = files
