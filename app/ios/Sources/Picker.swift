@@ -89,7 +89,8 @@ import UIKit
     guard var v = matching(photo, photo.canvas.look), let c = js.objectForKeyedSubscript("boardCentre").call(withArguments: [])?.toArray() as? [Double], c.count == 2 else { return }
     v.x = c[0]; v.y = c[1]
     Task {
-      try? await Task.sleep(for: .milliseconds(60))
+      repeat { try? await Task.sleep(for: .milliseconds(60)) } while ground.bounds.isEmpty && ui["show"]?.string == "second"
+      guard !ground.bounds.isEmpty else { return }
       let size = ground.bounds.size; v.s = min(size.width / 4300, size.height / 2600)
       ground.glide(v)
     }
