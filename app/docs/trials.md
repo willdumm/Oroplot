@@ -2,7 +2,7 @@
 
 Started 2026-12-30. What each has to show is in `plan.md`, section 10.
 
-## A. Offline map: sizes measured, nothing on a phone yet
+## A. Offline map: works in the simulator, phone still to test
 
 A 50 km square, read from the archives' indexes:
 
@@ -16,7 +16,30 @@ A 50 km square, read from the archives' indexes:
 | **Total to z13** | **73 MB** | **69 MB** |
 
 Terrain is nearly all of it, so the detail choice on the download screen is really a terrain choice. The
-basemap file used (Protomaps, North America) stops at z14. Still to do: MapLibre in airplane mode, the local tile server.
+basemap file used (Protomaps, North America) stops at z14.
+
+The trial app's "Offline map" screen (`trial-4`) shows 50 km of Kodiak: 67.2 MB of terrain and 1.7 MB of basemap,
+made by `app/tools/make-region.mjs`. MapLibre 7.2.0 reads both files, the fonts and the icons straight from the app.
+The `tiles` crate makes contours and slope shading from the same terrain and serves them on localhost.
+
+Its Check button visits eight places, on the iPhone 17 simulator (2026-12-31):
+
+| | First check | After 21 s in the background |
+|---|---|---|
+| Places complete | 8 of 8 | 8 of 8 |
+| Time for each | 0.9-2.1 s | 0.6-1.3 s |
+| Tiles made, average time | 106, 22 ms | 85, 23 ms |
+| Tile errors, requests to the internet | 0, 0 | 0, 0 |
+| Memory | 82 MB | 83 MB |
+
+- The server stops listening when the app leaves the screen and came back at the same address. The simulator doesn't
+  take sockets away as a phone may, so only a phone settles this.
+- Past the region's edge, shading and contours go on from the coarser terrain, but the basemap stops: no water, no roads.
+  The real map needs a drawn edge, or a coarse basemap around the region.
+- Faint lines show in the shading where terrain tiles meet.
+- Fetch MapLibre with `app/ios/get-map.sh`: Xcode's own download of the package hung for 28 minutes on the cloud Mac.
+
+To do, on a phone: airplane mode, suspend for minutes with the phone locked, heat and battery.
 
 ## B. The engine on a phone
 
