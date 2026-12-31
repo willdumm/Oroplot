@@ -88,7 +88,7 @@ simulator, and on an iPhone 13 Pro through TestFlight (2026-12-30), where the us
   uploaded. First accepted upload: `trial-2`, 2026-12-30. Apple's cloud signs it, so no certificate is stored.
 - From April 2027 Apple takes only builds made with Xcode 27 or later; the cloud Mac now uses the iOS 26.5 SDK.
 
-**The gate (`plan.md`, section 9), so far:**
+**The gate (`plan.md`, section 9): settled on Swift by the user, 2026-12-31.**
 
 | Change | From edit to seen |
 |---|---|
@@ -100,7 +100,9 @@ simulator, and on an iPhone 13 Pro through TestFlight (2026-12-30), where the us
 Four label changes were made on the phone's connection; it confirmed two, then its connection closed (cause not known).
 The times include the mobile connection's delay (44-100 ms there and back).
 
-To do: time a gesture change until it can be tried on the phone, and the user's decision, Swift or Expo.
+Not timed: a gesture change until it can be tried on the phone.
+
+The preview slider, Done and Copy results work on the user's phone (2026-12-31).
 
 ## E. Sky masks: not in our photos
 

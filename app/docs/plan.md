@@ -33,8 +33,8 @@ points on the ground:
 
 - **Expo / React Native** (the first plan). It is the only option that develops well from
   Linux, and Wingbeat and cud already use it. The cost is that the hardest screens (photo
-  canvas, capture, paired point picking) would be native modules anyway. **It becomes the better
-  choice if the cloud build loop turns out too slow**; see section 9.
+  canvas, capture, paired point picking) would be native modules anyway. Ruled out by the user at the
+  phase 0 gate, 2026-12-31; see section 9.
 - **Skip** (SwiftUI to Compose). Needs macOS 15+, and its documentation doesn't show a MapLibre view.
 - **Compose Multiplatform with MapLibre Compose.** Its iOS and Android support are marked
   beta, its API may break before 1.0, and the iOS app would not be native SwiftUI.
@@ -413,7 +413,10 @@ waits for a build, without previews or a debugger. What keeps it workable:
 phone, profile the engine (spike B), check the CI build matches. Keep a list for later sessions:
 memory and energy profiling, crashes that logs don't explain, gesture tuning.
 
-**Gate at the end of phase 0:** change a label and a gesture, and time from edit to phone. If xtool
+**Settled 2026-12-31: Swift.** The user's decision. A label change reaches the phone in about 0.5 s without a build, and a
+Swift change uploads to TestFlight in 3-7 minutes. Numbers in [trials.md](trials.md), D.
+
+**The gate, as it was set for the end of phase 0:** change a label and a gesture, and time from edit to phone. If xtool
 works, or the cloud loop is tolerable, continue in Swift. If not, switch to **Expo**: JavaScript
 changes reach a phone in seconds from Linux, `@expo/ui` draws real SwiftUI and Compose controls, and
 Android comes largely with it. The photo canvas, capture and engine would still be
