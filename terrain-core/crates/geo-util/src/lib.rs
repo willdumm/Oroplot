@@ -12,6 +12,8 @@ mod hypot;
 pub mod sphere;
 
 pub use hypot::hypot;
+#[cfg(feature = "egm2008")]
+pub use datum::egm2008;
 pub use datum::{GeoidModel, GridGeoid, VerticalDatum, ZeroGeoid};
 pub use sphere::LocalSphere;
 

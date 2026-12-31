@@ -1,6 +1,7 @@
 //! The engine operations, as pure functions over JSON values.
 
 use crate::clip::Clip;
+use crate::lens::LensJson;
 use crate::pair::Pair;
 use crate::photo::photo_motion;
 use crate::shots::{pair_focals, pair_track};
@@ -80,15 +81,24 @@ pub struct CameraJson {
     pub pitch: Option<f64>,
     #[serde(default)]
     pub roll: Option<f64>,
-    pub hfov_deg: f64,
+    /// View angle across the width of a centred lens without distortion; not used with a `lens`.
+    #[serde(default)]
+    pub hfov_deg: Option<f64>,
     pub width: u32,
     pub height: u32,
+    /// The full lens, where it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<LensJson>,
 }
 
 impl CameraJson {
-    fn intrinsics(&self) -> Intrinsics {
-        let fx = focal_px(self.hfov_deg, self.width as f64);
-        Intrinsics::pinhole(fx, fx, self.width as f64 / 2.0, self.height as f64 / 2.0)
+    fn intrinsics(&self) -> Res<Intrinsics> {
+        if let Some(lens) = &self.lens {
+            return lens.intrinsics(self.width, self.height);
+        }
+        let hfov_deg = self.hfov_deg.ok_or("a camera needs hfov_deg or lens")?;
+        let fx = focal_px(hfov_deg, self.width as f64);
+        Ok(Intrinsics::pinhole(fx, fx, self.width as f64 / 2.0, self.height as f64 / 2.0))
     }
 
     /// The camera, with a missing altitude set to the ground plus the eye height.
@@ -109,13 +119,20 @@ impl CameraJson {
                 self.pitch.unwrap_or(0.0),
                 self.roll.unwrap_or(0.0),
             ),
-            self.intrinsics(),
+            self.intrinsics()?,
             self.width,
             self.height,
         ))
     }
 
-    pub fn from_camera(c: &Camera) -> Self {
+    /// `c` with its full lens.
+    fn with_lens(c: &Camera) -> Self {
+        let lens = LensJson::from_intrinsics(&c.intrinsics, c.width, c.height);
+        Self { lens: Some(lens), ..Self::from_camera(c) }
+    }
+
+    /// `c` with its lens as a view angle.
+    fn from_camera(c: &Camera) -> Self {
         let hfov = 2.0 * (c.width as f64 / 2.0 / c.intrinsics.fx).atan();
         Self {
             lon: c.position.lon,
@@ -124,9 +141,10 @@ impl CameraJson {
             yaw: Some(c.orientation.yaw),
             pitch: Some(c.orientation.pitch),
             roll: Some(c.orientation.roll),
-            hfov_deg: hfov.to_degrees(),
+            hfov_deg: Some(hfov.to_degrees()),
             width: c.width,
             height: c.height,
+            lens: None,
         }
     }
 }
@@ -153,6 +171,12 @@ pub fn calc(op: &str, args: &Value) -> Res<Value> {
         "click_sigma" => {
             let m_per_px = args["m_per_px"].as_f64().ok_or("click_sigma: m_per_px required")?;
             Ok(json!((CLICK_PX * m_per_px).hypot(MAP_ERROR_M)))
+        }
+        #[cfg(feature = "geoid")]
+        "undulation" => {
+            use geo_util::GeoidModel;
+            let at = |k: &str| args[k].as_f64().ok_or_else(|| format!("undulation: {k} required"));
+            Ok(json!(geo_util::egm2008().undulation(at("lon")?, at("lat")?)))
         }
         _ => Err(format!("unknown op '{op}'")),
     }
@@ -637,7 +661,7 @@ impl Core {
         };
         let mut session = Session::new(
             terrain.clone(),
-            prior_json.intrinsics(),
+            prior_json.intrinsics()?,
             prior_json.width,
             prior_json.height,
             prior,
@@ -828,6 +852,11 @@ impl Core {
                 q.inliers.iter().filter(|&&i| i).count(),
             )
         };
+        // The lens comes back as it was given.
+        let camera = match prior_json.lens {
+            Some(_) => CameraJson::with_lens(&solved.camera),
+            None => CameraJson::from_camera(&solved.camera),
+        };
         let points = session.point_misfits();
         let ridge_solve = session.ridge_solve();
         let verdict = verdict::of_solve(&Fit {
@@ -838,7 +867,7 @@ impl Core {
             ridges: ridge_solve.map(|r| (&r.fits[..], r.converged)),
         });
         Ok(json!({
-            "camera": CameraJson::from_camera(&solved.camera),
+            "camera": camera,
             "verdict": verdict,
             "misfit_px": misfit,
             "inliers": inliers,

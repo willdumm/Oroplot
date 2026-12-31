@@ -8,6 +8,10 @@ version.workspace = true
 nalgebra.workspace = true
 serde.workspace = true
 
+[features]
+# Bundles a half-degree EGM2008 grid (508 KB).
+egm2008 = []
+
 [dev-dependencies]
 approx.workspace = true
 num-bigint = "0.4"

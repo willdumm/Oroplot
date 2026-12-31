@@ -7,6 +7,7 @@
 //! The operations and their JSON are described in `web/PROTOCOL.md`.
 
 mod clip;
+mod lens;
 mod ops;
 mod pair;
 mod photo;
@@ -16,6 +17,7 @@ mod store;
 mod verdict;
 
 pub use clip::Clip;
+pub use lens::LensJson;
 pub use ops::{calc, detect, CameraJson, Core, SourceConfig};
 pub use pair::Pair;
 pub use store::{StoreSource, TilePool, TileStore};

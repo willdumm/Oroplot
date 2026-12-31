@@ -17,13 +17,18 @@ The worker handles one request at a time, in order.
 ## Camera JSON
 
 ```
-{lon, lat, alt, yaw, pitch, roll, hfov_deg, width, height}
+{lon, lat, alt, yaw, pitch, roll, hfov_deg, width, height, lens?}
 ```
 Degrees throughout. `yaw` is the compass bearing of the optical axis (0 = N,
 90 = E). `pitch` > 0 looks up, and `roll` > 0 is clockwise as seen by the photographer.
 `alt` is metres in the DEM datum. `width`/`height` are the **working image
-size** in pixels (the photo downscaled so its longer side is ≤ 1024); the
-principal point is the image centre and there is no distortion. All pixel
+size** in pixels (the photo downscaled so its longer side is ≤ 1024). With `hfov_deg` alone, the
+principal point is the image centre and there is no distortion. `lens` (optional) replaces it with a
+full lens, as in the monoplot file: `{model, params, width, height}`, a COLMAP model
+(`SIMPLE_PINHOLE`, `PINHOLE`, `SIMPLE_RADIAL`, `RADIAL`, `OPENCV`, or `FULL_OPENCV` with k4 to k6
+zero; others are an error) with its parameters for an image of that size, of which the working
+image is a resized copy. `solve` then returns the `lens` too, at the working size. The clip and pair
+solves take a focal length only. All pixel
 coordinates in this protocol are working-image pixels, origin at the top left, y down.
 
 ## Ops
@@ -91,6 +96,8 @@ wins, and coarser zooms fill gaps. Each entry is:
 - `pair_focals {photos: [{width, height, hfov_deg, lens}, …]}` → `[first, second]` for `pair_solve`.
   `lens` as for `lens_focal`. One lens has the first's `hfov_deg` in both photos; the second's may be null.
 - `click_sigma {m_per_px}` → σ (m) of a point clicked on a map, for a control point's `map_sigma_m`.
+- `undulation {lon, lat}` → metres to subtract from a height above the WGS84 ellipsoid for one above
+  the sea (EGM2008, half-degree grid). In the phone engine only; the web build leaves the grid out.
 - A clip (a short video from a moving camera), one at a time, in this order:
   - `clip_start {}` → `null`: drops the last clip.
   - `clip_frame {width, height, grey: ArrayBuffer}` (grey transferred: 8-bit, row-major,

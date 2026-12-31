@@ -117,26 +117,26 @@ The numbers are only for illustration.
 | Influence | Where | Does the engine use it now? |
 |---|---|---|
 | Focal length | `lens` | Yes; can be refined |
-| Lens centre off the image centre, unequal pixel sides (old prints, scans, crops) | `lens` | The camera maths does; the operations assume centre and square |
-| Radial and tangential distortion | `lens` | The same: the maths does, the operations assume none |
+| Lens centre off the image centre, unequal pixel sides (old prints, scans, crops) | `lens` | Yes, when given; not refined |
+| Radial and tangential distortion | `lens` | Yes, when given; not refined. Not in the clip and pair solves |
 | Fisheye and very wide lenses | `lens`, other models | No |
 | Photo already straightened by the phone or an editor | `image.lens_corrected` | No |
 | Crop or resize after the shot | `image.crop_of` | In the EXIF focal length only |
 | Bending of light in the air | `refraction_k` | Yes, always 0.13 |
 | Curve of the Earth | Not stored; follows from the position | Yes |
 | Elevation data: which, how detailed, which version | `solve.terrain` | Yes, but its version isn't known today |
-| Difference between ellipsoid and sea level | `geoid` | No grid yet: phone heights above the ellipsoid can be up to 100 m off |
+| Difference between ellipsoid and sea level | `geoid` | A half-degree EGM2008 grid is in the phone engine: 0.22 m typical error, 6.5 m at worst |
 | Rolling shutter, from a moving plane or boat | `capture.readout_s` | No |
 | Stabilisation, which moves the lens centre from shot to shot | `capture.stabilised`, `intrinsics` | No |
 | Accuracy of position, heading, gravity | `evidence` | Partly |
 | How sure the result is | `quality.covariance`, `other_places` | Partly: one position figure and other places |
 
-Two consequences for the engine, both in phase 1:
+Both gaps that this table showed in the engine are closed since 2026-12-31: the operations accept the file's `lens` as it
+is and refuse a model they can't represent, and the phone engine has the geoid grid to write `h` and to read phone heights.
 
-1. **The operations must accept a full lens** instead of only a field of view. Otherwise a file could hold a lens that a new solve
-   silently drops.
-2. **A geoid grid is needed** to write `h` and to read phone heights. A coarse EGM2008 grid is enough for the file, since the
-   difference used is stored.
+A wrong lens doesn't show in the misfit. In a synthetic test, a lens centred 29 px off the middle of a 512 px image, solved as
+a plain view angle, fitted to 0.2 px with a heading 3.7° off. So `lens.source` matters: a guessed lens limits what a good
+misfit proves.
 
 ## Photos taken in the app
 

@@ -732,3 +732,57 @@ fn a_clicks_error_grows_with_the_maps_scale() {
     assert_eq!(sigma(1.0), json!(5.0));
     assert!(crate::calc("nope", &json!({})).unwrap_err().contains("unknown op"));
 }
+
+/// A crop of an old print: the lens's centre is off the image's, and it bends lines.
+#[test]
+fn a_full_lens_takes_part_in_every_operation() {
+    let c = core();
+    let lens = json!({"model": "FULL_OPENCV", "width": 1024, "height": 680,
+                      "params": [880.0, 890.0, 570.0, 310.0, -0.12, 0.02, 2e-3, -1e-3, 0.0, 0.0, 0.0, 0.0]});
+    let with = |mut camera: Value| {
+        camera["lens"] = lens.clone();
+        camera.as_object_mut().unwrap().remove("hfov_deg");
+        camera
+    };
+    let truth = with(camera(Some(40.0), -2.0));
+    let rows = skyline_rows(&c, &truth);
+    let solve = |prior: Value| {
+        run(&c, "solve", json!({"prior": prior, "skyline_rows": rows, "yaw_search_deg": 25.0})).unwrap()
+    };
+    let r = solve(with(camera(Some(47.0), 3.0)));
+    let near = |k: &str, want: f64| (r["camera"][k].as_f64().unwrap() - want).abs() < 0.02;
+    assert!(near("yaw", 40.0) && near("pitch", -2.0) && near("roll", 0.0), "{r}");
+    assert!(r["misfit_px"].as_f64().unwrap() < 0.3, "{r}");
+    // As a view angle alone, the same focal length misses the pose. The misfit does not tell:
+    // turning the camera makes up for most of the lens.
+    let mut centred = camera(Some(47.0), 3.0);
+    centred["hfov_deg"] = json!(2.0 * (256f64 / 440.0).atan().to_degrees());
+    let plain = solve(centred);
+    assert!((plain["camera"]["yaw"].as_f64().unwrap() - 40.0).abs() > 1.0, "{plain}");
+    assert!(plain["camera"].get("lens").is_none());
+
+    // The result goes back in as it is, with its lens at the image's size.
+    let solved = &r["camera"];
+    assert_eq!(solved["lens"]["params"][2], json!(285.0));
+    let px = [70.0, 260.0];
+    let hit = run(&c, "unproject", json!({"camera": solved, "px": px})).unwrap()["hit"].clone();
+    let point = json!({"type": "Point", "coordinates": [hit["lon"], hit["lat"], hit["alt"]]});
+    let p = run(&c, "project", json!({"camera": solved, "geojson": point, "drape": false})).unwrap();
+    let q: [f64; 2] = serde_json::from_value(p["features"][0]["runs"][0]["pts"][0].clone()).unwrap();
+    assert!((q[0] - px[0]).hypot(q[1] - px[1]) < 1.0, "{q:?}");
+
+    let mut fisheye = truth;
+    fisheye["lens"]["model"] = json!("OPENCV_FISHEYE");
+    let e = run(&c, "render", json!({"camera": fisheye})).unwrap_err();
+    assert!(e.contains("not supported"), "{e}");
+    let e = run(&c, "render", json!({"camera": {"lon": LON, "lat": LAT, "width": 9, "height": 9}}));
+    assert!(e.unwrap_err().contains("hfov_deg or lens"));
+}
+
+#[cfg(feature = "geoid")]
+#[test]
+fn undulation_is_the_ellipsoids_height_above_the_sea() {
+    let n = crate::calc("undulation", &json!({"lon": 7.749, "lat": 46.021})).unwrap();
+    assert!((n.as_f64().unwrap() - 54.65).abs() < 1.0, "{n}");
+    assert!(crate::calc("undulation", &json!({"lon": 7.7})).unwrap_err().contains("lat"));
+}

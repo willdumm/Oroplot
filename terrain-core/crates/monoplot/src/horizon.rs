@@ -501,10 +501,13 @@ pub fn angle_between(a: f64, b: f64) -> f64 {
 /// Half-angle (radians) of the cone containing the whole image, measured
 /// from the optical axis to the farthest corner.
 pub fn half_diagonal_fov(cam: &Camera) -> f64 {
-    let i = &cam.intrinsics;
-    let dx = i.cx.max(cam.width as f64 - i.cx) / i.fx;
-    let dy = i.cy.max(cam.height as f64 - i.cy) / i.fy;
-    dx.hypot(dy).atan()
+    let (w, h) = (cam.width as f64, cam.height as f64);
+    let corners = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]];
+    let reach = corners.map(|px| {
+        let (x, y) = cam.intrinsics.from_pixel(px);
+        x.hypot(y)
+    });
+    reach.into_iter().fold(0.0, f64::max).atan()
 }
 
 /// The azimuth sector a camera can see, widened by `margin` radians.

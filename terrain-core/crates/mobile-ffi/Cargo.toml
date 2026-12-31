@@ -9,7 +9,7 @@ version.workspace = true
 crate-type = ["staticlib", "cdylib", "lib"]
 
 [dependencies]
-engine.workspace = true
+engine = { workspace = true, features = ["geoid"] }
 terrain.workspace = true
 tiles.workspace = true
 serde.workspace = true

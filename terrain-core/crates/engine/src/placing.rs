@@ -80,12 +80,14 @@ impl Placing {
             yaw: Some(num("orientation", "yaw")?),
             pitch: Some(num("orientation", "pitch")?),
             roll: Some(num("orientation", "roll")?),
-            hfov_deg: 2.0
-                * (width as f64 / 2.0 / num("intrinsics", "fx")?)
+            hfov_deg: Some(
+                2.0 * (width as f64 / 2.0 / num("intrinsics", "fx")?)
                     .atan()
                     .to_degrees(),
+            ),
             width,
             height,
+            lens: None,
         };
         let report: Value =
             serde_json::from_str(file("register.json")?).map_err(|e| e.to_string())?;

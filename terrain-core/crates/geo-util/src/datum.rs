@@ -23,8 +23,8 @@ pub trait GeoidModel: Send + Sync {
     }
 }
 
-/// Treats the geoid as the ellipsoid. Used until an EGM2008 grid is bundled;
-/// ellipsoidal input altitudes will then be off by up to ~±100 m.
+/// Treats the geoid as the ellipsoid, for input altitudes that are all orthometric;
+/// ellipsoidal ones would be off by up to ~±100 m.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ZeroGeoid;
 
@@ -73,10 +73,43 @@ impl GeoidModel for GridGeoid {
     }
 }
 
+/// EGM2008 every half degree: 0.22 m (RMS) from the 5' grid, 6.5 m at worst, over 2 m off on
+/// 0.07% of the Earth (`data/make-geoid.mjs`).
+#[cfg(feature = "egm2008")]
+pub fn egm2008() -> &'static GridGeoid {
+    static GRID: std::sync::OnceLock<GridGeoid> = std::sync::OnceLock::new();
+    GRID.get_or_init(|| {
+        let centimetres = include_bytes!("../data/egm2008-30min.i16");
+        let data = centimetres
+            .chunks_exact(2)
+            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 100.0)
+            .collect();
+        GridGeoid::new(-90.0, 0.5, 361, 720, data).expect("the bundled grid has its size")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use approx::assert_abs_diff_eq;
+
+    #[cfg(feature = "egm2008")]
+    #[test]
+    fn egm2008_matches_the_fine_grid() {
+        // From the 5' grid. The low south of Sri Lanka is the lowest of all.
+        for (lon, lat, want) in [
+            (-152.92, 57.745, 13.03),
+            (7.749, 46.021, 54.65),
+            (78.7, 4.7, -106.87),
+            (179.9, -16.3, 51.81),
+        ] {
+            assert_abs_diff_eq!(egm2008().undulation(lon, lat), want, epsilon = 1.0);
+        }
+        // High mountains are where the grid is worst.
+        for (lon, lat, want) in [(86.925, 27.988, -28.38), (-70.011, -32.653, 34.34)] {
+            assert_abs_diff_eq!(egm2008().undulation(lon, lat), want, epsilon = 6.5);
+        }
+    }
 
     #[test]
     fn grid_interpolates_and_wraps() {
