@@ -5,3 +5,4 @@ ios/build/
 ios/*.xcodeproj/
 ios/Generated/Info.plist
 ios/Region/
+ios/Frameworks/

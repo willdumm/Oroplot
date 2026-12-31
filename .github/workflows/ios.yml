@@ -32,10 +32,11 @@ jobs:
       - name: Engine
         run: rustup target add aarch64-apple-ios-sim && cd terrain-core && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo rustc --release -p mobile-ffi --lib --crate-type staticlib --target aarch64-apple-ios-sim
       - run: brew install xcodegen
-      - run: app/ios/get-region.sh
+      - run: app/ios/get-map.sh
       - name: Recorded solves
         run: app/ios/get-bench.sh "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
       - name: Build
+        timeout-minutes: 12
         working-directory: app/ios
         run: |
           xcrun simctl boot 'iPhone 17'
@@ -69,7 +70,7 @@ jobs:
       - name: Engine
         run: rustup target add aarch64-apple-ios && cd terrain-core && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo rustc --release -p mobile-ffi --lib --crate-type staticlib --target aarch64-apple-ios
       - run: brew install xcodegen
-      - run: app/ios/get-region.sh
+      - run: app/ios/get-map.sh
       - name: Recorded solves
         run: app/ios/get-bench.sh "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
       - name: Build and upload

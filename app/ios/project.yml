@@ -13,8 +13,6 @@ settings:
     "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../../terrain-core/target/aarch64-apple-ios-sim/release
     "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../../terrain-core/target/aarch64-apple-ios/release
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-packages:
-  MapLibre: { url: https://github.com/maplibre/maplibre-gl-native-distribution, exactVersion: 7.2.0 }
 targets:
   Terrapic:
     type: application
@@ -42,11 +40,11 @@ targets:
       - path: ../map # style, fonts and icons, made by app/tools/make-style.mjs
         type: folder
         buildPhase: resources
-      - path: Region # one offline region, fetched by app/ios/get-region.sh; without it the app has no map screen
+      - path: Region # one offline region, fetched by app/ios/get-map.sh; without it the app has no map screen
         type: folder
         buildPhase: resources
         optional: true
-    dependencies: [{ package: MapLibre }]
+    dependencies: [{ framework: Frameworks/MapLibre.xcframework, embed: true }] # fetched by app/ios/get-map.sh
     settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.dummthings.oroplot, TARGETED_DEVICE_FAMILY: "1", ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon } }
     info:
       path: Generated/Info.plist
