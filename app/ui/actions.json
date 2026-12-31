@@ -1,4 +1,10 @@
 {
-  "core": ["add", "pickImage", "pickGround", "clearPending", "select", "move", "toggle", "delete", "method", "undo", "redo", "accept"],
-  "shell": { "primary": "Sends add, or move for the selected pair, with the two crosshair positions; if one side is already held, sends the other side's pick from its crosshair", "cancel": "Leaves the screen", "set": "Changes the screen's own state under /ui: {key, value}", "locate": "Moves the map to the GPS position" }
+  "core": ["add","pickImage","pickGround","clearPending","select","move","toggle","delete","method","undo","redo","accept"],
+  "shell": {
+    "primary": "Sends add, or move for the selected pair, with the two crosshair positions; if one side is already held, sends the other side's pick from its crosshair",
+    "cancel": "Leaves the screen",
+    "set": "Changes the screen's own state under /ui: {key, value}",
+    "locate": "Moves the map to the GPS position"
+  },
+  "screens": ["allow","area","areas","back","close","crop","discard","done","draw","edit","erase","export","filter","finish","from","go","improve","keep","layer","layers","level","lines","look","me","mode","name","need","new","notice","nudge","open","pairs","pause","picture","record","rematch","rename","resume","save","search","see","share","shoot","show","shown","stop","strength","sure","take","tool","type","whole"]
 }

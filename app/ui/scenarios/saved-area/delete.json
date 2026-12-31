@@ -1,0 +1,22 @@
+{
+ "title": "Before deleting",
+ "expect": {
+  "name": "Mount Rainier",
+  "map": {
+   "image": "region",
+   "frame_km": 40,
+   "me": null
+  },
+  "bytes": 58000000,
+  "date": "December 2026",
+  "sure": true
+ },
+ "go": {
+  "back": "offline/list",
+  "level": "area/choose",
+  "rename": "-",
+  "delete": "saved-area/delete",
+  "close": "saved-area/ready",
+  "sure": "offline/empty"
+ }
+}

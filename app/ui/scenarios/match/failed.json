@@ -1,0 +1,28 @@
+{
+ "title": "No match",
+ "expect": {
+  "photo": {
+   "picture": "photo",
+   "skyline": "half"
+  },
+  "prompt": {
+   "key": "failed",
+   "tone": "warn"
+  },
+  "progress": null,
+  "reasons": null,
+  "can_judge": true,
+  "lead": "help",
+  "can_stop": false,
+  "need": null,
+  "can_hide": false,
+  "lines_key": "hide"
+ },
+ "go": {
+  "back": "pictures/list",
+  "improve": "improve/start",
+  "accept": "picture/landscape",
+  "stop": "match/failed",
+  "next": "match/good"
+ }
+}

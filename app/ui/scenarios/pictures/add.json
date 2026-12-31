@@ -1,0 +1,85 @@
+{
+ "title": "Adding a picture",
+ "expect": {
+  "any": true,
+  "filters": [
+   {
+    "id": "all",
+    "on": true
+   },
+   {
+    "id": "views",
+    "on": false
+   },
+   {
+    "id": "maps",
+    "on": false
+   }
+  ],
+  "pictures": [
+   {
+    "id": "rainier",
+    "title": "Rainier from Pinnacle Peak",
+    "state": "ready",
+    "tone": "good",
+    "picture": "photo"
+   },
+   {
+    "id": "board",
+    "title": "Paradise trail board",
+    "state": "map",
+    "tone": "good",
+    "picture": "board"
+   },
+   {
+    "id": "muir",
+    "title": "Toward Camp Muir",
+    "state": "check",
+    "tone": "warn",
+    "picture": "photo#right"
+   },
+   {
+    "id": "tahoma",
+    "title": "Little Tahoma",
+    "state": "working",
+    "tone": "plain",
+    "picture": "photo#far"
+   },
+   {
+    "id": "valley",
+    "title": "Nisqually valley",
+    "state": "stuck",
+    "tone": "warn",
+    "picture": "photo#low"
+   },
+   {
+    "id": "adams",
+    "title": "Adams at dusk",
+    "state": "waiting",
+    "tone": "plain",
+    "picture": "photo#dusk"
+   }
+  ],
+  "adding": true
+ },
+ "go": {
+  "tab:map": "map/start",
+  "tab:pictures": "pictures/list",
+  "tab:offline": "offline/list",
+  "take": "camera/ready",
+  "add": "pictures/add",
+  "filter:all": "pictures/list",
+  "filter:views": "pictures/views",
+  "filter:maps": "pictures/maps",
+  "open:rainier": "picture/landscape",
+  "open:board": "picture/board",
+  "open:muir": "match/good",
+  "open:tahoma": "match/working",
+  "open:valley": "match/failed",
+  "open:adams": "match/no-terrain",
+  "close": "pictures/list",
+  "from:library": "match/working",
+  "from:board": "camera/board",
+  "from:file": "board/knows"
+ }
+}

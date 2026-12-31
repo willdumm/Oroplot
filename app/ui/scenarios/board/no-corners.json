@@ -1,0 +1,26 @@
+{
+ "title": "Edges not found",
+ "expect": {
+  "step": "corners",
+  "photo": {
+   "picture": "board",
+   "corners": "default"
+  },
+  "map": null,
+  "prompt": {
+   "key": "no_corners",
+   "tone": "plain"
+  },
+  "name": null,
+  "crop": true,
+  "error_m": null
+ },
+ "go": {
+  "back": "back",
+  "go": "pair-picker",
+  "whole": "pair-picker",
+  "pairs": "pair-picker",
+  "name": "-",
+  "crop": "-"
+ }
+}

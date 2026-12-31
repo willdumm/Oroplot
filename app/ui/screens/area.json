@@ -1,0 +1,16 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "area",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"area","key":"title"}},"leading":"cancel","children":["map","notice","levels","actions"]},
+   {"id":"cancel","component":"Button","label":{"@call":"t","args":{"group":"area","key":"cancel"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
+   {"id":"map","component":"MapView","label":{"@call":"t","args":{"group":"area","key":"map"}},"show":{"@path":"/view/map"}},
+   {"id":"notice","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/notice"}}},"text":{"@call":"t","args":{"group":"area_notice","key":{"@path":"/view/notice/key"}}},"tone":{"@path":"/view/notice/tone"}},
+   {"id":"levels","component":"List","label":{"@call":"t","args":{"group":"area","key":"levels"}},"children":{"path":"/view/levels","componentId":"level"}},
+   {"id":"level","component":"ChoiceRow","label":{"@call":"t","args":{"group":"level","key":{"@path":"id"},"d":{"@call":"size","args":{"bytes":{"@path":"bytes"}}}}},"detail":{"@call":"t","args":{"group":"level_about","key":{"@path":"id"}}},"selected":{"@path":"on"},"enabled":{"@path":"enabled"},"action":{"event":{"name":"level","context":{"id":{"@path":"id"}}}}},
+   {"id":"actions","component":"ActionBar","children":["save"]},
+   {"id":"save","component":"Button","label":{"@call":"t","args":{"group":"area","key":{"@path":"/view/primary/key"},"d":{"@call":"size","args":{"bytes":{"@path":"/view/primary/bytes"}}}}},"action":{"event":{"name":"save","context":{}}},"variant":"primary","enabled":{"@path":"/view/primary/enabled"}}
+  ]
+ }
+}

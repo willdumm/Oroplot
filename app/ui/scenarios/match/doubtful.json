@@ -1,0 +1,40 @@
+{
+ "title": "A doubtful match, and why",
+ "expect": {
+  "photo": {
+   "picture": "photo",
+   "ridges": true,
+   "shift": [
+    0.035,
+    0.012
+   ]
+  },
+  "prompt": {
+   "key": "doubt",
+   "tone": "warn"
+  },
+  "progress": null,
+  "reasons": [
+   {
+    "key": "flat"
+   },
+   {
+    "key": "moved"
+   }
+  ],
+  "can_judge": true,
+  "lead": "improve",
+  "can_stop": false,
+  "need": null,
+  "can_hide": true,
+  "lines_key": "hide"
+ },
+ "go": {
+  "back": "pictures/list",
+  "improve": "improve/start",
+  "accept": "picture/landscape",
+  "stop": "match/failed",
+  "next": "match/good",
+  "lines": "match/good-hidden"
+ }
+}

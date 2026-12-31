@@ -1,0 +1,69 @@
+{
+ "title": "Online, looking at an area that isn’t saved",
+ "expect": {
+  "map": {
+   "image": "region",
+   "me": null,
+   "follow": false,
+   "route": false,
+   "contours": true
+  },
+  "notice": {
+   "key": "unsaved",
+   "tone": "plain",
+   "action": true
+  },
+  "place": null,
+  "track": null,
+  "layers_open": false,
+  "layers": {
+   "terrain": [
+    {
+     "id": "contours",
+     "on": true
+    },
+    {
+     "id": "slope",
+     "on": false
+    },
+    {
+     "id": "shade",
+     "on": true
+    }
+   ],
+   "mine": [
+    {
+     "id": "tracks",
+     "on": true
+    },
+    {
+     "id": "places",
+     "on": true
+    },
+    {
+     "id": "photos",
+     "on": true
+    }
+   ],
+   "pictures": [
+    {
+     "id": "board",
+     "name": "Paradise trail board",
+     "error_m": 40,
+     "on": false
+    }
+   ]
+  }
+ },
+ "go": {
+  "search": "search/start",
+  "layers": "map/layers",
+  "locate": "map/start",
+  "record": "map/recording",
+  "place": "map/place",
+  "tab:pictures": "pictures/list",
+  "tab:offline": "offline/list",
+  "tab:map": "map/start",
+  "notice": "area/choose"
+ }
+}

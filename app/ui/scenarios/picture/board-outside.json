@@ -1,0 +1,57 @@
+{
+ "title": "You’re off the board",
+ "expect": {
+  "kind": "map",
+  "title": "Trail board",
+  "mode": "look",
+  "photo": {
+   "picture": "board",
+   "route": true,
+   "me": "outside"
+  },
+  "map": null,
+  "note": {
+   "key": "outside",
+   "d": 1300
+  },
+  "place": null,
+  "bar": true,
+  "sheet": null,
+  "shown": [
+   {
+    "id": "me",
+    "on": true
+   },
+   {
+    "id": "route",
+    "on": true
+   },
+   {
+    "id": "drawings",
+    "on": true
+   }
+  ],
+  "error_m": 40
+ },
+ "go": {
+  "back": "pictures/list",
+  "share": "picture/board-share",
+  "look:picture": "picture/board",
+  "look:map": "picture/board-map",
+  "shown": "picture/board-shown",
+  "draw": "-",
+  "me": "picture/board",
+  "close": "picture/board",
+  "place": "picture/place",
+  "save": "-",
+  "see": "map/place",
+  "rematch": "pair-picker",
+  "show": "-",
+  "show:ridges": "-",
+  "undo": "-",
+  "tool": "-",
+  "done": "picture/drawn",
+  "export": "-",
+  "strength": "-"
+ }
+}

@@ -1,0 +1,74 @@
+{
+ "title": "Position not good yet",
+ "expect": {
+  "map": {
+   "image": "paradise",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 260
+   },
+   "follow": true,
+   "route": true,
+   "contours": true
+  },
+  "notice": {
+   "key": "gps_rough",
+   "tone": "plain",
+   "action": false
+  },
+  "place": null,
+  "track": null,
+  "layers_open": false,
+  "layers": {
+   "terrain": [
+    {
+     "id": "contours",
+     "on": true
+    },
+    {
+     "id": "slope",
+     "on": false
+    },
+    {
+     "id": "shade",
+     "on": true
+    }
+   ],
+   "mine": [
+    {
+     "id": "tracks",
+     "on": true
+    },
+    {
+     "id": "places",
+     "on": true
+    },
+    {
+     "id": "photos",
+     "on": true
+    }
+   ],
+   "pictures": [
+    {
+     "id": "board",
+     "name": "Paradise trail board",
+     "error_m": 40,
+     "on": false
+    }
+   ]
+  }
+ },
+ "go": {
+  "search": "search/start",
+  "layers": "map/layers",
+  "locate": "map/start",
+  "record": "map/recording",
+  "place": "map/place",
+  "tab:pictures": "pictures/list",
+  "tab:offline": "offline/list",
+  "tab:map": "map/start"
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "map",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"map","key":"title"}},"tab":"map","bleed":true,"leading":"search","children":["map","notice","place","track","layers"]},
+   {"id":"search","component":"Button","label":{"@call":"t","args":{"group":"map","key":"search"}},"action":{"event":{"name":"search","context":{}}},"icon":"search","variant":"field"},
+   {"id":"map","component":"MapView","label":{"@call":"t","args":{"group":"map","key":"title"}},"show":{"@path":"/view/map"},"children":["b_layers","b_locate","b_track"]},
+   {"id":"b_layers","component":"Button","label":{"@call":"t","args":{"group":"map","key":"layers"}},"action":{"event":{"name":"layers","context":{}}},"icon":"layers","iconOnly":true},
+   {"id":"b_locate","component":"Button","label":{"@call":"t","args":{"group":"map","key":"locate"}},"action":{"event":{"name":"locate","context":{}}},"icon":"locate","iconOnly":true,"pressed":{"@path":"/view/map/follow"}},
+   {"id":"b_track","component":"Button","label":{"@call":"t","args":{"group":"map","key":"record"}},"action":{"event":{"name":"record","context":{}}},"icon":"record","iconOnly":true,"visible":{"@call":"not","args":{"value":{"@call":"has","args":{"value":{"@path":"/view/track"}}}}}},
+   {"id":"notice","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/notice"}}},"text":{"@call":"t","args":{"group":"map_notice","key":{"@path":"/view/notice/key"}}},"tone":{"@path":"/view/notice/tone"},"trailing":"notice_do"},
+   {"id":"notice_do","component":"Button","label":{"@call":"t","args":{"group":"map_notice_do","key":{"@path":"/view/notice/key"}}},"action":{"event":{"name":"notice","context":{}}},"variant":"quiet","visible":{"@path":"/view/notice/action"}},
+   {"id":"place","component":"Panel","visible":{"@call":"has","args":{"value":{"@path":"/view/place"}}},"title":{"@path":"/view/place/name"},"detail":{"@call":"t","args":{"group":"place_kind","key":{"@path":"/view/place/kind"},"d":{"@call":"height","args":{"metres":{"@path":"/view/place/height_m"}}}}},"close":"place_close","children":["place_from","place_seen","place_actions"]},
+   {"id":"place_close","component":"Button","label":{"@call":"t","args":{"group":"map","key":"close"}},"action":{"event":{"name":"close","context":{}}},"icon":"close","iconOnly":true},
+   {"id":"place_from","component":"Row","title":{"@call":"t","args":{"group":"map","key":"from_you"}},"value":{"@call":"t","args":{"group":"map","key":"away","d":{"@call":"distance","args":{"metres":{"@path":"/view/place/away_m"}}},"s":{"@path":"/view/place/bearing"}}}},
+   {"id":"place_seen","component":"Row","visible":{"@call":"has","args":{"value":{"@path":"/view/place/picture"}}},"title":{"@call":"t","args":{"group":"map","key":"seen"}},"detail":{"@path":"/view/place/picture/title"},"thumb":{"@path":"/view/place/picture/thumb"},"action":{"event":{"name":"picture","context":{}}}},
+   {"id":"place_actions","component":"ActionBar","children":["place_share","place_save","place_saved"]},
+   {"id":"place_share","component":"Button","label":{"@call":"t","args":{"group":"map","key":"share"}},"action":{"event":{"name":"share","context":{}}},"icon":"share","iconOnly":true},
+   {"id":"place_save","component":"Button","label":{"@call":"t","args":{"group":"map","key":"save"}},"action":{"event":{"name":"save","context":{}}},"variant":"primary","visible":{"@call":"not","args":{"value":{"@path":"/view/place/saved"}}}},
+   {"id":"place_saved","component":"Button","label":{"@call":"t","args":{"group":"map","key":"saved"}},"action":{"event":{"name":"edit","context":{}}},"icon":"check","variant":"plain","visible":{"@path":"/view/place/saved"}},
+   {"id":"track","component":"Panel","visible":{"@call":"has","args":{"value":{"@path":"/view/track"}}},"title":{"@call":"t","args":{"group":"track","key":{"@path":"/view/track/state"}}},"detail":{"@call":"t","args":{"group":"map","key":"track_line","s":{"@path":"/view/track/time"},"d":{"@call":"distance","args":{"metres":{"@path":"/view/track/length_m"}}},"n":{"@call":"height","args":{"metres":{"@path":"/view/track/climb_m"}}}}},"children":["track_name","track_actions","done_actions"]},
+   {"id":"track_name","component":"Field","visible":{"@call":"eq","args":{"value":{"@path":"/view/track/state"},"to":"done"}},"label":{"@call":"t","args":{"group":"map","key":"track_name"}},"value":{"@path":"/view/track/name"},"action":{"event":{"name":"name","context":{}}}},
+   {"id":"track_actions","component":"ActionBar","visible":{"@call":"not","args":{"value":{"@call":"eq","args":{"value":{"@path":"/view/track/state"},"to":"done"}}}},"children":["pause","resume","finish"]},
+   {"id":"pause","component":"Button","label":{"@call":"t","args":{"group":"map","key":"pause"}},"action":{"event":{"name":"pause","context":{}}},"visible":{"@call":"eq","args":{"value":{"@path":"/view/track/state"},"to":"on"}}},
+   {"id":"resume","component":"Button","label":{"@call":"t","args":{"group":"map","key":"resume"}},"action":{"event":{"name":"resume","context":{}}},"visible":{"@call":"eq","args":{"value":{"@path":"/view/track/state"},"to":"paused"}}},
+   {"id":"finish","component":"Button","label":{"@call":"t","args":{"group":"map","key":"finish"}},"action":{"event":{"name":"finish","context":{}}},"variant":"primary"},
+   {"id":"done_actions","component":"ActionBar","visible":{"@call":"eq","args":{"value":{"@path":"/view/track/state"},"to":"done"}},"children":["discard","keep"]},
+   {"id":"discard","component":"Button","label":{"@call":"t","args":{"group":"map","key":"discard"}},"action":{"event":{"name":"discard","context":{}}},"icon":"trash","iconOnly":true},
+   {"id":"keep","component":"Button","label":{"@call":"t","args":{"group":"map","key":"keep"}},"action":{"event":{"name":"keep","context":{}}},"variant":"primary"},
+   {"id":"layers","component":"Sheet","title":{"@call":"t","args":{"group":"map","key":"layers"}},"open":{"@path":"/view/layers_open"},"close":"layers_close","children":["terrain","mine","pics","strength"]},
+   {"id":"layers_close","component":"Button","label":{"@call":"t","args":{"group":"map","key":"done"}},"action":{"event":{"name":"close","context":{}}},"variant":"text"},
+   {"id":"terrain","component":"Section","title":{"@call":"t","args":{"group":"map","key":"terrain"}},"children":{"path":"/view/layers/terrain","componentId":"layer"}},
+   {"id":"mine","component":"Section","title":{"@call":"t","args":{"group":"map","key":"mine"}},"children":{"path":"/view/layers/mine","componentId":"layer"}},
+   {"id":"layer","component":"Switch","label":{"@call":"t","args":{"group":"layer","key":{"@path":"id"}}},"detail":{"@call":"t","args":{"group":"layer_about","key":{"@path":"id"}}},"on":{"@path":"on"},"action":{"event":{"name":"layer","context":{"id":{"@path":"id"}}}}},
+   {"id":"pics","component":"Section","title":{"@call":"t","args":{"group":"map","key":"pics"}},"children":{"path":"/view/layers/pictures","componentId":"pic"}},
+   {"id":"pic","component":"Switch","label":{"@path":"name"},"detail":{"@call":"t","args":{"group":"map","key":"pic_error","d":{"@call":"distance","args":{"metres":{"@path":"error_m"}}}}},"on":{"@path":"on"},"action":{"event":{"name":"layer","context":{"id":{"@path":"id"}}}}},
+   {"id":"strength","component":"Slider","label":{"@call":"t","args":{"group":"map","key":"strength"}},"visible":{"@call":"has","args":{"value":{"@path":"/view/map/board"}}},"value":{"@path":"/view/map/board"},"action":{"event":{"name":"strength","context":{}}}}
+  ]
+ }
+}

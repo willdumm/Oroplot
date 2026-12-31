@@ -1,0 +1,48 @@
+{
+ "title": "Downloading",
+ "expect": {
+  "any": true,
+  "areas": [
+   {
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "state": "ready",
+    "bytes": 58000000,
+    "got": 58000000,
+    "note": "saved Dec 28",
+    "thumb": "map-region",
+    "progress": null,
+    "tone": "plain",
+    "action": false
+   },
+   {
+    "id": "adams",
+    "name": "Mount Adams",
+    "state": "loading",
+    "bytes": 73000000,
+    "got": 31000000,
+    "note": "",
+    "thumb": "map-edge",
+    "progress": 0.42,
+    "tone": "plain",
+    "action": true
+   }
+  ],
+  "notice": {
+   "key": "background",
+   "tone": "plain",
+   "s": null
+  },
+  "used": 89000000,
+  "free": 21000000000
+ },
+ "go": {
+  "tab:map": "map/start",
+  "tab:pictures": "pictures/list",
+  "tab:offline": "offline/list",
+  "new": "area/choose",
+  "open:rainier": "saved-area/ready",
+  "open:adams": "-",
+  "area:adams": "offline/paused"
+ }
+}

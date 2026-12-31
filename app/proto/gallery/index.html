@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Oroplot screens</title>
+<meta name="claude:search" content="Clickable gallery of the phone screens of Oroplot, an offline mountain map that places photos and trail boards on the ground. All screens and states are shown side by side as phones; tapping one opens it to click through. Also called a wireframe or UI prototype.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="screen.css">
+<style>
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+button,input{font:inherit;color:inherit}button{cursor:pointer;touch-action:manipulation}h1,h2,h3,p{margin:0}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+/* Stand-ins for the native views */
+.fill{position:absolute;inset:0;overflow:hidden}.geo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(var(--k,1))}.geo img,.geo svg{position:absolute;inset:0;width:100%;height:100%}.geo svg,.photo svg{overflow:visible}
+.canvas:has(.geo){background:#cfe0d3}.credit{position:absolute;left:6px;bottom:4px;font-size:10px;color:#222;background:rgba(255,255,255,.6);padding:0 4px;border-radius:3px}
+.shot{container-type:size;background:#22241f}.photo{position:absolute;inset:0;margin:auto;aspect-ratio:4/3;width:min(100%,133.33cqh);overflow:hidden}.photo img,.photo svg{position:absolute;inset:0;width:100%;height:100%}.camera .photo{width:auto;height:100%;inset:0 auto;left:50%;transform:translateX(-50%)}.camera:has(.dim) .photo{height:auto;width:100%;inset:0;left:0;transform:none}
+.ln path{fill:none;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}.under{stroke:rgba(255,255,255,.85);stroke-width:5}.route .over{stroke:#c2261c;stroke-width:3}.behind{opacity:.35}.ridge .under{stroke:rgba(10,20,30,.55);stroke-width:3.4}.ridge .over{stroke:#ffe14a;stroke-width:1.6}.ridge.sky .over{stroke-width:2.2}
+.found .under,.stroke .under{stroke:rgba(255,255,255,.8);stroke-width:5}.found .over{stroke:#1767d8;stroke-width:3}.stroke .over{stroke:#d5341b;stroke-width:3.4}
+.me{fill:#1767d8;stroke:#fff;stroke-width:3;vector-effect:non-scaling-stroke}.pale{opacity:.5}.err{fill:rgba(23,103,216,.2);stroke:#1767d8;stroke-width:1;vector-effect:non-scaling-stroke}.cone{fill:rgba(255,225,74,.28);stroke:#8a6a00;stroke-width:1.5}
+.lb circle{fill:#171814;stroke:#fff;stroke-width:2;vector-effect:non-scaling-stroke}.lb text{font:650 13px system-ui,sans-serif;fill:#171814;stroke:#fff;stroke-width:3.5px;paint-order:stroke;stroke-linejoin:round}.photo .lb text{font-size:40px;stroke-width:10px}.lb.on circle{fill:#b83a20}.lb.tap{cursor:pointer}.pole{stroke:#fff;stroke-width:1.5;vector-effect:non-scaling-stroke}.far{font:650 42px system-ui,sans-serif;fill:#171814;stroke:#fff;stroke-width:12px;paint-order:stroke}
+.area path,path.area{fill:rgba(184,58,32,.3);stroke:#b83a20;stroke-width:2.5;vector-effect:non-scaling-stroke}.arrow{fill:#1767d8;stroke:#fff;stroke-width:3;vector-effect:non-scaling-stroke}
+.dim{fill:rgba(15,16,12,.5)}.frame{fill:none;stroke:#fff;stroke-width:3;vector-effect:non-scaling-stroke}.frame.warn{stroke:#ffc861;stroke-dasharray:8 6}.grip{fill:#fff;stroke:#b83a20;stroke-width:3;vector-effect:non-scaling-stroke}.beyond{fill:rgba(60,62,54,.55)}.border{stroke:#171814;stroke-width:2;stroke-dasharray:8 5}
+.cross::before,.cross::after{content:"";position:absolute;left:50%;top:50%;background:#b83a20;box-shadow:0 0 0 1.5px #fff}.cross::before{width:44px;height:2px;margin:-1px -22px}.cross::after{width:2px;height:44px;margin:-22px -1px}
+.level{position:absolute;left:22%;right:22%;top:55%;height:2px;background:#ffe14a;box-shadow:0 0 0 1px rgba(0,0,0,.4)}.badge{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.6);color:#fff;font-size:14px;font-weight:600;padding:4px 12px;border-radius:14px}
+.thumb.right{object-position:100% 0;transform:none}.thumb.right,.thumb.far,.thumb.low{object-fit:none}.thumb.far{object-position:88% 42%}.thumb.right{object-position:60% 30%}.thumb.low{object-position:30% 88%}.thumb.dusk{filter:sepia(.7) hue-rotate(-28deg) saturate(1.8) brightness(.72);transform:scaleX(-1)}
+/* The page */
+.top{background:#17303f url(pictures/photo.webp) 50% 24%/cover;color:#fff;padding:clamp(150px,24vw,300px) max(5vw,16px) 22px;position:relative}.top::before{content:"";position:absolute;inset:40% 0 0;background:linear-gradient(transparent,rgba(12,22,18,.88))}.top>*{position:relative}.top h1{font-size:clamp(32px,5vw,50px);line-height:1.05;letter-spacing:-.02em}.top p{max-width:60ch;margin-top:8px;font-size:17px}
+main{padding:0 max(5vw,16px) 60px}main>h2,#flows>section>h2{font-size:26px;line-height:1.15;letter-spacing:-.01em;margin-top:44px}#flows>section>p,main>p{color:var(--ink-soft);max-width:66ch;margin-top:4px}
+#asks{list-style:none;padding:0;margin:14px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:0 36px}#asks a{display:block;padding:13px 0;border-top:1px solid var(--line);color:inherit;text-decoration:none;height:100%}#asks b{display:block;color:var(--accent);font-size:17px;line-height:1.3}#asks span{display:block;font-size:15px;margin-top:2px}#asks a:hover b{text-decoration:underline}
+.wall{display:flex;gap:22px;overflow-x:auto;padding:16px max(5vw,16px) 14px;margin:0 calc(-1*max(5vw,16px));scroll-snap-type:x proximity}.wall a{flex:none;width:234px;color:inherit;text-decoration:none;scroll-snap-align:start;scroll-margin-left:16px}.wall a>span{display:block;font-size:15px;line-height:1.3;margin-top:9px;font-weight:600}
+.case{width:234px;height:480px;border-radius:26px;border:5px solid #161714;overflow:hidden;background:#161714}.mini{width:390px;height:818px;transform:scale(.5744);transform-origin:0 0;overflow:hidden;position:relative;pointer-events:none}.wall a:hover .case{border-color:var(--accent)}
+#one{height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto}#phone{position:relative;overflow:hidden;background:var(--surface)}#phone iframe{width:100%;height:100%;border:0;display:block}
+#side{background:#161714;color:#f2f3ec;padding:6px 12px max(6px,env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;align-items:center;gap:0 10px}#side p{flex:1 1 100%;font-size:14px;line-height:1.3}#what{font-weight:650}#hint{color:#ffc861}#hint:empty{display:none}#side button,#side a{background:none;border:0;min-height:44px;padding:0 6px;font-weight:650;font-size:15px;color:inherit;text-decoration:underline;text-underline-offset:3px;display:inline-flex;align-items:center}#step,#after{margin-left:auto;display:flex;align-items:center;font-size:14px;font-variant-numeric:tabular-nums}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--surface);padding:10px 16px;border-radius:12px;font-size:15px;width:max-content;max-width:86%;z-index:9}
+@media(min-width:760px) and (min-height:561px){#one{grid-template:minmax(0,1fr)/minmax(0,1fr) 320px;background:var(--raised)}#left{display:grid;place-items:center;padding:16px}#phone{width:min(410px,100%);height:min(838px,calc(100dvh - 32px));border:10px solid #161714;border-radius:42px}#side{flex-direction:column;align-items:flex-start;justify-content:center;gap:8px;padding:28px}#side p{flex:none}#what{font-size:22px!important;line-height:1.2!important}#hint{font-size:16px!important}#step,#after{margin:0}#after{flex-direction:column;align-items:flex-start}}
+@media(max-width:759px),(max-height:560px){#left{display:contents}}
+</style>
+</head>
+<body>
+<div id="all">
+<header class="top"><h1>Oroplot screens</h1><p>The offline map, placing photos, and trail boards as maps, before they are built in Swift. Open any phone and tap through it; it works on your own phone too.</p></header>
+<main>
+<h2>Seven choices to judge</h2><p>Each is how I propose it now. Changing one here is a small edit; in the finished app it isn’t.</p>
+<ol id="asks"></ol>
+<p id="loading">Loading the screens…</p>
+<div id="flows"></div>
+<p style="margin-top:44px;font-size:14px">The landscape and the trail board are computed from elevation data, not photographed. Map data © OpenStreetMap contributors; elevation: Mapterhorn. Names of tracks, sizes and distances are examples; the size of the standard 40 km area is measured.</p>
+</main>
+</div>
+<div id="one" hidden><div id="left"><div id="phone"></div></div>
+<div id="side"><p id="what"></p><p id="hint"></p><button id="toAll" type="button">All screens</button><span id="step"><button id="prev" type="button">Back</button><span id="count"></span><button id="next" type="button">Next</button></span><span id="after" hidden><a href="#board-review">Save the map</a><a href="#match-good">Match of the view</a></span></div></div>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

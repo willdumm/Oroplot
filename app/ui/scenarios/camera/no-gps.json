@@ -1,0 +1,33 @@
+{
+ "title": "No position",
+ "expect": {
+  "camera": {
+   "picture": "photo",
+   "level": true,
+   "error_m": null,
+   "bearing": null
+  },
+  "modes": [
+   {
+    "id": "view",
+    "on": true
+   },
+   {
+    "id": "map",
+    "on": false
+   }
+  ],
+  "hint": {
+   "key": "no_gps",
+   "tone": "warn"
+  },
+  "can_shoot": true
+ },
+ "go": {
+  "back": "back",
+  "shoot": "match/no-position",
+  "mode:map": "camera/board",
+  "mode:view": "camera/ready",
+  "allow": "-"
+ }
+}

@@ -1,0 +1,33 @@
+{
+ "title": "Position still rough",
+ "expect": {
+  "camera": {
+   "picture": "photo",
+   "level": true,
+   "error_m": 65,
+   "bearing": 354
+  },
+  "modes": [
+   {
+    "id": "view",
+    "on": true
+   },
+   {
+    "id": "map",
+    "on": false
+   }
+  ],
+  "hint": {
+   "key": "wait",
+   "tone": "warn"
+  },
+  "can_shoot": true
+ },
+ "go": {
+  "back": "back",
+  "shoot": "match/working",
+  "mode:map": "camera/board",
+  "mode:view": "camera/ready",
+  "allow": "-"
+ }
+}

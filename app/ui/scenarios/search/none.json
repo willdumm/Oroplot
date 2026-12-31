@@ -1,0 +1,15 @@
+{
+ "title": "Nothing found",
+ "expect": {
+  "text": "Skykomish",
+  "any": false,
+  "heading": "results",
+  "results": []
+ },
+ "go": {
+  "back": "back",
+  "open": "map/place",
+  "type": "search/start",
+  "areas": "offline/list"
+ }
+}

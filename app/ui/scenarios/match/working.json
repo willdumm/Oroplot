@@ -1,0 +1,32 @@
+{
+ "title": "Working, by itself",
+ "auto": "match/good",
+ "expect": {
+  "photo": {
+   "picture": "photo",
+   "skyline": "half"
+  },
+  "prompt": {
+   "key": "working",
+   "tone": "plain"
+  },
+  "progress": {
+   "key": "search",
+   "value": 0.55
+  },
+  "reasons": null,
+  "can_judge": false,
+  "lead": "accept",
+  "can_stop": true,
+  "need": null,
+  "can_hide": false,
+  "lines_key": "hide"
+ },
+ "go": {
+  "back": "pictures/list",
+  "improve": "improve/start",
+  "accept": "picture/landscape",
+  "stop": "match/failed",
+  "next": "match/good"
+ }
+}

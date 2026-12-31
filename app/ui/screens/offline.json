@@ -1,0 +1,18 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "offline",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"offline","key":"title"}},"tab":"offline","children":["page","actions"]},
+   {"id":"page","component":"Page","children":["notice","areas","empty","space"]},
+   {"id":"notice","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/notice"}}},"text":{"@call":"t","args":{"group":"offline_notice","key":{"@path":"/view/notice/key"},"s":{"@path":"/view/notice/s"}}},"tone":{"@path":"/view/notice/tone"}},
+   {"id":"areas","component":"Section","visible":{"@path":"/view/any"},"title":{"@call":"t","args":{"group":"offline","key":"areas"}},"children":{"path":"/view/areas","componentId":"area"}},
+   {"id":"area","component":"AreaRow","title":{"@path":"name"},"detail":{"@call":"t","args":{"group":"area_state","key":{"@path":"state"},"s":{"@path":"note"},"d":{"@call":"size","args":{"bytes":{"@path":"bytes"}}},"n":{"@call":"size","args":{"bytes":{"@path":"got"}}}}},"thumb":{"@path":"thumb"},"progress":{"@path":"progress"},"tone":{"@path":"tone"},"action":{"event":{"name":"open","context":{"id":{"@path":"id"}}}},"trailing":"area_do"},
+   {"id":"area_do","component":"Button","label":{"@call":"t","args":{"group":"area_do","key":{"@path":"state"}}},"action":{"event":{"name":"area","context":{"id":{"@path":"id"}}}},"variant":"quiet","visible":{"@path":"action"}},
+   {"id":"empty","component":"Empty","visible":{"@call":"not","args":{"value":{"@path":"/view/any"}}},"icon":"map","title":{"@call":"t","args":{"group":"offline","key":"none"}},"text":{"@call":"t","args":{"group":"offline","key":"none_about"}}},
+   {"id":"space","component":"Row","visible":{"@path":"/view/any"},"title":{"@call":"t","args":{"group":"offline","key":"space"}},"value":{"@call":"t","args":{"group":"offline","key":"space_line","d":{"@call":"size","args":{"bytes":{"@path":"/view/used"}}},"n":{"@call":"size","args":{"bytes":{"@path":"/view/free"}}}}}},
+   {"id":"actions","component":"ActionBar","children":["new"]},
+   {"id":"new","component":"Button","label":{"@call":"t","args":{"group":"offline","key":"new"}},"action":{"event":{"name":"new","context":{}}},"variant":"primary"}
+  ]
+ }
+}

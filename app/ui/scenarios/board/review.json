@@ -1,0 +1,27 @@
+{
+ "title": "After matching: name it and save",
+ "expect": {
+  "step": "review",
+  "photo": null,
+  "map": {
+   "image": "paradise",
+   "board": 0.85,
+   "me": null
+  },
+  "prompt": {
+   "key": "review",
+   "tone": "good"
+  },
+  "name": "Paradise trail board",
+  "crop": true,
+  "error_m": 40
+ },
+ "go": {
+  "back": "back",
+  "go": "picture/board",
+  "whole": "pair-picker",
+  "pairs": "pair-picker",
+  "name": "-",
+  "crop": "-"
+ }
+}

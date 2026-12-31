@@ -1,0 +1,46 @@
+{
+ "title": "On mobile data",
+ "expect": {
+  "map": {
+   "image": "region",
+   "frame_km": 40,
+   "me": null
+  },
+  "levels": [
+   {
+    "id": "light",
+    "bytes": 38000000,
+    "on": false,
+    "enabled": true
+   },
+   {
+    "id": "standard",
+    "bytes": 58000000,
+    "on": true,
+    "enabled": true
+   },
+   {
+    "id": "fine",
+    "bytes": 113000000,
+    "on": false,
+    "enabled": true
+   }
+  ],
+  "notice": {
+   "key": "mobile",
+   "tone": "plain"
+  },
+  "primary": {
+   "key": "later",
+   "bytes": 58000000,
+   "enabled": true
+  }
+ },
+ "go": {
+  "back": "back",
+  "save": "offline/paused",
+  "level:standard": "area/choose",
+  "level:light": "area/light",
+  "level:fine": "area/fine"
+ }
+}

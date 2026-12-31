@@ -1,0 +1,31 @@
+{
+ "title": "Fixing the skyline",
+ "note": "Tap the photo to draw the missing part.",
+ "expect": {
+  "tool": "skyline",
+  "prompt": "skyline",
+  "photo": {
+   "picture": "photo",
+   "skyline": "half",
+   "draws": true
+  },
+  "map": null,
+  "tools": null,
+  "primary": "again",
+  "can_undo": false,
+  "can_go": false
+ },
+ "go": {
+  "back": "improve/start",
+  "tool:skyline": "improve/skyline",
+  "tool:points": "pair-picker",
+  "tool:ridge": "pair-picker",
+  "tool:hand": "improve/hand",
+  "tool:position": "improve/position",
+  "go": "match/good",
+  "undo": "improve/skyline",
+  "erase": "-",
+  "draw": "improve/skyline-drawn",
+  "nudge": "-"
+ }
+}

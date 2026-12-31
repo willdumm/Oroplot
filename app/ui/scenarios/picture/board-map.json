@@ -1,0 +1,61 @@
+{
+ "title": "The same board laid on the map",
+ "expect": {
+  "kind": "map",
+  "title": "Trail board",
+  "mode": "look",
+  "photo": null,
+  "map": {
+   "image": "paradise",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 8
+   },
+   "route": true,
+   "board": 0.8
+  },
+  "note": null,
+  "place": null,
+  "bar": true,
+  "sheet": null,
+  "shown": [
+   {
+    "id": "me",
+    "on": true
+   },
+   {
+    "id": "route",
+    "on": true
+   },
+   {
+    "id": "drawings",
+    "on": true
+   }
+  ],
+  "error_m": 40
+ },
+ "go": {
+  "back": "pictures/list",
+  "share": "picture/board-share",
+  "look:picture": "picture/board",
+  "look:map": "picture/board-map",
+  "shown": "picture/board-shown",
+  "draw": "-",
+  "me": "picture/board-map",
+  "close": "picture/board",
+  "place": "picture/place",
+  "save": "-",
+  "see": "map/place",
+  "rematch": "pair-picker",
+  "show": "-",
+  "show:ridges": "-",
+  "undo": "-",
+  "tool": "-",
+  "done": "picture/drawn",
+  "export": "-",
+  "strength": "-"
+ }
+}

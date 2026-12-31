@@ -1,0 +1,90 @@
+{
+ "title": "The place is saved",
+ "expect": {
+  "map": {
+   "image": "paradise",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 8
+   },
+   "follow": false,
+   "route": true,
+   "contours": true,
+   "marks": [
+    "Panorama Point",
+    "Alta Vista"
+   ],
+   "chosen": "Panorama Point"
+  },
+  "notice": null,
+  "place": {
+   "name": "Panorama Point",
+   "kind": "peak",
+   "height_m": 2059,
+   "away_m": 416,
+   "bearing": "west",
+   "saved": true,
+   "picture": {
+    "title": "Rainier from Pinnacle Peak",
+    "thumb": "photo"
+   }
+  },
+  "track": null,
+  "layers_open": false,
+  "layers": {
+   "terrain": [
+    {
+     "id": "contours",
+     "on": true
+    },
+    {
+     "id": "slope",
+     "on": false
+    },
+    {
+     "id": "shade",
+     "on": true
+    }
+   ],
+   "mine": [
+    {
+     "id": "tracks",
+     "on": true
+    },
+    {
+     "id": "places",
+     "on": true
+    },
+    {
+     "id": "photos",
+     "on": true
+    }
+   ],
+   "pictures": [
+    {
+     "id": "board",
+     "name": "Paradise trail board",
+     "error_m": 40,
+     "on": false
+    }
+   ]
+  }
+ },
+ "go": {
+  "search": "search/start",
+  "layers": "map/layers",
+  "locate": "map/start",
+  "record": "map/recording",
+  "place": "map/place",
+  "tab:pictures": "pictures/list",
+  "tab:offline": "offline/list",
+  "tab:map": "map/start",
+  "close": "map/start",
+  "edit": "-",
+  "share": "-",
+  "picture": "picture/landscape"
+ }
+}

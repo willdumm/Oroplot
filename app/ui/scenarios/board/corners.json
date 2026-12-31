@@ -1,0 +1,26 @@
+{
+ "title": "Edges found",
+ "expect": {
+  "step": "corners",
+  "photo": {
+   "picture": "board",
+   "corners": "found"
+  },
+  "map": null,
+  "prompt": {
+   "key": "corners",
+   "tone": "plain"
+  },
+  "name": null,
+  "crop": true,
+  "error_m": null
+ },
+ "go": {
+  "back": "back",
+  "go": "pair-picker",
+  "whole": "pair-picker",
+  "pairs": "pair-picker",
+  "name": "-",
+  "crop": "-"
+ }
+}

@@ -1,0 +1,23 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "pictures",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"pictures","key":"title"}},"tab":"pictures","children":["filter","page","actions","sheet"]},
+   {"id":"filter","component":"Segments","visible":{"@path":"/view/any"},"label":{"@call":"t","args":{"group":"pictures","key":"filter"}},"children":{"path":"/view/filters","componentId":"f"}},
+   {"id":"f","component":"Segment","label":{"@call":"t","args":{"group":"pictures","key":{"@path":"id"}}},"selected":{"@path":"on"},"action":{"event":{"name":"filter","context":{"id":{"@path":"id"}}}}},
+   {"id":"page","component":"Page","children":["grid","empty"]},
+   {"id":"grid","component":"Grid","visible":{"@path":"/view/any"},"label":{"@call":"t","args":{"group":"pictures","key":"title"}},"children":{"path":"/view/pictures","componentId":"card"}},
+   {"id":"card","component":"PictureCard","title":{"@path":"title"},"detail":{"@call":"t","args":{"group":"picture_state","key":{"@path":"state"}}},"tone":{"@path":"tone"},"picture":{"@path":"picture"},"action":{"event":{"name":"open","context":{"id":{"@path":"id"}}}}},
+   {"id":"empty","component":"Empty","visible":{"@call":"not","args":{"value":{"@path":"/view/any"}}},"icon":"photo","title":{"@call":"t","args":{"group":"pictures","key":"none"}},"text":{"@call":"t","args":{"group":"pictures","key":"none_about"}}},
+   {"id":"actions","component":"ActionBar","children":["library","take"]},
+   {"id":"library","component":"Button","label":{"@call":"t","args":{"group":"pictures","key":"add"}},"action":{"event":{"name":"add","context":{}}},"icon":"plus","iconOnly":true},
+   {"id":"take","component":"Button","label":{"@call":"t","args":{"group":"pictures","key":"take"}},"action":{"event":{"name":"take","context":{}}},"variant":"primary","icon":"camera"},
+   {"id":"sheet","component":"Sheet","title":{"@call":"t","args":{"group":"pictures","key":"add_title"}},"open":{"@path":"/view/adding"},"close":"close","children":["from_library","from_board","from_file"]},
+   {"id":"close","component":"Button","label":{"@call":"t","args":{"group":"pictures","key":"close"}},"action":{"event":{"name":"close","context":{}}},"variant":"text"},
+   {"id":"from_library","component":"Row","icon":"photo","title":{"@call":"t","args":{"group":"pictures","key":"from_library"}},"detail":{"@call":"t","args":{"group":"pictures","key":"from_library_about"}},"action":{"event":{"name":"from","context":{"id":"library"}}}},
+   {"id":"from_board","component":"Row","icon":"camera","title":{"@call":"t","args":{"group":"pictures","key":"from_board"}},"detail":{"@call":"t","args":{"group":"pictures","key":"from_board_about"}},"action":{"event":{"name":"from","context":{"id":"board"}}}},
+   {"id":"from_file","component":"Row","icon":"file","title":{"@call":"t","args":{"group":"pictures","key":"from_file"}},"detail":{"@call":"t","args":{"group":"pictures","key":"from_file_about"}},"action":{"event":{"name":"from","context":{"id":"file"}}}}
+  ]
+ }
+}

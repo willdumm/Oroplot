@@ -1,0 +1,25 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "match",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"match","key":"title"}},"leading":"back","trailing":"lines","children":["photo","prompt","progress","reasons","ask","wait","position"]},
+   {"id":"back","component":"Button","label":{"@call":"t","args":{"group":"match","key":"back"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
+   {"id":"lines","component":"Button","label":{"@call":"t","args":{"group":"match","key":{"@path":"/view/lines_key"}}},"action":{"event":{"name":"lines","context":{}}},"variant":"text","visible":{"@path":"/view/can_hide"}},
+   {"id":"photo","component":"PhotoView","label":{"@call":"t","args":{"group":"match","key":"photo"}},"show":{"@path":"/view/photo"}},
+   {"id":"prompt","component":"Prompt","text":{"@call":"t","args":{"group":"match_prompt","key":{"@path":"/view/prompt/key"}}},"tone":{"@path":"/view/prompt/tone"}},
+   {"id":"progress","component":"Progress","visible":{"@call":"has","args":{"value":{"@path":"/view/progress"}}},"label":{"@call":"t","args":{"group":"match_step","key":{"@path":"/view/progress/key"}}},"value":{"@path":"/view/progress/value"}},
+   {"id":"reasons","component":"List","label":{"@call":"t","args":{"group":"match","key":"why"}},"visible":{"@call":"has","args":{"value":{"@path":"/view/reasons"}}},"children":{"path":"/view/reasons","componentId":"reason"}},
+   {"id":"reason","component":"Text","text":{"@call":"t","args":{"group":"match_reason","key":{"@path":"key"}}}},
+   {"id":"ask","component":"ActionBar","visible":{"@path":"/view/can_judge"},"children":["no","yes","anyway","improve"]},
+   {"id":"no","component":"Button","label":{"@call":"t","args":{"group":"match","key":"no"}},"action":{"event":{"name":"improve","context":{}}},"visible":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"accept"}}},
+   {"id":"yes","component":"Button","label":{"@call":"t","args":{"group":"match","key":"yes"}},"action":{"event":{"name":"accept","context":{}}},"variant":"primary","visible":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"accept"}}},
+   {"id":"anyway","component":"Button","label":{"@call":"t","args":{"group":"match","key":"anyway"}},"action":{"event":{"name":"accept","context":{}}},"visible":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"improve"}}},
+   {"id":"improve","component":"Button","label":{"@call":"t","args":{"group":"match","key":"improve"}},"action":{"event":{"name":"improve","context":{}}},"variant":"primary","visible":{"@call":"not","args":{"value":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"accept"}}}}},
+   {"id":"wait","component":"ActionBar","visible":{"@path":"/view/can_stop"},"children":["stop"]},
+   {"id":"stop","component":"Button","label":{"@call":"t","args":{"group":"match","key":"stop"}},"action":{"event":{"name":"stop","context":{}}}},
+   {"id":"position","component":"ActionBar","visible":{"@call":"has","args":{"value":{"@path":"/view/need"}}},"children":["need"]},
+   {"id":"need","component":"Button","label":{"@call":"t","args":{"group":"match_need","key":{"@path":"/view/need"}}},"action":{"event":{"name":"need","context":{}}},"variant":"primary"}
+  ]
+ }
+}

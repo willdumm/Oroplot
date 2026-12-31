@@ -1,0 +1,73 @@
+{
+ "title": "A tapped spot",
+ "expect": {
+  "kind": "view",
+  "title": "Pinnacle Peak",
+  "mode": "look",
+  "photo": {
+   "picture": "photo",
+   "route": true,
+   "me": "seen",
+   "names": [
+    "Mount Rainier",
+    "Camp Muir",
+    "Panorama Point",
+    "Little Tahoma"
+   ],
+   "chosen": "Panorama Point"
+  },
+  "map": null,
+  "note": null,
+  "place": {
+   "name": "Panorama Point",
+   "away_m": 4935,
+   "height_m": 2059
+  },
+  "bar": false,
+  "sheet": null,
+  "shown": [
+   {
+    "id": "me",
+    "on": true
+   },
+   {
+    "id": "route",
+    "on": true
+   },
+   {
+    "id": "names",
+    "on": true
+   },
+   {
+    "id": "ridges",
+    "on": false
+   },
+   {
+    "id": "drawings",
+    "on": true
+   }
+  ],
+  "error_m": 25
+ },
+ "go": {
+  "back": "pictures/list",
+  "share": "picture/share",
+  "look:picture": "picture/landscape",
+  "look:map": "picture/landscape-map",
+  "shown": "picture/shown",
+  "draw": "picture/draw",
+  "me": "picture/landscape",
+  "close": "picture/landscape",
+  "place": "picture/place",
+  "save": "-",
+  "see": "map/place",
+  "rematch": "improve/start",
+  "show": "-",
+  "show:ridges": "picture/ridges",
+  "undo": "-",
+  "tool": "-",
+  "done": "picture/drawn",
+  "export": "-",
+  "strength": "-"
+ }
+}

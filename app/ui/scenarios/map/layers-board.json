@@ -1,0 +1,75 @@
+{
+ "title": "A trail board switched on as a layer",
+ "expect": {
+  "map": {
+   "image": "paradise",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 8
+   },
+   "follow": true,
+   "route": true,
+   "contours": true,
+   "board": 0.8
+  },
+  "notice": null,
+  "place": null,
+  "track": null,
+  "layers_open": true,
+  "layers": {
+   "terrain": [
+    {
+     "id": "contours",
+     "on": true
+    },
+    {
+     "id": "slope",
+     "on": false
+    },
+    {
+     "id": "shade",
+     "on": true
+    }
+   ],
+   "mine": [
+    {
+     "id": "tracks",
+     "on": true
+    },
+    {
+     "id": "places",
+     "on": true
+    },
+    {
+     "id": "photos",
+     "on": true
+    }
+   ],
+   "pictures": [
+    {
+     "id": "board",
+     "name": "Paradise trail board",
+     "error_m": 40,
+     "on": true
+    }
+   ]
+  }
+ },
+ "go": {
+  "search": "search/start",
+  "layers": "map/layers",
+  "locate": "map/start",
+  "record": "map/recording",
+  "place": "map/place",
+  "tab:pictures": "pictures/list",
+  "tab:offline": "offline/list",
+  "tab:map": "map/start",
+  "close": "map/board",
+  "layer:board": "map/layers",
+  "layer": "-",
+  "strength": "-"
+ }
+}

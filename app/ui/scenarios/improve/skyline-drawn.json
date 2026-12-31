@@ -1,0 +1,29 @@
+{
+ "title": "The missing part drawn",
+ "expect": {
+  "tool": "skyline",
+  "prompt": "skyline_done",
+  "photo": {
+   "picture": "photo",
+   "skyline": "drawn"
+  },
+  "map": null,
+  "tools": null,
+  "primary": "again",
+  "can_undo": true,
+  "can_go": true
+ },
+ "go": {
+  "back": "improve/start",
+  "tool:skyline": "improve/skyline",
+  "tool:points": "pair-picker",
+  "tool:ridge": "pair-picker",
+  "tool:hand": "improve/hand",
+  "tool:position": "improve/position",
+  "go": "match/good",
+  "undo": "improve/skyline",
+  "erase": "-",
+  "draw": "improve/skyline-drawn",
+  "nudge": "-"
+ }
+}

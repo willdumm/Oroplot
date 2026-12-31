@@ -1,0 +1,27 @@
+{
+ "title": "A PDF that already has its position",
+ "expect": {
+  "step": "knows",
+  "photo": null,
+  "map": {
+   "image": "paradise",
+   "board": 0.75,
+   "me": null
+  },
+  "prompt": {
+   "key": "knows",
+   "tone": "plain"
+  },
+  "name": null,
+  "crop": true,
+  "error_m": null
+ },
+ "go": {
+  "back": "back",
+  "go": "board/review",
+  "whole": "pair-picker",
+  "pairs": "pair-picker",
+  "name": "-",
+  "crop": "-"
+ }
+}

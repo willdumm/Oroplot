@@ -1,0 +1,50 @@
+{
+ "title": "Maps only",
+ "expect": {
+  "any": true,
+  "filters": [
+   {
+    "id": "all",
+    "on": false
+   },
+   {
+    "id": "views",
+    "on": false
+   },
+   {
+    "id": "maps",
+    "on": true
+   }
+  ],
+  "pictures": [
+   {
+    "id": "board",
+    "title": "Paradise trail board",
+    "state": "map",
+    "tone": "good",
+    "picture": "board"
+   }
+  ],
+  "adding": false
+ },
+ "go": {
+  "tab:map": "map/start",
+  "tab:pictures": "pictures/list",
+  "tab:offline": "offline/list",
+  "take": "camera/ready",
+  "add": "pictures/add",
+  "filter:all": "pictures/list",
+  "filter:views": "pictures/views",
+  "filter:maps": "pictures/maps",
+  "open:rainier": "picture/landscape",
+  "open:board": "picture/board",
+  "open:muir": "match/good",
+  "open:tahoma": "match/working",
+  "open:valley": "match/failed",
+  "open:adams": "match/no-terrain",
+  "close": "pictures/list",
+  "from:library": "match/working",
+  "from:board": "camera/board",
+  "from:file": "board/knows"
+ }
+}

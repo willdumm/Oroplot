@@ -1,0 +1,28 @@
+{
+ "title": "The same without lines, to compare",
+ "expect": {
+  "photo": {
+   "picture": "photo"
+  },
+  "prompt": {
+   "key": "good",
+   "tone": "plain"
+  },
+  "progress": null,
+  "reasons": null,
+  "can_judge": true,
+  "lead": "accept",
+  "can_stop": false,
+  "need": null,
+  "can_hide": true,
+  "lines_key": "show"
+ },
+ "go": {
+  "back": "pictures/list",
+  "improve": "improve/start",
+  "accept": "picture/landscape",
+  "stop": "match/failed",
+  "next": "match/good",
+  "lines": "match/good"
+ }
+}

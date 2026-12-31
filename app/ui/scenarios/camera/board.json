@@ -1,0 +1,34 @@
+{
+ "title": "Photographing a map: its edges are found",
+ "expect": {
+  "camera": {
+   "picture": "board",
+   "level": false,
+   "error_m": 5,
+   "bearing": 354,
+   "corners": true
+  },
+  "modes": [
+   {
+    "id": "view",
+    "on": false
+   },
+   {
+    "id": "map",
+    "on": true
+   }
+  ],
+  "hint": {
+   "key": "board",
+   "tone": "good"
+  },
+  "can_shoot": true
+ },
+ "go": {
+  "back": "back",
+  "shoot": "board/corners",
+  "mode:map": "camera/board",
+  "mode:view": "camera/ready",
+  "allow": "-"
+ }
+}

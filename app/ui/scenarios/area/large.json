@@ -1,0 +1,47 @@
+{
+ "title": "Too large",
+ "expect": {
+  "map": {
+   "image": "region",
+   "frame_km": 47,
+   "me": null,
+   "warn": true
+  },
+  "levels": [
+   {
+    "id": "light",
+    "bytes": 380000000,
+    "on": false,
+    "enabled": false
+   },
+   {
+    "id": "standard",
+    "bytes": 580000000,
+    "on": true,
+    "enabled": false
+   },
+   {
+    "id": "fine",
+    "bytes": 1130000000,
+    "on": false,
+    "enabled": false
+   }
+  ],
+  "notice": {
+   "key": "large",
+   "tone": "warn"
+  },
+  "primary": {
+   "key": "zoom",
+   "bytes": 580000000,
+   "enabled": false
+  }
+ },
+ "go": {
+  "back": "back",
+  "save": "offline/downloading",
+  "level:standard": "area/choose",
+  "level:light": "area/light",
+  "level:fine": "area/fine"
+ }
+}

@@ -1,0 +1,30 @@
+{
+ "title": "Where you stood",
+ "expect": {
+  "tool": "position",
+  "prompt": "position",
+  "photo": null,
+  "map": {
+   "image": "edge",
+   "cross": true,
+   "me": null
+  },
+  "tools": null,
+  "primary": "here",
+  "can_undo": false,
+  "can_go": true
+ },
+ "go": {
+  "back": "back",
+  "tool:skyline": "improve/skyline",
+  "tool:points": "pair-picker",
+  "tool:ridge": "pair-picker",
+  "tool:hand": "improve/hand",
+  "tool:position": "improve/position",
+  "go": "match/working",
+  "undo": "improve/skyline",
+  "erase": "-",
+  "draw": "improve/skyline-drawn",
+  "nudge": "-"
+ }
+}

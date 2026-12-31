@@ -1,0 +1,28 @@
+{
+ "title": "No terrain on the phone, no signal",
+ "expect": {
+  "photo": {
+   "picture": "photo"
+  },
+  "prompt": {
+   "key": "no_terrain",
+   "tone": "plain"
+  },
+  "progress": null,
+  "reasons": null,
+  "can_judge": false,
+  "lead": "accept",
+  "can_stop": false,
+  "need": "terrain",
+  "can_hide": false,
+  "lines_key": "hide"
+ },
+ "go": {
+  "back": "pictures/list",
+  "improve": "improve/start",
+  "accept": "picture/landscape",
+  "stop": "match/failed",
+  "next": "match/good",
+  "need": "area/mobile-data"
+ }
+}

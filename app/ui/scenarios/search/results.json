@@ -1,0 +1,28 @@
+{
+ "title": "Results, nearest first",
+ "expect": {
+  "text": "sky",
+  "any": true,
+  "heading": "results",
+  "results": [
+   {
+    "name": "Skyline Trail",
+    "kind": "trail",
+    "area": "Mount Rainier",
+    "away_m": 90
+   },
+   {
+    "name": "Skyscraper Mountain",
+    "kind": "summit",
+    "area": "Mount Rainier",
+    "away_m": 15300
+   }
+  ]
+ },
+ "go": {
+  "back": "back",
+  "open": "map/place",
+  "type": "search/none",
+  "areas": "offline/list"
+ }
+}

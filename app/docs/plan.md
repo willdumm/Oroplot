@@ -365,6 +365,9 @@ It is the riskiest interaction in the app, and is the first screen to prototype.
 
 ## 8. Screens
 
+Proposed in more detail since 2026-12-31, with one change: views and map pictures share one place, Pictures. See [ui/screens.md](ui/screens.md)
+and the gallery. This table is updated once the user has approved it.
+
 | Place | Screens |
 |---|---|
 | **Map** (start) | Map; layers; feature or waypoint detail; search (offline, by region); record track |
