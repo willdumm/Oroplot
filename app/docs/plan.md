@@ -230,6 +230,9 @@ rather than fitting to a false horizon.
   otherwise mirror to R2 too.
 - The app cuts any rectangle itself with range requests, as `pmtiles extract` does. That
   avoids a server job and a fixed list of regions. Preset regions are just saved rectangles.
+- Decided 2026-12-31 (user): PMTiles files, not MapLibre's built-in offline database. That asks for every tile
+  separately; ranges need about 100 requests instead of 2,921 for 50 km of Kodiak ([trials.md](trials.md), A). MapLibre's
+  offline packs don't work with PMTiles sources anyway, and the engine reads the same terrain file.
 - Satellite and topo layers in the web demo (Esri, OpenTopoMap) aren't assumed to allow
   offline copies, so they aren't in the plan. Public-domain imagery could be an extra.
 
