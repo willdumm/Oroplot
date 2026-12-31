@@ -1,0 +1,49 @@
+{
+ "title": "Your maps: one is shown at a time",
+ "expect": {
+  "maps": [
+   {
+    "id": "rainier",
+    "name": "Rainier trip",
+    "tracks": 2,
+    "places": 4,
+    "state": "on",
+    "tone": "good"
+   },
+   {
+    "id": "winter",
+    "name": "Winter ideas",
+    "tracks": 5,
+    "places": 1,
+    "state": "off",
+    "tone": "plain"
+   },
+   {
+    "id": "kodiak",
+    "name": "Kodiak",
+    "tracks": 11,
+    "places": 23,
+    "state": "off",
+    "tone": "plain"
+   }
+  ],
+  "sheet": null,
+  "new_name": "",
+  "file": {
+   "name": "",
+   "tracks": 0,
+   "places": 0
+  },
+  "current": "Rainier trip"
+ },
+ "go": {
+  "back": "map/start",
+  "open:rainier": "map/start",
+  "open:winter": "map/other",
+  "open": "-",
+  "data:rainier": "one-map/contents",
+  "data": "-",
+  "import": "maps/import",
+  "new": "maps/new"
+ }
+}

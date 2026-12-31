@@ -1,0 +1,97 @@
+{
+ "title": "Drawing a shape",
+ "auto": "area/drawn",
+ "expect": {
+  "shape": "draw",
+  "map": {
+   "image": "region",
+   "me": null,
+   "poly": [
+    [
+     -15,
+     12
+    ],
+    [
+     -4,
+     19
+    ],
+    [
+     9,
+     15
+    ],
+    [
+     16,
+     2
+    ],
+    [
+     8,
+     -13
+    ]
+   ],
+   "open": true
+  },
+  "level": "standard",
+  "with": "basic",
+  "sheet": null,
+  "levels": [
+   {
+    "id": "light",
+    "bytes": 38000000,
+    "on": false
+   },
+   {
+    "id": "standard",
+    "bytes": 58000000,
+    "on": true
+   },
+   {
+    "id": "fine",
+    "bytes": 113000000,
+    "on": false
+   }
+  ],
+  "parts": [
+   {
+    "id": "map",
+    "bytes": 21000000,
+    "on": true
+   },
+   {
+    "id": "terrain",
+    "bytes": 37000000,
+    "on": true
+   },
+   {
+    "id": "aerial",
+    "bytes": 370000000,
+    "on": false
+   }
+  ],
+  "notice": {
+   "key": "drawing",
+   "tone": "plain"
+  },
+  "primary": {
+   "key": "finish",
+   "bytes": 58000000,
+   "enabled": false
+  }
+ },
+ "go": {
+  "back": "back",
+  "save": "offline/downloading",
+  "shape:rect": "area/choose",
+  "shape:draw": "area/drawing",
+  "level:open": "area/detail",
+  "level:standard": "area/choose",
+  "level:light": "area/light",
+  "level:fine": "area/fine",
+  "include:open": "area/include",
+  "include:map": "-",
+  "include:terrain": "area/no-terrain",
+  "include:aerial": "area/aerial",
+  "close": "area/choose",
+  "undo": "-",
+  "point": "area/drawn"
+ }
+}

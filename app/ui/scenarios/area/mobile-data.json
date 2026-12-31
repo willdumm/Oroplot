@@ -1,29 +1,51 @@
 {
  "title": "On mobile data",
  "expect": {
+  "shape": "rect",
   "map": {
    "image": "region",
-   "frame_km": 40,
-   "me": null
+   "me": null,
+   "frame": [
+    40,
+    40
+   ],
+   "grips": true
   },
+  "level": "standard",
+  "with": "basic",
+  "sheet": null,
   "levels": [
    {
     "id": "light",
     "bytes": 38000000,
-    "on": false,
-    "enabled": true
+    "on": false
    },
    {
     "id": "standard",
     "bytes": 58000000,
-    "on": true,
-    "enabled": true
+    "on": true
    },
    {
     "id": "fine",
     "bytes": 113000000,
-    "on": false,
-    "enabled": true
+    "on": false
+   }
+  ],
+  "parts": [
+   {
+    "id": "map",
+    "bytes": 21000000,
+    "on": true
+   },
+   {
+    "id": "terrain",
+    "bytes": 37000000,
+    "on": true
+   },
+   {
+    "id": "aerial",
+    "bytes": 370000000,
+    "on": false
    }
   ],
   "notice": {
@@ -39,8 +61,17 @@
  "go": {
   "back": "back",
   "save": "offline/paused",
+  "shape:rect": "area/choose",
+  "shape:draw": "area/drawing",
+  "level:open": "area/detail",
   "level:standard": "area/choose",
   "level:light": "area/light",
-  "level:fine": "area/fine"
+  "level:fine": "area/fine",
+  "include:open": "area/include",
+  "include:map": "-",
+  "include:terrain": "area/no-terrain",
+  "include:aerial": "area/aerial",
+  "close": "area/choose",
+  "undo": "-"
  }
 }

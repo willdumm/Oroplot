@@ -1,0 +1,40 @@
+{
+ "title": "Adding your own layer",
+ "expect": {
+  "built": [
+   {
+    "id": "map",
+    "state": "ok"
+   },
+   {
+    "id": "terrain",
+    "state": "ok"
+   },
+   {
+    "id": "aerial",
+    "state": "ok"
+   }
+  ],
+  "own": [
+   {
+    "id": "county",
+    "name": "County trails",
+    "state": "online"
+   }
+  ],
+  "adding": true,
+  "new": {
+   "name": "Ski routes",
+   "address": "https://tiles.example.org/ski.pmtiles"
+  }
+ },
+ "go": {
+  "back": "back",
+  "add": "layers/add",
+  "edit": "-",
+  "close": "layers/list",
+  "name": "-",
+  "type": "-",
+  "save": "layers/list"
+ }
+}

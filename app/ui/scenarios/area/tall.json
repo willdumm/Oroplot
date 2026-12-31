@@ -1,0 +1,74 @@
+{
+ "title": "The rectangle resized",
+ "expect": {
+  "shape": "rect",
+  "map": {
+   "image": "region",
+   "me": null,
+   "frame": [
+    26,
+    46
+   ],
+   "grips": true
+  },
+  "level": "standard",
+  "with": "basic",
+  "sheet": null,
+  "levels": [
+   {
+    "id": "light",
+    "bytes": 30793103,
+    "on": false
+   },
+   {
+    "id": "standard",
+    "bytes": 47000000,
+    "on": true
+   },
+   {
+    "id": "fine",
+    "bytes": 91568966,
+    "on": false
+   }
+  ],
+  "parts": [
+   {
+    "id": "map",
+    "bytes": 21000000,
+    "on": true
+   },
+   {
+    "id": "terrain",
+    "bytes": 26000000,
+    "on": true
+   },
+   {
+    "id": "aerial",
+    "bytes": 370000000,
+    "on": false
+   }
+  ],
+  "notice": null,
+  "primary": {
+   "key": "save",
+   "bytes": 47000000,
+   "enabled": true
+  }
+ },
+ "go": {
+  "back": "back",
+  "save": "offline/downloading",
+  "shape:rect": "area/choose",
+  "shape:draw": "area/drawing",
+  "level:open": "area/detail",
+  "level:standard": "area/choose",
+  "level:light": "area/light",
+  "level:fine": "area/fine",
+  "include:open": "area/include",
+  "include:map": "-",
+  "include:terrain": "area/no-terrain",
+  "include:aerial": "area/aerial",
+  "close": "area/choose",
+  "undo": "-"
+ }
+}

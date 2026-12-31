@@ -1,0 +1,63 @@
+{
+ "title": "On the map, without the shading",
+ "expect": {
+  "kind": "view",
+  "title": "Pinnacle Peak",
+  "mode": "look",
+  "photo": null,
+  "map": {
+   "image": "view",
+   "me": null,
+   "route": true,
+   "sees": true,
+   "viewshed": false,
+   "marks": []
+  },
+  "note": null,
+  "place": null,
+  "bar": true,
+  "sheet": null,
+  "shown": [
+   {
+    "id": "viewshed",
+    "on": false
+   },
+   {
+    "id": "route",
+    "on": true
+   },
+   {
+    "id": "names",
+    "on": true
+   },
+   {
+    "id": "drawings",
+    "on": true
+   }
+  ],
+  "error_m": 25,
+  "map_name": "Rainier trip",
+  "versions": 3
+ },
+ "go": {
+  "back": "pictures/list",
+  "share": "picture/share",
+  "look:picture": "picture/landscape",
+  "look:map": "picture/landscape-map",
+  "shown": "picture/map-shown",
+  "draw": "picture/draw",
+  "me": "picture/landscape",
+  "close": "picture/landscape",
+  "save": "-",
+  "see": "map/place",
+  "rematch": "improve/start",
+  "show": "-",
+  "show:ridges": "picture/ridges",
+  "undo": "-",
+  "tool": "-",
+  "done": "picture/drawn",
+  "export": "-",
+  "strength": "-",
+  "versions": "versions/list"
+ }
+}

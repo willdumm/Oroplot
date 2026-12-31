@@ -1,0 +1,15 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "versions",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"versions","key":"title"}},"leading":"back","children":["photo","notice","page"]},
+   {"id":"back","component":"Button","label":{"@call":"t","args":{"group":"versions","key":"back"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
+   {"id":"photo","component":"PhotoView","label":{"@call":"t","args":{"group":"versions","key":"photo"}},"show":{"@path":"/view/photo"}},
+   {"id":"notice","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/notice"}}},"text":{"@call":"t","args":{"group":"versions_notice","key":{"@path":"/view/notice"},"s":{"@path":"/view/from"}}}},
+   {"id":"page","component":"Page","children":["list"]},
+   {"id":"list","component":"Section","title":{"@call":"t","args":{"group":"versions","key":"choose"}},"children":{"path":"/view/versions","componentId":"v"}},
+   {"id":"v","component":"ChoiceRow","label":{"@path":"note"},"detail":{"@call":"t","args":{"group":"versions","key":"line","s":{"@path":"who"},"d":{"@call":"distance","args":{"metres":{"@path":"error_m"}}},"n":{"@path":"points"}}},"selected":{"@path":"on"},"action":{"event":{"name":"use","context":{"id":{"@path":"id"}}}}}
+  ]
+ }
+}

@@ -4,9 +4,9 @@ Draft 2, 2026-12-29. Prototype: `proto/pair-picker`. Layout: `ui/screens/pair-pi
 States: `ui/scenarios/pair-picker/`. Logic: `proto/pair-picker/core.js`, to be ported to Rust.
 
 **Purpose:** match spots in a picture to spots on the ground until the picture can be placed.
-Used for map overlays first, then monoplot control points and ridge matches.
+Used for georeferenced maps first, then control points and ridge matches of oriented photos.
 
-**Arrives from** "Import and crop" (overlay) or "Improve" (monoplot). **Leaves** by Done, to the fit review
+**Arrives from** "Import and crop" (overlay) or "Improve" (oriented photo). **Leaves** by Done, to the fit review
 or the solved photo, or Cancel, which keeps a draft.
 
 ## How it works
@@ -89,7 +89,7 @@ Hence "nothing checks it yet".
 Flexible (thin-plate spline) is only suggested, from eight pairs, when it predicts left-out pairs
 much better (under 0.6 of the error). These limits are first guesses, to tune on real boards.
 
-For monoplots the fit is the engine's camera solve, and "follow" uses `project` and `unproject`.
+For oriented photos the fit is the engine's camera solve, and "follow" uses `project` and `unproject`.
 Everything else is the same. Not in the prototype yet.
 
 ## Gestures, and doing without them

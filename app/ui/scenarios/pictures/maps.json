@@ -1,5 +1,5 @@
 {
- "title": "Maps only",
+ "title": "Only georeferenced maps",
  "expect": {
   "any": true,
   "filters": [
@@ -30,7 +30,6 @@
  "go": {
   "tab:map": "map/start",
   "tab:pictures": "pictures/list",
-  "tab:offline": "offline/list",
   "take": "camera/ready",
   "add": "pictures/add",
   "filter:all": "pictures/list",
@@ -45,6 +44,7 @@
   "close": "pictures/list",
   "from:library": "match/working",
   "from:board": "camera/board",
-  "from:file": "board/knows"
+  "from:file": "board/knows",
+  "tab:settings": "settings/start"
  }
 }

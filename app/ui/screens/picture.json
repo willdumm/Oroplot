@@ -11,7 +11,7 @@
    {"id":"on_map","component":"Segment","label":{"@call":"t","args":{"group":"picture","key":"on_map"}},"selected":{"@call":"has","args":{"value":{"@path":"/view/map"}}},"action":{"event":{"name":"look","context":{"id":"map"}}}},
    {"id":"photo","component":"PhotoView","visible":{"@call":"has","args":{"value":{"@path":"/view/photo"}}},"label":{"@path":"/view/title"},"show":{"@path":"/view/photo"}},
    {"id":"map","component":"MapView","visible":{"@call":"has","args":{"value":{"@path":"/view/map"}}},"label":{"@path":"/view/title"},"show":{"@path":"/view/map"}},
-   {"id":"note","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/note"}}},"text":{"@call":"t","args":{"group":"picture_note","key":{"@path":"/view/note/key"},"d":{"@call":"distance","args":{"metres":{"@path":"/view/note/d"}}}}},"tone":"plain"},
+   {"id":"note","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/note"}}},"text":{"@call":"t","args":{"group":"picture_note","key":{"@path":"/view/note/key"},"d":{"@call":"distance","args":{"metres":{"@path":"/view/note/d"}}},"s":{"@path":"/view/map_name"}}},"tone":"plain"},
    {"id":"strength","component":"Slider","visible":{"@call":"has","args":{"value":{"@path":"/view/map/board"}}},"label":{"@call":"t","args":{"group":"picture","key":"strength"}},"value":{"@path":"/view/map/board"},"action":{"event":{"name":"strength","context":{}}}},
    {"id":"place","component":"Panel","visible":{"@call":"has","args":{"value":{"@path":"/view/place"}}},"title":{"@path":"/view/place/name"},"detail":{"@call":"t","args":{"group":"picture","key":"place_line","d":{"@call":"distance","args":{"metres":{"@path":"/view/place/away_m"}}},"s":{"@call":"height","args":{"metres":{"@path":"/view/place/height_m"}}}}},"close":"place_close","children":["place_actions"]},
    {"id":"place_close","component":"Button","label":{"@call":"t","args":{"group":"picture","key":"close"}},"action":{"event":{"name":"close","context":{}}},"icon":"close","iconOnly":true},
@@ -28,17 +28,17 @@
    {"id":"b_shown","component":"Button","label":{"@call":"t","args":{"group":"picture","key":"shown"}},"action":{"event":{"name":"shown","context":{}}},"icon":"layers"},
    {"id":"b_draw","component":"Button","label":{"@call":"t","args":{"group":"picture","key":"draw"}},"action":{"event":{"name":"draw","context":{}}},"icon":"draw"},
    {"id":"b_me","component":"Button","label":{"@call":"t","args":{"group":"picture","key":"me"}},"action":{"event":{"name":"me","context":{}}},"icon":"locate","iconOnly":true},
-   {"id":"shown","component":"Sheet","title":{"@call":"t","args":{"group":"picture","key":"shown"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"shown"}},"close":"sheet_close","children":["shown_list","rematch"]},
+   {"id":"shown","component":"Sheet","title":{"@call":"t","args":{"group":"picture","key":"shown"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"shown"}},"close":"sheet_close","children":["shown_list","versions","rematch"]},
    {"id":"sheet_close","component":"Button","label":{"@call":"t","args":{"group":"picture","key":"done"}},"action":{"event":{"name":"close","context":{}}},"variant":"text"},
    {"id":"shown_list","component":"List","label":{"@call":"t","args":{"group":"picture","key":"shown"}},"children":{"path":"/view/shown","componentId":"item"}},
    {"id":"item","component":"Switch","label":{"@call":"t","args":{"group":"shown","key":{"@path":"id"}}},"on":{"@path":"on"},"action":{"event":{"name":"show","context":{"id":{"@path":"id"}}}}},
+   {"id":"versions","component":"Row","visible":{"@call":"eq","args":{"value":{"@path":"/view/kind"},"to":"view"}},"title":{"@call":"t","args":{"group":"picture","key":"versions"}},"value":{"@call":"t","args":{"group":"picture","key":"versions_n","n":{"@path":"/view/versions"}}},"action":{"event":{"name":"versions","context":{}}}},
    {"id":"rematch","component":"Row","title":{"@call":"t","args":{"group":"picture","key":"rematch"}},"detail":{"@call":"t","args":{"group":"picture","key":"error","d":{"@call":"distance","args":{"metres":{"@path":"/view/error_m"}}}}},"action":{"event":{"name":"rematch","context":{}}}},
-   {"id":"share","component":"Sheet","title":{"@call":"t","args":{"group":"picture","key":"share"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"share"}},"close":"share_close","children":["share_warn","as_image","as_file","as_gpx"]},
+   {"id":"share","component":"Sheet","title":{"@call":"t","args":{"group":"picture","key":"share"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"share"}},"close":"share_close","children":["share_warn","as_image","as_file"]},
    {"id":"share_close","component":"Button","label":{"@call":"t","args":{"group":"picture","key":"cancel"}},"action":{"event":{"name":"close","context":{}}},"variant":"text"},
    {"id":"share_warn","component":"Notice","text":{"@call":"t","args":{"group":"share_warn","key":{"@path":"/view/kind"}}},"tone":"warn"},
    {"id":"as_image","component":"Row","icon":"photo","title":{"@call":"t","args":{"group":"picture","key":"as_image"}},"detail":{"@call":"t","args":{"group":"picture","key":"as_image_about"}},"action":{"event":{"name":"export","context":{"id":"image"}}}},
-   {"id":"as_file","component":"Row","icon":"file","title":{"@call":"t","args":{"group":"picture","key":"as_file"}},"detail":{"@call":"t","args":{"group":"picture","key":"as_file_about"}},"action":{"event":{"name":"export","context":{"id":"file"}}}},
-   {"id":"as_gpx","component":"Row","icon":"line","title":{"@call":"t","args":{"group":"picture","key":"as_gpx"}},"detail":{"@call":"t","args":{"group":"picture","key":"as_gpx_about"}},"action":{"event":{"name":"export","context":{"id":"gpx"}}}}
+   {"id":"as_file","component":"Row","icon":"file","title":{"@call":"t","args":{"group":"as_file","key":{"@path":"/view/kind"}}},"detail":{"@call":"t","args":{"group":"as_file_about","key":{"@path":"/view/kind"},"n":{"@path":"/view/versions"}}},"action":{"event":{"name":"export","context":{"id":"file"}}}}
   ]
  }
 }

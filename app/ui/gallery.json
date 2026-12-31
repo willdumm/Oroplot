@@ -3,16 +3,21 @@
  "tabs": [
   "map",
   "pictures",
-  "offline"
+  "settings"
  ],
  "screens": {
   "map": {
    "title": "Map",
-   "about": "The start. Everything here works without signal inside a saved area.",
+   "about": "The start. It shows the data of one named map at a time; its name is at the top. Search is under More.",
    "states": [
     "start",
+    "other",
+    "more",
     "place",
     "place-saved",
+    "track",
+    "track-share",
+    "draw",
     "layers",
     "layers-slope",
     "slope",
@@ -27,48 +32,36 @@
     "no-gps"
    ]
   },
+  "maps": {
+   "title": "My maps",
+   "about": "Named maps hold everything you make: tracks, routes, places, areas.",
+   "states": [
+    "list",
+    "new",
+    "import"
+   ]
+  },
+  "one-map": {
+   "title": "One map",
+   "about": "What’s in it, sharing it, deleting it.",
+   "states": [
+    "contents",
+    "share",
+    "delete"
+   ]
+  },
   "search": {
    "title": "Search",
-   "about": "Over the saved areas, without signal.",
+   "about": "Opened from More on the map. Over the saved areas, without signal.",
    "states": [
     "start",
     "results",
     "none"
    ]
   },
-  "offline": {
-   "title": "Offline maps",
-   "about": "What’s on the phone, and downloads that survive leaving the app.",
-   "states": [
-    "list",
-    "empty",
-    "downloading",
-    "paused",
-    "full"
-   ]
-  },
-  "area": {
-   "title": "Save an area",
-   "about": "Frame it, choose the detail, see the size.",
-   "states": [
-    "choose",
-    "light",
-    "fine",
-    "mobile-data",
-    "large"
-   ]
-  },
-  "saved-area": {
-   "title": "A saved area",
-   "about": "Size, detail, and what deleting it means.",
-   "states": [
-    "ready",
-    "delete"
-   ]
-  },
   "pictures": {
    "title": "Pictures",
-   "about": "Photos of views and photographed maps in one place.",
+   "about": "Oriented photos and georeferenced maps. They show in every named map.",
    "states": [
     "list",
     "views",
@@ -89,7 +82,7 @@
    ]
   },
   "match": {
-   "title": "Match a view",
+   "title": "Match a photo",
    "about": "The app looks for the view by itself. You decide whether it fits.",
    "states": [
     "working",
@@ -112,14 +105,25 @@
     "position"
    ]
   },
+  "versions": {
+   "title": "Versions of an oriented photo",
+   "about": "Everyone’s attempts at its position are kept in the file. One is in use.",
+   "states": [
+    "list",
+    "merged",
+    "first"
+   ]
+  },
   "picture": {
    "title": "Look at a picture",
-   "about": "The same viewer for views and maps, with your position and tracks in it, or laid on the map.",
+   "about": "The same viewer for oriented photos and georeferenced maps, with your position and tracks in it, or on the map.",
    "states": [
     "landscape",
     "place",
     "hidden",
     "landscape-map",
+    "map-shown",
+    "map-plain",
     "shown",
     "ridges",
     "draw",
@@ -133,7 +137,7 @@
    ]
   },
   "board": {
-   "title": "Add a map picture",
+   "title": "Georeference a map",
    "about": "A photographed board, a scan or a PDF. Matching points is the screen you already tried.",
    "states": [
     "corners",
@@ -141,43 +145,100 @@
     "knows",
     "review"
    ]
+  },
+  "settings": {
+   "title": "Settings",
+   "about": "The third place at the bottom.",
+   "states": [
+    "start"
+   ]
+  },
+  "offline": {
+   "title": "Offline maps",
+   "about": "In Settings. What’s on the phone, and downloads that survive leaving the app.",
+   "states": [
+    "list",
+    "empty",
+    "downloading",
+    "paused",
+    "full"
+   ]
+  },
+  "area": {
+   "title": "Save an area",
+   "about": "A rectangle or your own shape, the detail, and which layers.",
+   "states": [
+    "choose",
+    "tall",
+    "drawing",
+    "drawn",
+    "detail",
+    "light",
+    "fine",
+    "include",
+    "aerial",
+    "no-terrain",
+    "mobile-data",
+    "large"
+   ]
+  },
+  "saved-area": {
+   "title": "A saved area",
+   "about": "Size, detail, and what deleting it means.",
+   "states": [
+    "ready",
+    "delete"
+   ]
+  },
+  "layers": {
+   "title": "Map layers",
+   "about": "Your own layers, and which layers can be downloaded.",
+   "states": [
+    "list",
+    "add"
+   ]
   }
  },
  "asks": [
   {
    "see": "pictures/list",
-   "title": "Three places at the bottom",
-   "text": "Map, Pictures, Offline. Views and photographed maps share one library, because both are pictures you find yourself in. A public “Explore” would become the fourth, later."
+   "title": "The names: “oriented photo” and “georeferenced map”",
+   "text": "Oriented is the word in photogrammetry for a photo whose camera position and direction are known. The file would end in .orientedphoto."
   },
   {
-   "see": "match/working",
-   "title": "A photo is matched as soon as it’s added",
-   "text": "No button to start it, and you can leave while it works."
+   "see": "map/start",
+   "title": "The selected map’s name stands at the top",
+   "text": "Tap it to choose another. Only that map’s tracks, places and areas are shown, and new ones go into it."
+  },
+  {
+   "see": "map/more",
+   "title": "Search is under More",
+   "text": "With drawing, importing and sharing the map. Layers, position and recording keep their own buttons."
+  },
+  {
+   "see": "area/choose",
+   "title": "An area is a rectangle or your own shape",
+   "text": "Below it, how detailed it is and which layers it includes. Map and terrain are on at first."
+  },
+  {
+   "see": "picture/landscape-map",
+   "title": "The ground a photo shows is shaded",
+   "text": "Computed from the terrain, so what’s behind a ridge stays clear. Only what is inside the frame counts."
+  },
+  {
+   "see": "versions/merged",
+   "title": "Someone else’s version never replaces yours",
+   "text": "It’s added to the list, and you choose which one is used."
   },
   {
    "see": "match/good",
-   "title": "Only you can say that it fits",
-   "text": "Every match waits for you to compare the lines with the ridges. A doubtful one says why, and offers to improve it first."
+   "title": "Only you can say that a match fits",
+   "text": "A photo is matched as soon as it’s added, then waits for you to compare the lines with the ridges."
   },
   {
    "see": "improve/start",
    "title": "One suggestion when a match is poor",
    "text": "The web page shows all tools at once. Here the app names the one that would help most, with the rest below it."
-  },
-  {
-   "see": "picture/board",
-   "title": "“In the picture” or “On the map”",
-   "text": "One switch at the top of every picture. In the picture, only your position, tracks and names are drawn, never the base map."
-  },
-  {
-   "see": "area/choose",
-   "title": "Detail is a choice of three sizes",
-   "text": "Light, standard or fine, for a square you frame. No list of ready-made regions."
-  },
-  {
-   "see": "picture/share",
-   "title": "Sharing says what it gives away",
-   "text": "An image has no position inside. The Oroplot picture holds the exact spot, and the sheet says so."
   }
  ]
 }

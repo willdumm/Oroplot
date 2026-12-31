@@ -4,8 +4,11 @@
   "name": "Mount Rainier",
   "map": {
    "image": "region",
-   "frame_km": 40,
-   "me": null
+   "me": null,
+   "frame": [
+    40,
+    40
+   ]
   },
   "bytes": 58000000,
   "date": "December 2026",
@@ -17,6 +20,8 @@
   "rename": "-",
   "delete": "saved-area/delete",
   "close": "saved-area/ready",
-  "sure": "offline/empty"
+  "sure": "offline/empty",
+  "share": "-",
+  "include": "area/include"
  }
 }

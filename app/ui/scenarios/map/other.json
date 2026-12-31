@@ -1,0 +1,93 @@
+{
+ "title": "Another map selected: only its data",
+ "note": "The track of Rainier trip is gone; it’s in the other map.",
+ "expect": {
+  "map": {
+   "image": "paradise",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 8
+   },
+   "follow": false,
+   "route": false,
+   "contours": true,
+   "marks": [
+    "Alta Vista"
+   ]
+  },
+  "notice": null,
+  "place": null,
+  "track": null,
+  "layers_open": false,
+  "layers": {
+   "terrain": [
+    {
+     "id": "contours",
+     "on": true
+    },
+    {
+     "id": "slope",
+     "on": false
+    },
+    {
+     "id": "shade",
+     "on": true
+    }
+   ],
+   "mine": [
+    {
+     "id": "tracks",
+     "on": true
+    },
+    {
+     "id": "places",
+     "on": true
+    }
+   ],
+   "pictures": [
+    {
+     "id": "cameras",
+     "name": "Where photos were taken",
+     "kind": "cameras",
+     "error_m": null,
+     "on": true
+    },
+    {
+     "id": "board",
+     "name": "Paradise trail board",
+     "error_m": 40,
+     "on": false,
+     "kind": "georeferenced"
+    }
+   ],
+   "own": [
+    {
+     "id": "county",
+     "name": "County trails",
+     "state": "online",
+     "on": false
+    }
+   ]
+  },
+  "name": "Winter ideas",
+  "sheet": null,
+  "item": null,
+  "route": null,
+  "formats": null
+ },
+ "go": {
+  "layers": "map/layers",
+  "locate": "map/start",
+  "record": "map/recording",
+  "place": "map/place",
+  "tab:pictures": "pictures/list",
+  "tab:map": "map/start",
+  "tab:settings": "settings/start",
+  "maps": "maps/list",
+  "more": "map/more",
+  "layer_add": "layers/add"
+ }
+}

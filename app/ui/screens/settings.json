@@ -1,0 +1,18 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "settings",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"settings","key":"title"}},"tab":"settings","children":["page"]},
+   {"id":"page","component":"Page","children":["maps","general","app"]},
+   {"id":"maps","component":"Section","title":{"@call":"t","args":{"group":"settings","key":"maps"}},"children":["offline","layers"]},
+   {"id":"offline","component":"Row","icon":"download","title":{"@call":"t","args":{"group":"offline","key":"title"}},"detail":{"@call":"t","args":{"group":"settings","key":"offline_about","n":{"@path":"/view/areas"}}},"value":{"@call":"size","args":{"bytes":{"@path":"/view/used"}}},"action":{"event":{"name":"offline","context":{}}}},
+   {"id":"layers","component":"Row","icon":"layers","title":{"@call":"t","args":{"group":"layers","key":"title"}},"detail":{"@call":"t","args":{"group":"settings","key":"layers_about"}},"action":{"event":{"name":"layers","context":{}}}},
+   {"id":"general","component":"Section","title":{"@call":"t","args":{"group":"settings","key":"general"}},"children":["units","allow"]},
+   {"id":"units","component":"Row","title":{"@call":"t","args":{"group":"settings","key":"units"}},"value":{"@call":"t","args":{"group":"settings","key":{"@path":"/view/units"}}},"action":{"event":{"name":"units","context":{}}}},
+   {"id":"allow","component":"Row","title":{"@call":"t","args":{"group":"settings","key":"allow"}},"detail":{"@call":"t","args":{"group":"settings","key":"allow_about"}},"action":{"event":{"name":"allow","context":{}}}},
+   {"id":"app","component":"Section","title":{"@call":"t","args":{"group":"settings","key":"app"}},"children":["about"]},
+   {"id":"about","component":"Row","title":{"@call":"t","args":{"group":"settings","key":"about"}},"action":{"event":{"name":"about","context":{}}}}
+  ]
+ }
+}

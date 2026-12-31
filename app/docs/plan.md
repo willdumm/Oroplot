@@ -7,13 +7,13 @@ Draft 1, 2026-12-29. Not reviewed yet. This replaces sections 2, 3 and 5 of
 ## 1. What the app is
 
 An offline map with two photo tools that share one idea, matching points in a picture to
-points on the ground:
+points on the ground. The user's own data is organized in named maps (section 5b):
 
 - **Offline map:** Protomaps vector basemap, plus hillshade, slope shading and contours made
   on the device from the same elevation data the monoplotting engine uses.
-- **Monoplots:** take or open a landscape photo, solve its camera offline, draw on it, see
-  map features and your position in it, and publish it to a public site when online.
-- **Map overlays:** georeference a photographed trailhead board, a scan, a PDF or a
+- **Oriented photos** (a proposed name; "monoplots" in older notes and in the code): take or open a landscape photo, solve its camera
+  offline, draw on it, see map features and your position in it, and publish it to a public site when online.
+- **Georeferenced maps:** place a photographed trailhead board, a scan, a PDF or a
   screenshot, then use it as a map layer, or keep it as it is with your position and routes drawn on it.
 
 ## 2. Decisions
@@ -227,13 +227,22 @@ rather than fitting to a false horizon.
   Copy a build to R2.
 - Mapterhorn: check its terms and expected load before the app downloads from it directly;
   otherwise mirror to R2 too.
-- The app cuts any rectangle itself with range requests, as `pmtiles extract` does. That
-  avoids a server job and a fixed list of regions. Preset regions are just saved rectangles.
+- The app cuts any shape itself with range requests, as `pmtiles extract` does. That
+  avoids a server job and a fixed list of regions. By default the shape is a rectangle, north up, that the user can resize; it can
+  also be a polygon the user draws (asked for 2026-12-31). [`pmtiles extract`](https://docs.protomaps.com/pmtiles/cli) takes such a polygon as GeoJSON with `--region`;
+  our own cutter in `pmtiles-sync` has to be given the same. Tiles are whole, so the saved part reaches a little beyond the shape.
+  The horizon tiles in the table above are added around either shape.
 - Decided 2026-12-31 (user): PMTiles files, not MapLibre's built-in offline database. That asks for every tile
   separately; ranges need about 100 requests instead of 2,921 for 50 km of Kodiak ([trials.md](trials.md), A). MapLibre's
   offline packs don't work with PMTiles sources anyway, and the engine reads the same terrain file.
 - Satellite and topo layers in the web demo (Esri, OpenTopoMap) aren't assumed to allow
-  offline copies, so they aren't in the plan. Public-domain imagery could be an extra.
+  offline copies, so they can't be downloaded. Aerial imagery that may be copied is a later extra; the user plans to add it.
+
+**What a download contains is chosen each time** (user, 2026-12-31). The vector map and the elevation are on at first; other layers that
+allow it can be added, and either of the two can be left out. Without elevation the app says what won't work there: contours, shading, orienting photos.
+
+**Custom layers** (user, 2026-12-31): the user can add layers of their own by address. **Only layers that the app itself allows can be downloaded.** The list of
+those is ours, kept with each layer's license, attribution, size per tile and greatest zoom; a custom layer is never on it, and says "online only".
 
 **Layers made on the device.** MapLibre Native has hillshade and color relief, but no built-in
 contours, and I found no documented custom-protocol hook that works on both platforms. (Android
@@ -246,7 +255,33 @@ cleartext exception for localhost, battery. Fallback: contours computed at downl
 wait for it. The engine's `render` gives the ridgelines needed for alignment. "By hand" pose
 adjustment works from ridgelines over the photo, not a textured 3D view.
 
-## 6. Monoplots
+## 5b. The user's data: named maps
+
+Decided by the user, 2026-12-31.
+
+- **Everything the user makes on the map belongs to a named map:** tracks, routes, points, areas, any other markup. The user creates and names the maps.
+- **One named map is selected at a time,** and the Map tab shows only its data. New things go into it, also when they are drawn on a photo.
+- **Outside of named maps,** so visible whichever is selected: saved areas, georeferenced maps, oriented photos, custom layers.
+- A first map called "My map" exists from the start, so nobody has to create one before saving a place.
+- Things can be moved or copied from one map to another.
+
+**Import and export** (user, 2026-12-31): whole maps, and single tracks, routes, points or areas. Proposal, to be settled when it's built in phase 2: GPX, KML/KMZ and
+GeoJSON in both directions, asking on import whether it becomes a new map or goes into the selected one.
+
+**Sharing between phones without a network** (user, 2026-12-31): everything in the app can go through the phone's own share sheet, so that AirDrop works:
+
+| What | As |
+|---|---|
+| A named map | One file with everything in it, names and styles included. Its format is to be chosen; opening it on the other phone adds the map |
+| A track, route, point or area | GPX, KML or GeoJSON |
+| A saved area | Its folder as one file, with the manifest, so the other phone checks and uses it without downloading |
+| An oriented photo | `.orientedphoto` ([oriented-photo-format.md](oriented-photo-format.md)) |
+| A georeferenced map | The original image with its pairs, in one file; format to be chosen, after the oriented photo's example |
+
+The app registers these types, so tapping a received file opens it in Oroplot. Large saved areas must be written to disk piece by piece, not built in memory.
+AirDrop is between Apple devices; Android's Quick Share uses the same share sheet there.
+
+## 6. Oriented photos
 
 ### 6.1 Flow on a phone
 
@@ -261,15 +296,18 @@ The web page shows every tool at once. The phone shows one step at a time:
    solved. The user confirms by looking, so nothing is called solved until accepted.
 4. **Improve, only if needed.** The app suggests one tool: redraw the skyline, match a ridge,
    add a point, or move by hand.
-5. **Use.** Draw, measure, show tracks and live position in the photo, export, publish.
+5. **Use.** Draw, measure, show tracks and live position in the photo, export, publish. What is drawn is stored in the selected
+   named map, not in the photo.
+6. **See what it sees** (user, 2026-12-31). The map can shade the ground that is visible in a photo: not a wedge for the view angle, but the terrain in the
+   frame that isn't hidden, computed from the camera and the elevation data. A new engine operation; it needs elevation out to the horizon, like the solve.
 
 A photo can be saved at any step and finished later, on the phone or on the web.
 
 ### 6.2 The file
 
-One versioned format for app, web and server: a folder, zipped for sharing. Draft in
-[monoplot-format.md](monoplot-format.md). It is built from existing parts: OGC GeoPose for the pose, COLMAP's camera models
-for the lens and its distortion, GeoJSON for drawings. Around them it records what the solve depended on (refraction,
+One format for app, web and server: a folder, zipped for sharing. Draft in
+[oriented-photo-format.md](oriented-photo-format.md). It is built from existing parts: OGC GeoPose for the pose, COLMAP's camera models
+for the lens and its distortion. It holds many versions of the solution, by many people, and no drawings. Around them it records what the solve depended on (refraction,
 elevation data, datum) and the evidence, so that it can be solved again.
 
 ### 6.3 Publishing
@@ -277,17 +315,17 @@ elevation data, datum) and the evidence, so that it can be solved again.
 - **Offline first:** the UUID is made on the phone and publishing goes into an outbox. Uploads
   are keyed by content hash, so a retry is harmless. Published revisions don't change; an edit is a new revision.
 - **Server:** Worker API, D1 for records, R2 for images. The public page is the existing web app
-  opened on a monoplot, with map search beside it.
-- **Offline browsing:** a region download can include its public monoplots (positions, cones and
+  opened on an oriented photo, with map search beside it.
+- **Offline browsing:** a region download can include its public oriented photos (positions, cones and
   thumbnails; full photos optional).
-- **Privacy:** a monoplot *is* the photographer's exact position. It can't be blurred without
+- **Privacy:** an oriented photo *is* the photographer's exact position. It can't be blurred without
   breaking it, so the publish screen shows the position and requires a choice of private, by
   link or public. Private is the default. Strip all other metadata. Warn that people may be identifiable.
 - **Public content needs** report, block, takedown, a contact address, in-app account deletion,
-  and a license choice per monoplot. Apple's review checks most of these, so they belong to the first public
+  and a license choice per photo. Apple's review checks most of these, so they belong to the first public
   release, not a later one.
 
-## 7. Map overlays (georeferencing)
+## 7. Georeferenced maps
 
 | Input | Path |
 |---|---|
@@ -336,7 +374,7 @@ staying on the same place.
 
 Rules for "In the picture":
 
-- **One viewer** for boards, scans and monoplots. Only the projection differs: the inverse of the fit for a flat map,
+- **One viewer** for boards, scans and oriented photos. Only the projection differs: the inverse of the fit for a flat map,
   the solved camera and the terrain for a landscape photo. Both sit behind one Rust call, ground points in, picture points out.
 - **Lines are cut into short pieces before projecting,** because a straight route is curved in a flexible fit and on terrain.
   They are clipped at the picture's mask, and at the horizon of a perspective fit.
@@ -352,7 +390,7 @@ The engine can do it, but it comes after the other three cases.
 
 ### The shared part: the pair picker
 
-Monoplot control points, ridge matches and georeferencing are the same interaction: pick here,
+Control points, ridge matches and georeferencing are the same interaction: pick here,
 pick the same thing there, see the error. Design and build it **once** (`PairView` above). On
 a phone:
 
@@ -365,16 +403,15 @@ It is the riskiest interaction in the app, and is the first screen to prototype.
 
 ## 8. Screens
 
-Proposed in more detail since 2026-12-31, with one change: views and map pictures share one place, Pictures. See [ui/screens.md](ui/screens.md)
-and the gallery. This table is updated once the user has approved it.
+Three places at the bottom, as the user asked on 2026-12-31: Map, Pictures, Settings. Details in [ui/screens.md](ui/screens.md)
+and the gallery, which still wait for approval.
 
 | Place | Screens |
 |---|---|
-| **Map** (start) | Map; layers; feature or waypoint detail; search (offline, by region); record track |
-| **Photos** | Library (drafts, solved, published, waiting to upload); capture; monoplot viewer; improve; publish |
-| **Overlays** (in Layers) | List; import and crop; pair picker; fit review; picture viewer (shared with Photos) |
-| **Explore** | Public monoplots on the map and as a list; profile |
-| **Offline** (from Map and Settings) | Regions; choose area and detail; storage |
+| **Map** (start) | Map with the selected named map; named maps and what is in each; layers; place, track or area detail; record; draw; search, behind More; import and share |
+| **Pictures** | Library of oriented photos and georeferenced maps, told apart by name and filter; capture; match; improve; versions; viewer; publish. For maps: import and crop, pair picker, fit review |
+| **Settings** | Offline maps: saved areas, choose area, detail and layers, storage. Custom layers. Units, permissions, about |
+| **Explore** (phase 5) | Public oriented photos on the map and as a list; profile |
 
 ## 9. Building without a daily Mac
 
@@ -422,14 +459,14 @@ Each phase ends with something to try, and a test that can fail.
 | Phase | Work | Done when |
 |---|---|---|
 | **0. Spikes** | **A:** MapLibre on an iPhone in airplane mode with local basemap, elevation and tiles from the Rust server. **B:** the engine on an iPhone through UniFFI. **C:** pair picker prototype on the web gallery, used on a phone. **D:** cloud build to TestFlight; the pair picker’s JSON drawn by A2UI’s SwiftUI renderer, reloaded from Linux. **E:** which iPhone photos carry a sky mask, and how good it is | A: works after suspend and resume; region sizes measured. B: solve time, memory and heat recorded on the skyline test photos, and answers match the desktop. C: you can place a point to a few image pixels with a thumb. D: the gate in section 9. E: a yes or no on the skyline test photos |
-| **1. Core and contract** | `engine` crate split; logic out of the web page's JS; monoplot file format; specs, scenarios and gallery for the phase 2-4 screens | Web app runs on the new crates with unchanged results; you have approved the gallery |
-| **2. Offline map** | Regions, layers, contours, slope, GPS, waypoints, tracks | A day out in airplane mode |
-| **3. Monoplots, private** | Capture, automatic solve, check, improve, draw, export | Photos taken and solved in the field with no signal, and opened on the web |
+| **1. Core and contract** | `engine` crate split; logic out of the web page's JS; oriented photo file format; specs, scenarios and gallery for the phase 2-4 screens | Web app runs on the new crates with unchanged results; you have approved the gallery |
+| **2. Offline map** | Regions of any shape with chosen layers, custom layers, contours, slope, GPS, named maps with waypoints, tracks, routes and areas, import and export, sharing between phones | A day out in airplane mode |
+| **3. Oriented photos, private** | Capture, automatic solve, check, improve, versions, visible-ground shading, draw, export | Photos taken and solved in the field with no signal, and opened on the web |
 | **4. Overlays** | Import, pair picker, fits, masks, warped tiles, the picture viewer from phase 3 on flat maps | A trailhead board is usable within a few minutes, standing at it, both as a layer and as the plain photo with position and a route on it |
 | **5. Publishing** | Accounts, outbox, public pages, Explore, moderation | First public TestFlight, then the App Store |
 | **6. Android** | Compose shell on the same contract | All scenarios render and the same flows pass |
 
-Phases 3 and 4 share the pair picker, and can swap. The monoplot file format is fixed in phase
+Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase
 1, because published files can't be changed afterwards. Compile the core for Android in CI from phase 1, so that it never
 stops building.
 
@@ -440,7 +477,7 @@ stops building.
 | Solves too slow or hot on a phone. A one-point 1.5 km location search takes 5-11 s in a browser on 4 laptop cores | Spike B first; automatic solve starts with the cheap modes; wide searches show progress and can be cancelled |
 | Wrong solve that looks right | User confirms; verdict lists reasons; publish requires acceptance |
 | Local tile server is unreliable on iOS | Spike A; fall back to contours made at download |
-| Rust screen logic feels heavy for simple screens | Use it for screens with real logic (picker, monoplot, regions, publish). Settings and lists can be plain native code with a spec |
+| Rust screen logic feels heavy for simple screens | Use it for screens with real logic (picker, oriented photos, regions, publish). Settings and lists can be plain native code with a spec |
 | The gallery drifts from the app | Same scenario files, checked in CI |
 | Hosting cost and abuse once public | Upload limits per account, reduced public image sizes, reporting before launch |
 | Size of the whole | Phases 2-4 are useful without accounts or a server |
@@ -452,7 +489,8 @@ Settled 2026-12-29: the Mac is for setup and occasional use, with cloud builds (
 Publishing comes after the basic app; internal TestFlight builds start in phase 0.
 
 1. Which iOS version is the minimum? A2UI needs 17 and the newer Vision requests 18. Proposal: 26, so the current one and the one before.
-2. The file format's open points, at the end of [monoplot-format.md](monoplot-format.md).
+2. The name "oriented photo", and with it the file extension ([oriented-photo-format.md](oriented-photo-format.md)).
+3. The one-file formats for a named map and a georeferenced map (section 5b).
 
 ## Sources
 

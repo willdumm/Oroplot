@@ -1,0 +1,28 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "maps",
+  "components": [
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"maps","key":"title"}},"leading":"back","children":["page","actions","new","import"]},
+   {"id":"back","component":"Button","label":{"@call":"t","args":{"group":"maps","key":"close"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
+   {"id":"page","component":"Page","children":["list","about"]},
+   {"id":"list","component":"Section","title":{"@call":"t","args":{"group":"maps","key":"choose"}},"children":{"path":"/view/maps","componentId":"one"}},
+   {"id":"one","component":"AreaRow","title":{"@path":"name"},"detail":{"@call":"t","args":{"group":"maps","key":"line","n":{"@path":"tracks"},"s":{"@path":"places"}}},"tone":{"@path":"tone"},"action":{"event":{"name":"open","context":{"id":{"@path":"id"}}}},"trailing":"details"},
+   {"id":"details","component":"Button","label":{"@call":"t","args":{"group":"maps_do","key":{"@path":"state"}}},"action":{"event":{"name":"data","context":{"id":{"@path":"id"}}}},"variant":"quiet"},
+   {"id":"about","component":"Section","title":{"@call":"t","args":{"group":"maps","key":"every"}},"children":["every"]},
+   {"id":"every","component":"Text","text":{"@call":"t","args":{"group":"maps","key":"every_about"}}},
+   {"id":"actions","component":"ActionBar","children":["b_import","b_new"]},
+   {"id":"b_import","component":"Button","label":{"@call":"t","args":{"group":"map","key":"import"}},"action":{"event":{"name":"import","context":{}}},"icon":"import"},
+   {"id":"b_new","component":"Button","label":{"@call":"t","args":{"group":"maps","key":"new"}},"action":{"event":{"name":"new","context":{}}},"variant":"primary","visible":{"@call":"not","args":{"value":{"@call":"has","args":{"value":{"@path":"/view/sheet"}}}}}},
+   {"id":"new","component":"Sheet","title":{"@call":"t","args":{"group":"maps","key":"new"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"new"}},"close":"sheet_close","children":["name","create"]},
+   {"id":"sheet_close","component":"Button","label":{"@call":"t","args":{"group":"maps","key":"cancel"}},"action":{"event":{"name":"close","context":{}}},"variant":"text"},
+   {"id":"name","component":"Field","label":{"@call":"t","args":{"group":"map","key":"track_name"}},"value":{"@path":"/view/new_name"},"action":{"event":{"name":"name","context":{}}}},
+   {"id":"create","component":"Button","label":{"@call":"t","args":{"group":"maps","key":"create"}},"action":{"event":{"name":"save","context":{}}},"variant":"primary"},
+   {"id":"import","component":"Sheet","title":{"@path":"/view/file/name"},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"import"}},"close":"import_close","children":["found","as_new","as_add"]},
+   {"id":"import_close","component":"Button","label":{"@call":"t","args":{"group":"maps","key":"cancel"}},"action":{"event":{"name":"close","context":{}}},"variant":"text"},
+   {"id":"found","component":"Text","text":{"@call":"t","args":{"group":"maps","key":"found","n":{"@path":"/view/file/tracks"},"s":{"@path":"/view/file/places"}}}},
+   {"id":"as_new","component":"Row","icon":"map","title":{"@call":"t","args":{"group":"maps","key":"as_new"}},"detail":{"@call":"t","args":{"group":"maps","key":"as_new_about"}},"action":{"event":{"name":"import","context":{"id":"new"}}}},
+   {"id":"as_add","component":"Row","icon":"plus","title":{"@call":"t","args":{"group":"maps","key":"as_add","s":{"@path":"/view/current"}}},"detail":{"@call":"t","args":{"group":"maps","key":"as_add_about"}},"action":{"event":{"name":"import","context":{"id":"add"}}}}
+  ]
+ }
+}

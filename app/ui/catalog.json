@@ -1,1189 +1,1195 @@
 {
- "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "https://terrapic.invalid/catalogs/app/v1/catalog.json",
- "protocolVersion": "1.0",
- "title": "terrapic app catalog",
- "description": "The components our screens may use. NATIVE ones are written by hand on each platform; the rest are thin wrappers over the platform’s own controls.",
- "catalogId": "https://terrapic.invalid/catalogs/app/v1/catalog.json",
- "components": {
-  "Screen": {
-   "type": "object",
-   "description": "A full screen. iOS: NavigationStack toolbar. Android: Scaffold with a top bar. Children stack downwards; the PanePair takes the free height.",
-   "properties": {
-    "component": {
-     "const": "Screen"
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://terrapic.invalid/catalogs/app/v1/catalog.json",
+  "protocolVersion": "1.0",
+  "title": "terrapic app catalog",
+  "description": "The components our screens may use. NATIVE ones are written by hand on each platform; the rest are thin wrappers over the platform’s own controls.",
+  "catalogId": "https://terrapic.invalid/catalogs/app/v1/catalog.json",
+  "components": {
+    "Screen": {
+      "type": "object",
+      "description": "A full screen. iOS: NavigationStack toolbar. Android: Scaffold with a top bar. Children stack downwards; the PanePair takes the free height.",
+      "properties": {
+        "component": {
+          "const": "Screen"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "leading": {
+          "$ref": "common_types.json#/$defs/Child"
+        },
+        "trailing": {
+          "$ref": "common_types.json#/$defs/Child"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        },
+        "tab": {
+          "type": "string",
+          "enum": [
+            "map",
+            "pictures",
+            "settings"
+          ],
+          "description": "Shows the bar of top-level places with this one chosen"
+        },
+        "bleed": {
+          "type": "boolean",
+          "description": "The first child reaches the top edge, under the bar"
+        },
+        "dark": {
+          "type": "boolean",
+          "description": "Dark in both themes, for the camera"
+        }
+      },
+      "required": [
+        "component",
+        "title",
+        "children"
+      ]
     },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
+    "PanePair": {
+      "type": "object",
+      "description": "Two views of one place with a divider to drag: stacked when the space is tall, side by side when wide. With only=second, the second fills it.",
+      "properties": {
+        "component": {
+          "const": "PanePair"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "first": {
+          "$ref": "common_types.json#/$defs/Child"
+        },
+        "second": {
+          "$ref": "common_types.json#/$defs/Child"
+        },
+        "only": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "first, second or both"
+        }
+      },
+      "required": [
+        "component",
+        "first",
+        "second"
+      ]
     },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
+    "PicturePane": {
+      "type": "object",
+      "description": "NATIVE. The photo with a crosshair, pan, pinch, turn, loupe and pair markers.",
+      "properties": {
+        "component": {
+          "const": "PicturePane"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "pairs": {
+          "$ref": "common_types.json#/$defs/DataBinding"
+        },
+        "pending": {
+          "$ref": "common_types.json#/$defs/DataBinding"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "pairs"
+      ]
     },
-    "leading": {
-     "$ref": "common_types.json#/$defs/Child"
+    "GroundPane": {
+      "type": "object",
+      "description": "NATIVE. The map with the same gestures as PicturePane; draws the photo over the map in preview.",
+      "properties": {
+        "component": {
+          "const": "GroundPane"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "pairs": {
+          "$ref": "common_types.json#/$defs/DataBinding"
+        },
+        "pending": {
+          "$ref": "common_types.json#/$defs/DataBinding"
+        },
+        "overlay": {
+          "$ref": "common_types.json#/$defs/DynamicNumber"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "pairs"
+      ]
     },
-    "trailing": {
-     "$ref": "common_types.json#/$defs/Child"
+    "Strip": {
+      "type": "object",
+      "description": "A row that scrolls sideways.",
+      "properties": {
+        "component": {
+          "const": "Strip"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "children"
+      ]
     },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
+    "PairChip": {
+      "type": "object",
+      "description": "One pair: number, error, state.",
+      "properties": {
+        "component": {
+          "const": "PairChip"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "number": {
+          "$ref": "common_types.json#/$defs/DynamicNumber"
+        },
+        "detail": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "selected": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "flagged": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "off": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "number",
+        "action"
+      ]
     },
-    "tab": {
-     "type": "string",
-     "enum": [
-      "map",
-      "pictures",
-      "offline"
-     ],
-     "description": "Shows the bar of top-level places with this one chosen"
+    "Prompt": {
+      "type": "object",
+      "description": "One line telling the user what to do next. Announced when it changes.",
+      "properties": {
+        "component": {
+          "const": "Prompt"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "text": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "plain, good or warn"
+        },
+        "trailing": {
+          "$ref": "common_types.json#/$defs/Child"
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
     },
-    "bleed": {
-     "type": "boolean",
-     "description": "The first child reaches the top edge, under the bar"
+    "ActionBar": {
+      "type": "object",
+      "description": "The bottom row of actions; the primary one takes the free width.",
+      "properties": {
+        "component": {
+          "const": "ActionBar"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
     },
-    "dark": {
-     "type": "boolean",
-     "description": "Dark in both themes, for the camera"
+    "Button": {
+      "type": "object",
+      "description": "A labelled action. An icon without visible text still needs the label.",
+      "properties": {
+        "component": {
+          "const": "Button"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "type": "string",
+          "enum": [
+            "undo",
+            "redo",
+            "layers",
+            "locate",
+            "link",
+            "trash",
+            "eye",
+            "search",
+            "record",
+            "close",
+            "share",
+            "check",
+            "plus",
+            "minus",
+            "camera",
+            "photo",
+            "file",
+            "map",
+            "draw",
+            "line",
+            "area",
+            "pin",
+            "erase",
+            "left",
+            "right",
+            "up",
+            "down",
+            "skyline",
+            "points",
+            "ridge",
+            "hand",
+            "more",
+            "settings",
+            "download",
+            "import",
+            "globe",
+            "rect"
+          ]
+        },
+        "iconOnly": {
+          "type": "boolean"
+        },
+        "variant": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "plain",
+            "quiet",
+            "text",
+            "shutter",
+            "title"
+          ]
+        },
+        "enabled": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "pressed": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "action"
+      ]
+    },
+    "Sheet": {
+      "type": "object",
+      "description": "A panel over the lower part of the screen. iOS: sheet with detents. Android: ModalBottomSheet.",
+      "properties": {
+        "component": {
+          "const": "Sheet"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "open": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "close": {
+          "$ref": "common_types.json#/$defs/Child"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "title",
+        "open",
+        "close",
+        "children"
+      ]
+    },
+    "ChoiceRow": {
+      "type": "object",
+      "description": "One of several exclusive choices.",
+      "properties": {
+        "component": {
+          "const": "ChoiceRow"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "detail": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "selected": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "enabled": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "selected",
+        "action"
+      ]
+    },
+    "Slider": {
+      "type": "object",
+      "description": "A labelled value from 0 to 1, bound to the screen state.",
+      "properties": {
+        "component": {
+          "const": "Slider"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicNumber"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value",
+        "action"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "description": "Body text.",
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "text": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "List": {
+      "type": "object",
+      "description": "Rows under each other.",
+      "properties": {
+        "component": {
+          "const": "List"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "children"
+      ]
+    },
+    "MapView": {
+      "type": "object",
+      "description": "NATIVE. The map: position, tracks, marks, a picture laid over it, the ground a photo sees, a rectangle or polygon to choose an area. Children float over it.",
+      "properties": {
+        "component": {
+          "const": "MapView"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "show": {
+          "$ref": "common_types.json#/$defs/DataBinding"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "show"
+      ]
+    },
+    "PhotoView": {
+      "type": "object",
+      "description": "NATIVE. A picture with things drawn into it: ridgelines, skyline, tracks, position, names, corners. Pan and zoom. Children float over it.",
+      "properties": {
+        "component": {
+          "const": "PhotoView"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "show": {
+          "$ref": "common_types.json#/$defs/DataBinding"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "show"
+      ]
+    },
+    "CameraView": {
+      "type": "object",
+      "description": "NATIVE. The live camera with level line, direction and found map edges.",
+      "properties": {
+        "component": {
+          "const": "CameraView"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "show": {
+          "$ref": "common_types.json#/$defs/DataBinding"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "show"
+      ]
+    },
+    "Page": {
+      "type": "object",
+      "description": "The part that scrolls and takes the free height.",
+      "properties": {
+        "component": {
+          "const": "Page"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Panel": {
+      "type": "object",
+      "description": "About one chosen thing, under the map or picture, which stays usable. iOS: sheet at a small detent that doesn’t dim. Android: BottomSheetScaffold.",
+      "properties": {
+        "component": {
+          "const": "Panel"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "detail": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "close": {
+          "$ref": "common_types.json#/$defs/Child"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "title",
+        "children"
+      ]
+    },
+    "Section": {
+      "type": "object",
+      "description": "Rows under a heading.",
+      "properties": {
+        "component": {
+          "const": "Section"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "title",
+        "children"
+      ]
+    },
+    "Row": {
+      "type": "object",
+      "description": "A line in a list. With an action it leads somewhere.",
+      "properties": {
+        "component": {
+          "const": "Row"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "detail": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "thumb": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "title"
+      ]
+    },
+    "AreaRow": {
+      "type": "object",
+      "description": "A saved area: small map, state, progress while downloading.",
+      "properties": {
+        "component": {
+          "const": "AreaRow"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "detail": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "thumb": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "progress": {
+          "$ref": "common_types.json#/$defs/DynamicNumber"
+        },
+        "tone": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        },
+        "trailing": {
+          "$ref": "common_types.json#/$defs/Child"
+        }
+      },
+      "required": [
+        "component",
+        "title",
+        "detail",
+        "action"
+      ]
+    },
+    "Switch": {
+      "type": "object",
+      "description": "On or off. iOS: Toggle. Android: Switch.",
+      "properties": {
+        "component": {
+          "const": "Switch"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "detail": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "on": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "on",
+        "action"
+      ]
+    },
+    "Segments": {
+      "type": "object",
+      "description": "Two or three views of the same thing. iOS: segmented Picker. Android: SegmentedButton.",
+      "properties": {
+        "component": {
+          "const": "Segments"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "children"
+      ]
+    },
+    "Segment": {
+      "type": "object",
+      "description": "One part of Segments.",
+      "properties": {
+        "component": {
+          "const": "Segment"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "selected": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "selected",
+        "action"
+      ]
+    },
+    "Notice": {
+      "type": "object",
+      "description": "Something to know, in place, never a popup.",
+      "properties": {
+        "component": {
+          "const": "Notice"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "text": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "trailing": {
+          "$ref": "common_types.json#/$defs/Child"
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "Progress": {
+      "type": "object",
+      "description": "How far a longer task is.",
+      "properties": {
+        "component": {
+          "const": "Progress"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicNumber"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value"
+      ]
+    },
+    "Field": {
+      "type": "object",
+      "description": "One line of text to type.",
+      "properties": {
+        "component": {
+          "const": "Field"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value",
+        "action"
+      ]
+    },
+    "Grid": {
+      "type": "object",
+      "description": "Pictures next to each other, as many as fit.",
+      "properties": {
+        "component": {
+          "const": "Grid"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "children"
+      ]
+    },
+    "PictureCard": {
+      "type": "object",
+      "description": "A picture in the library with its name and what it needs.",
+      "properties": {
+        "component": {
+          "const": "PictureCard"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "detail": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "picture": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        }
+      },
+      "required": [
+        "component",
+        "title",
+        "detail",
+        "picture",
+        "action"
+      ]
+    },
+    "Empty": {
+      "type": "object",
+      "description": "Shown instead of an empty list: what would be here and how to begin.",
+      "properties": {
+        "component": {
+          "const": "Empty"
+        },
+        "visible": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "Drawn only when true; default true"
+        },
+        "icon": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "text": {
+          "$ref": "common_types.json#/$defs/DynamicString"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component",
+        "title",
+        "text"
+      ]
     }
-   },
-   "required": [
-    "component",
-    "title",
-    "children"
-   ]
   },
-  "PanePair": {
-   "type": "object",
-   "description": "Two views of one place with a divider to drag: stacked when the space is tall, side by side when wide. With only=second, the second fills it.",
-   "properties": {
-    "component": {
-     "const": "PanePair"
+  "functions": {
+    "t": {
+      "type": "object",
+      "description": "Text from ui/strings by group and key, with {n}, {d} and {s} filled in.",
+      "returnType": "string",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "t"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "group": {
+              "type": "string"
+            },
+            "key": {
+              "$ref": "common_types.json#/$defs/DynamicString"
+            },
+            "n": {
+              "$ref": "common_types.json#/$defs/DynamicNumber"
+            },
+            "d": {
+              "$ref": "common_types.json#/$defs/DynamicString"
+            },
+            "s": {
+              "$ref": "common_types.json#/$defs/DynamicString"
+            }
+          },
+          "required": [
+            "group",
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
     },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
+    "distance": {
+      "type": "object",
+      "description": "Metres as text in the user’s units.",
+      "returnType": "string",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "distance"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "metres": {
+              "$ref": "common_types.json#/$defs/DynamicNumber"
+            }
+          },
+          "required": [
+            "metres"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
     },
-    "first": {
-     "$ref": "common_types.json#/$defs/Child"
+    "eq": {
+      "type": "object",
+      "description": "True if two values are equal.",
+      "returnType": "boolean",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "eq"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "value": {},
+            "to": {}
+          },
+          "required": [
+            "value",
+            "to"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
     },
-    "second": {
-     "$ref": "common_types.json#/$defs/Child"
+    "has": {
+      "type": "object",
+      "description": "True if the value is not null.",
+      "returnType": "boolean",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "has"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "value": {}
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
     },
-    "only": {
-     "$ref": "common_types.json#/$defs/DynamicString",
-     "description": "first, second or both"
+    "not": {
+      "type": "object",
+      "description": "Negation.",
+      "returnType": "boolean",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "not"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "common_types.json#/$defs/DynamicBoolean"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "all": {
+      "type": "object",
+      "description": "True if every value is true.",
+      "returnType": "boolean",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "all"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "values": {
+              "type": "array",
+              "items": {
+                "$ref": "common_types.json#/$defs/DynamicBoolean"
+              }
+            }
+          },
+          "required": [
+            "values"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "height": {
+      "type": "object",
+      "description": "Height or climb in metres as text in the user’s units.",
+      "returnType": "string",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "height"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "metres": {
+              "$ref": "common_types.json#/$defs/DynamicNumber"
+            }
+          },
+          "required": [
+            "metres"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "size": {
+      "type": "object",
+      "description": "Bytes as text.",
+      "returnType": "string",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "size"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "$ref": "common_types.json#/$defs/DynamicNumber"
+            }
+          },
+          "required": [
+            "bytes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
     }
-   },
-   "required": [
-    "component",
-    "first",
-    "second"
-   ]
-  },
-  "PicturePane": {
-   "type": "object",
-   "description": "NATIVE. The photo with a crosshair, pan, pinch, turn, loupe and pair markers.",
-   "properties": {
-    "component": {
-     "const": "PicturePane"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "pairs": {
-     "$ref": "common_types.json#/$defs/DataBinding"
-    },
-    "pending": {
-     "$ref": "common_types.json#/$defs/DataBinding"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "pairs"
-   ]
-  },
-  "GroundPane": {
-   "type": "object",
-   "description": "NATIVE. The map with the same gestures as PicturePane; draws the photo over the map in preview.",
-   "properties": {
-    "component": {
-     "const": "GroundPane"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "pairs": {
-     "$ref": "common_types.json#/$defs/DataBinding"
-    },
-    "pending": {
-     "$ref": "common_types.json#/$defs/DataBinding"
-    },
-    "overlay": {
-     "$ref": "common_types.json#/$defs/DynamicNumber"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "pairs"
-   ]
-  },
-  "Strip": {
-   "type": "object",
-   "description": "A row that scrolls sideways.",
-   "properties": {
-    "component": {
-     "const": "Strip"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "children"
-   ]
-  },
-  "PairChip": {
-   "type": "object",
-   "description": "One pair: number, error, state.",
-   "properties": {
-    "component": {
-     "const": "PairChip"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "number": {
-     "$ref": "common_types.json#/$defs/DynamicNumber"
-    },
-    "detail": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "selected": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "flagged": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "off": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "number",
-    "action"
-   ]
-  },
-  "Prompt": {
-   "type": "object",
-   "description": "One line telling the user what to do next. Announced when it changes.",
-   "properties": {
-    "component": {
-     "const": "Prompt"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "text": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "tone": {
-     "$ref": "common_types.json#/$defs/DynamicString",
-     "description": "plain, good or warn"
-    },
-    "trailing": {
-     "$ref": "common_types.json#/$defs/Child"
-    }
-   },
-   "required": [
-    "component",
-    "text"
-   ]
-  },
-  "ActionBar": {
-   "type": "object",
-   "description": "The bottom row of actions; the primary one takes the free width.",
-   "properties": {
-    "component": {
-     "const": "ActionBar"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "children"
-   ]
-  },
-  "Button": {
-   "type": "object",
-   "description": "A labelled action. An icon without visible text still needs the label.",
-   "properties": {
-    "component": {
-     "const": "Button"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "icon": {
-     "type": "string",
-     "enum": [
-      "undo",
-      "redo",
-      "layers",
-      "locate",
-      "link",
-      "trash",
-      "eye",
-      "search",
-      "record",
-      "close",
-      "share",
-      "check",
-      "plus",
-      "minus",
-      "camera",
-      "photo",
-      "file",
-      "map",
-      "draw",
-      "line",
-      "area",
-      "pin",
-      "erase",
-      "left",
-      "right",
-      "up",
-      "down",
-      "skyline",
-      "points",
-      "ridge",
-      "hand"
-     ]
-    },
-    "iconOnly": {
-     "type": "boolean"
-    },
-    "variant": {
-     "type": "string",
-     "enum": [
-      "primary",
-      "plain",
-      "quiet",
-      "text",
-      "field",
-      "shutter"
-     ]
-    },
-    "enabled": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "pressed": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "action"
-   ]
-  },
-  "Sheet": {
-   "type": "object",
-   "description": "A panel over the lower part of the screen. iOS: sheet with detents. Android: ModalBottomSheet.",
-   "properties": {
-    "component": {
-     "const": "Sheet"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "open": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "close": {
-     "$ref": "common_types.json#/$defs/Child"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "title",
-    "open",
-    "close",
-    "children"
-   ]
-  },
-  "ChoiceRow": {
-   "type": "object",
-   "description": "One of several exclusive choices.",
-   "properties": {
-    "component": {
-     "const": "ChoiceRow"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "detail": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "selected": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "enabled": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "selected",
-    "action"
-   ]
-  },
-  "Slider": {
-   "type": "object",
-   "description": "A labelled value from 0 to 1, bound to the screen state.",
-   "properties": {
-    "component": {
-     "const": "Slider"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "value": {
-     "$ref": "common_types.json#/$defs/DynamicNumber"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "value",
-    "action"
-   ]
-  },
-  "Text": {
-   "type": "object",
-   "description": "Body text.",
-   "properties": {
-    "component": {
-     "const": "Text"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "text": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    }
-   },
-   "required": [
-    "component",
-    "text"
-   ]
-  },
-  "List": {
-   "type": "object",
-   "description": "Rows under each other.",
-   "properties": {
-    "component": {
-     "const": "List"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "children"
-   ]
-  },
-  "MapView": {
-   "type": "object",
-   "description": "NATIVE. The map: position, tracks, marks, a picture laid over it, a frame to choose an area. Children float over it.",
-   "properties": {
-    "component": {
-     "const": "MapView"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "show": {
-     "$ref": "common_types.json#/$defs/DataBinding"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "show"
-   ]
-  },
-  "PhotoView": {
-   "type": "object",
-   "description": "NATIVE. A picture with things drawn into it: ridgelines, skyline, tracks, position, names, corners. Pan and zoom. Children float over it.",
-   "properties": {
-    "component": {
-     "const": "PhotoView"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "show": {
-     "$ref": "common_types.json#/$defs/DataBinding"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "show"
-   ]
-  },
-  "CameraView": {
-   "type": "object",
-   "description": "NATIVE. The live camera with level line, direction and found map edges.",
-   "properties": {
-    "component": {
-     "const": "CameraView"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "show": {
-     "$ref": "common_types.json#/$defs/DataBinding"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "show"
-   ]
-  },
-  "Page": {
-   "type": "object",
-   "description": "The part that scrolls and takes the free height.",
-   "properties": {
-    "component": {
-     "const": "Page"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "children"
-   ]
-  },
-  "Panel": {
-   "type": "object",
-   "description": "About one chosen thing, under the map or picture, which stays usable. iOS: sheet at a small detent that doesn’t dim. Android: BottomSheetScaffold.",
-   "properties": {
-    "component": {
-     "const": "Panel"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "detail": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "close": {
-     "$ref": "common_types.json#/$defs/Child"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "title",
-    "children"
-   ]
-  },
-  "Section": {
-   "type": "object",
-   "description": "Rows under a heading.",
-   "properties": {
-    "component": {
-     "const": "Section"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "title",
-    "children"
-   ]
-  },
-  "Row": {
-   "type": "object",
-   "description": "A line in a list. With an action it leads somewhere.",
-   "properties": {
-    "component": {
-     "const": "Row"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "detail": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "value": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "icon": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "thumb": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "tone": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "title"
-   ]
-  },
-  "AreaRow": {
-   "type": "object",
-   "description": "A saved area: small map, state, progress while downloading.",
-   "properties": {
-    "component": {
-     "const": "AreaRow"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "detail": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "thumb": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "progress": {
-     "$ref": "common_types.json#/$defs/DynamicNumber"
-    },
-    "tone": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    },
-    "trailing": {
-     "$ref": "common_types.json#/$defs/Child"
-    }
-   },
-   "required": [
-    "component",
-    "title",
-    "detail",
-    "action"
-   ]
-  },
-  "Switch": {
-   "type": "object",
-   "description": "On or off. iOS: Toggle. Android: Switch.",
-   "properties": {
-    "component": {
-     "const": "Switch"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "detail": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "on": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "on",
-    "action"
-   ]
-  },
-  "Segments": {
-   "type": "object",
-   "description": "Two or three views of the same thing. iOS: segmented Picker. Android: SegmentedButton.",
-   "properties": {
-    "component": {
-     "const": "Segments"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "children"
-   ]
-  },
-  "Segment": {
-   "type": "object",
-   "description": "One part of Segments.",
-   "properties": {
-    "component": {
-     "const": "Segment"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "selected": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "selected",
-    "action"
-   ]
-  },
-  "Notice": {
-   "type": "object",
-   "description": "Something to know, in place, never a popup.",
-   "properties": {
-    "component": {
-     "const": "Notice"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "text": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "tone": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "trailing": {
-     "$ref": "common_types.json#/$defs/Child"
-    }
-   },
-   "required": [
-    "component",
-    "text"
-   ]
-  },
-  "Progress": {
-   "type": "object",
-   "description": "How far a longer task is.",
-   "properties": {
-    "component": {
-     "const": "Progress"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "value": {
-     "$ref": "common_types.json#/$defs/DynamicNumber"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "value"
-   ]
-  },
-  "Field": {
-   "type": "object",
-   "description": "One line of text to type.",
-   "properties": {
-    "component": {
-     "const": "Field"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "value": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "value",
-    "action"
-   ]
-  },
-  "Grid": {
-   "type": "object",
-   "description": "Pictures next to each other, as many as fit.",
-   "properties": {
-    "component": {
-     "const": "Grid"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "label": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "label",
-    "children"
-   ]
-  },
-  "PictureCard": {
-   "type": "object",
-   "description": "A picture in the library with its name and what it needs.",
-   "properties": {
-    "component": {
-     "const": "PictureCard"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "detail": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "tone": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "picture": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "action": {
-     "$ref": "common_types.json#/$defs/Action"
-    }
-   },
-   "required": [
-    "component",
-    "title",
-    "detail",
-    "picture",
-    "action"
-   ]
-  },
-  "Empty": {
-   "type": "object",
-   "description": "Shown instead of an empty list: what would be here and how to begin.",
-   "properties": {
-    "component": {
-     "const": "Empty"
-    },
-    "visible": {
-     "$ref": "common_types.json#/$defs/DynamicBoolean",
-     "description": "Drawn only when true; default true"
-    },
-    "icon": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "title": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "text": {
-     "$ref": "common_types.json#/$defs/DynamicString"
-    },
-    "children": {
-     "$ref": "common_types.json#/$defs/ChildList"
-    }
-   },
-   "required": [
-    "component",
-    "title",
-    "text"
-   ]
   }
- },
- "functions": {
-  "t": {
-   "type": "object",
-   "description": "Text from ui/strings by group and key, with {n}, {d} and {s} filled in.",
-   "returnType": "string",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "t"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "group": {
-       "type": "string"
-      },
-      "key": {
-       "$ref": "common_types.json#/$defs/DynamicString"
-      },
-      "n": {
-       "$ref": "common_types.json#/$defs/DynamicNumber"
-      },
-      "d": {
-       "$ref": "common_types.json#/$defs/DynamicString"
-      },
-      "s": {
-       "$ref": "common_types.json#/$defs/DynamicString"
-      }
-     },
-     "required": [
-      "group",
-      "key"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  },
-  "distance": {
-   "type": "object",
-   "description": "Metres as text in the user’s units.",
-   "returnType": "string",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "distance"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "metres": {
-       "$ref": "common_types.json#/$defs/DynamicNumber"
-      }
-     },
-     "required": [
-      "metres"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  },
-  "eq": {
-   "type": "object",
-   "description": "True if two values are equal.",
-   "returnType": "boolean",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "eq"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "value": {},
-      "to": {}
-     },
-     "required": [
-      "value",
-      "to"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  },
-  "has": {
-   "type": "object",
-   "description": "True if the value is not null.",
-   "returnType": "boolean",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "has"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "value": {}
-     },
-     "required": [
-      "value"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  },
-  "not": {
-   "type": "object",
-   "description": "Negation.",
-   "returnType": "boolean",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "not"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "value": {
-       "$ref": "common_types.json#/$defs/DynamicBoolean"
-      }
-     },
-     "required": [
-      "value"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  },
-  "all": {
-   "type": "object",
-   "description": "True if every value is true.",
-   "returnType": "boolean",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "all"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "values": {
-       "type": "array",
-       "items": {
-        "$ref": "common_types.json#/$defs/DynamicBoolean"
-       }
-      }
-     },
-     "required": [
-      "values"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  },
-  "height": {
-   "type": "object",
-   "description": "Height or climb in metres as text in the user’s units.",
-   "returnType": "string",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "height"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "metres": {
-       "$ref": "common_types.json#/$defs/DynamicNumber"
-      }
-     },
-     "required": [
-      "metres"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  },
-  "size": {
-   "type": "object",
-   "description": "Bytes as text.",
-   "returnType": "string",
-   "allowedCallers": "rendererOrAgent",
-   "properties": {
-    "@call": {
-     "const": "size"
-    },
-    "args": {
-     "type": "object",
-     "properties": {
-      "bytes": {
-       "$ref": "common_types.json#/$defs/DynamicNumber"
-      }
-     },
-     "required": [
-      "bytes"
-     ],
-     "additionalProperties": false
-    }
-   },
-   "required": [
-    "@call",
-    "args"
-   ]
-  }
- }
 }

@@ -1,30 +1,52 @@
 {
  "title": "Too large",
  "expect": {
+  "shape": "rect",
   "map": {
    "image": "region",
-   "frame_km": 47,
    "me": null,
+   "frame": [
+    47,
+    47
+   ],
+   "grips": true,
    "warn": true
   },
+  "level": "standard",
+  "with": "basic",
+  "sheet": null,
   "levels": [
    {
     "id": "light",
-    "bytes": 380000000,
-    "on": false,
-    "enabled": false
+    "bytes": 1375862069,
+    "on": false
    },
    {
     "id": "standard",
-    "bytes": 580000000,
-    "on": true,
-    "enabled": false
+    "bytes": 2100000000,
+    "on": true
    },
    {
     "id": "fine",
-    "bytes": 1130000000,
-    "on": false,
-    "enabled": false
+    "bytes": 4091379310,
+    "on": false
+   }
+  ],
+  "parts": [
+   {
+    "id": "map",
+    "bytes": 21000000,
+    "on": true
+   },
+   {
+    "id": "terrain",
+    "bytes": 2079000000,
+    "on": true
+   },
+   {
+    "id": "aerial",
+    "bytes": 370000000,
+    "on": false
    }
   ],
   "notice": {
@@ -33,15 +55,24 @@
   },
   "primary": {
    "key": "zoom",
-   "bytes": 580000000,
+   "bytes": 2100000000,
    "enabled": false
   }
  },
  "go": {
   "back": "back",
   "save": "offline/downloading",
+  "shape:rect": "area/choose",
+  "shape:draw": "area/drawing",
+  "level:open": "area/detail",
   "level:standard": "area/choose",
   "level:light": "area/light",
-  "level:fine": "area/fine"
+  "level:fine": "area/fine",
+  "include:open": "area/include",
+  "include:map": "-",
+  "include:terrain": "area/no-terrain",
+  "include:aerial": "area/aerial",
+  "close": "area/choose",
+  "undo": "-"
  }
 }

@@ -31,7 +31,9 @@
     "on": true
    }
   ],
-  "error_m": 40
+  "error_m": 40,
+  "map_name": "Rainier trip",
+  "versions": 1
  },
  "go": {
   "back": "pictures/list",

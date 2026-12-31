@@ -47,32 +47,51 @@
     {
      "id": "places",
      "on": true
-    },
-    {
-     "id": "photos",
-     "on": true
     }
    ],
    "pictures": [
     {
+     "id": "cameras",
+     "name": "Where photos were taken",
+     "kind": "cameras",
+     "error_m": null,
+     "on": true
+    },
+    {
      "id": "board",
      "name": "Paradise trail board",
      "error_m": 40,
+     "on": false,
+     "kind": "georeferenced"
+    }
+   ],
+   "own": [
+    {
+     "id": "county",
+     "name": "County trails",
+     "state": "online",
      "on": false
     }
    ]
-  }
+  },
+  "name": "Rainier trip",
+  "sheet": null,
+  "item": null,
+  "route": null,
+  "formats": null
  },
  "go": {
-  "search": "search/start",
   "layers": "map/layers",
   "locate": "map/start",
   "record": "map/recording",
   "place": "map/place",
   "tab:pictures": "pictures/list",
-  "tab:offline": "offline/list",
   "tab:map": "map/start",
   "resume": "map/recording",
-  "finish": "map/track-done"
+  "finish": "map/track-done",
+  "tab:settings": "settings/start",
+  "maps": "maps/list",
+  "more": "map/more",
+  "layer_add": "layers/add"
  }
 }

@@ -1,24 +1,17 @@
 {
- "title": "The same view on the map",
+ "title": "The same photo on the map, with the ground it shows",
  "expect": {
   "kind": "view",
   "title": "Pinnacle Peak",
   "mode": "look",
   "photo": null,
   "map": {
-   "image": "paradise",
-   "me": {
-    "at": [
-     -121.72396,
-     46.80052
-    ],
-    "error_m": 8
-   },
+   "image": "view",
+   "me": null,
    "route": true,
    "sees": true,
-   "marks": [
-    "Panorama Point"
-   ]
+   "viewshed": true,
+   "marks": []
   },
   "note": {
    "key": "cone",
@@ -29,7 +22,7 @@
   "sheet": null,
   "shown": [
    {
-    "id": "me",
+    "id": "viewshed",
     "on": true
    },
    {
@@ -41,26 +34,23 @@
     "on": true
    },
    {
-    "id": "ridges",
-    "on": false
-   },
-   {
     "id": "drawings",
     "on": true
    }
   ],
-  "error_m": 25
+  "error_m": 25,
+  "map_name": "Rainier trip",
+  "versions": 3
  },
  "go": {
   "back": "pictures/list",
   "share": "picture/share",
   "look:picture": "picture/landscape",
   "look:map": "picture/landscape-map",
-  "shown": "picture/shown",
+  "shown": "picture/map-shown",
   "draw": "picture/draw",
   "me": "picture/landscape",
   "close": "picture/landscape",
-  "place": "map/place",
   "save": "-",
   "see": "map/place",
   "rematch": "improve/start",
@@ -70,6 +60,7 @@
   "tool": "-",
   "done": "picture/drawn",
   "export": "-",
-  "strength": "-"
+  "strength": "-",
+  "versions": "versions/list"
  }
 }

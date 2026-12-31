@@ -3,7 +3,8 @@
  "updateComponents": {
   "surfaceId": "offline",
   "components": [
-   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"offline","key":"title"}},"tab":"offline","children":["page","actions"]},
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"offline","key":"title"}},"children":["page","actions"],"leading":"back"},
+   {"id":"back","component":"Button","label":{"@call":"t","args":{"group":"settings","key":"title"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
    {"id":"page","component":"Page","children":["notice","areas","empty","space"]},
    {"id":"notice","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/notice"}}},"text":{"@call":"t","args":{"group":"offline_notice","key":{"@path":"/view/notice/key"},"s":{"@path":"/view/notice/s"}}},"tone":{"@path":"/view/notice/tone"}},
    {"id":"areas","component":"Section","visible":{"@path":"/view/any"},"title":{"@call":"t","args":{"group":"offline","key":"areas"}},"children":{"path":"/view/areas","componentId":"area"}},

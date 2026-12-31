@@ -27,7 +27,7 @@ await mkdir(out, { recursive: true }); await p.goto(base);
 const save = async (name, url) => { await writeFile(out + name, Buffer.from(url.split(',')[1], 'base64')); console.log(name); };
 const info = JSON.parse(await readFile(out + 'pictures.json', 'utf8').catch(() => '{}'));
 
-const MAPS = { paradise: [[-121.724, 46.8005], 12.75], slope: [[-121.724, 46.8005], 12.75, 1], region: [[-121.74, 46.8], 8.75, 0, [620, 760]], edge: [[-121.62, 46.632], 11.2] };
+const MAPS = { paradise: [[-121.724, 46.8005], 12.75], slope: [[-121.724, 46.8005], 12.75, 1], region: [[-121.74, 46.8], 8.75, 0, [620, 760]], edge: [[-121.62, 46.632], 11.2], view: [[-121.737, 46.812], 10.9] };
 if (!only || only === 'maps') {
   await p.evaluate(async () => {
     const o = location.origin, t = (await (await fetch('/map/style.json')).text()).replaceAll('{region}', o + '/region').replaceAll('{map}', o + '/map').replaceAll('{server}', o + '/t');
@@ -44,7 +44,7 @@ if (!only || only === 'maps') {
   }
 }
 if (!only || only === 'photo' || only === 'board') {
-  const r = await p.evaluate(async ({ only, SIZE, PAR }) => {
+  const r = await p.evaluate(async ({ only, SIZE, PAR, VIEW }) => {
     const RAD = Math.PI / 180, res = {}, data = await (await fetch('/proto/pair-picker/data.json')).json(), [LON0, LAT0] = data.origin, K = Math.cos(LAT0 * RAD), R = 6378137;
     const merc = (lat) => Math.log(Math.tan(Math.PI / 4 + lat * RAD / 2)), ll = (x, y) => [LON0 + x / (R * K * RAD), Math.atan(Math.sinh(merc(LAT0) + y / (R * K))) / RAD];
     const m2 = ([lon, lat]) => [(lon - LON0) * RAD * R * K, (merc(lat) - merc(LAT0)) * R * K];
@@ -104,10 +104,16 @@ if (!only || only === 'photo' || only === 'board') {
       const proj = ([lon, lat], up = 2) => { const E = (lon - CAM[0]) * kx, N = (lat - CAM[1]) * ky, z = N * Math.cos(az0) + E * Math.sin(az0), r = E * Math.cos(az0) - N * Math.sin(az0), d = Math.hypot(E, N), h = hgt(lon, lat) + up; let seen = z > 0; for (let t = 60; t < d - 60 && seen; t += Math.max(15, t * 0.004)) { const hh = hgt(CAM[0] + E * t / d / kx, CAM[1] + N * t / d / ky); if (hh > h0 + (h - h0) * t / d + 6) seen = false; } return [+((W / 2 + F * r / z) / W).toFixed(4), +((Y0 - F * (h - h0 - d * d * 0.87 / 2 / 6371000) / z) / Hh).toFixed(4), seen ? 1 : 0, Math.round(d), Math.round(h)]; };
       const dense = res.route.flatMap((a, i, l) => { const b = l[i + 1]; if (!b) return [a]; const n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * ky) / 25)); return Array.from({ length: n }, (_, k) => [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]); });
       res.photoInfo = { cam: CAM, height: Math.round(h0), bearing: 354, hfov: +(2 * Math.atan(W / 2 / F) / RAD).toFixed(1), skyline: Array.from(top).filter((_, i) => i % 6 === 0).map((y, i) => [+(i * 6 / W).toFixed(4), +(y / Hh).toFixed(4)]), ridges: lines.filter((l) => l.length > 24).map(thin), route: dense.map((q) => proj(q).slice(0, 3)), at: Object.fromEntries(Object.entries({ 'Mount Rainier': [-121.7604, 46.8529], 'Camp Muir': [-121.7328, 46.8357], 'Little Tahoma': [-121.7122, 46.8497], 'Gibraltar Rock': [-121.7457, 46.8424], me: ll(...ME(data)), ...res.places }).map(([k, v]) => [k, proj(v)])) };
+      // The ground that is inside the photo's frame and not hidden, on the same cut-out as map-view.webp.
+      { const [w, hh] = [SIZE.width * 2, SIZE.height * 2], A = 1200, step = 15, far = 24000, half = Math.atan(W / 2 / F), seen = new Uint8Array(A * (far / step));
+        for (let a = 0; a < A; a++) { const t = -half + 2 * half * (a + 0.5) / A, n = 1 / Math.cos(t); let best = -9; for (let d = 45; d < far; d += step) { const g = hgt(CAM[0] + d * Math.sin(az0 + t) / kx, CAM[1] + d * Math.cos(az0 + t) / ky), e = (g - h0 - d * d * 0.87 / 2 / 6371000) / d; if (e !== e) continue; const y = Y0 - F * n * e; if (e >= best - 0.0005 && y < Hh && y > 0) seen[a * (far / step) + d / step | 0] = 1; best = Math.max(best, e); } }
+        const o = document.createElement('canvas'); o.width = w; o.height = hh; const q = o.getContext('2d'), m = q.createImageData(w, hh), Z = 512 * 2 ** VIEW[1] * 2, mx = (VIEW[0][0] + 180) / 360 * Z, my = (1 - merc(VIEW[0][1]) / Math.PI) / 2 * Z;
+        for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) { const lon = (mx + x - w / 2) / Z * 360 - 180, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (my + y - hh / 2) / Z))) / RAD, E = (lon - CAM[0]) * kx, N = (lat - CAM[1]) * ky, d = Math.hypot(E, N); let t = Math.atan2(E, N) - az0; t = Math.atan2(Math.sin(t), Math.cos(t)); if (Math.abs(t) >= half || d >= far) continue; if (seen[Math.floor((t + half) / 2 / half * A) * (far / step) + d / step | 0]) m.data.set([122, 46, 194, 105], (y * w + x) * 4); }
+        q.putImageData(m, 0, 0); res.sees = webp(o, 0.8); }
     }
     return res;
-  }, { only, SIZE, PAR: MAPS.paradise });
-  for (const k of ['board', 'warped', 'photo']) if (r[k]) await save({ board: 'board.webp', warped: 'board-on-map.webp', photo: 'photo.webp' }[k], r[k]);
+  }, { only, SIZE, PAR: MAPS.paradise, VIEW: MAPS.view });
+  for (const k of ['board', 'warped', 'photo', 'sees']) if (r[k]) await save({ board: 'board.webp', warped: 'board-on-map.webp', photo: 'photo.webp', sees: 'viewshed.webp' }[k], r[k]);
   Object.assign(info, { route: r.route, places: r.places }); if (r.photoInfo) info.photo = r.photoInfo; if (r.boardInfo) info.board = r.boardInfo;
 }
 info.about = 'Map data (c) OpenStreetMap contributors, ODbL. Elevation: Mapterhorn. The landscape and the board are computed, not photographed.';

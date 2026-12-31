@@ -1,0 +1,18 @@
+{
+ "title": "Settings, with offline maps",
+ "expect": {
+  "areas": 2,
+  "used": 131000000,
+  "units": "phone"
+ },
+ "go": {
+  "tab:map": "map/start",
+  "tab:pictures": "pictures/list",
+  "tab:settings": "settings/start",
+  "offline": "offline/list",
+  "layers": "layers/list",
+  "units": "-",
+  "allow": "-",
+  "about": "-"
+ }
+}

@@ -1,5 +1,5 @@
 {
- "title": "Sharing a view",
+ "title": "Sharing an oriented photo",
  "expect": {
   "kind": "view",
   "title": "Pinnacle Peak",
@@ -42,7 +42,9 @@
     "on": true
    }
   ],
-  "error_m": 25
+  "error_m": 25,
+  "map_name": "Rainier trip",
+  "versions": 3
  },
  "go": {
   "back": "pictures/list",
@@ -63,6 +65,7 @@
   "tool": "-",
   "done": "picture/drawn",
   "export": "-",
-  "strength": "-"
+  "strength": "-",
+  "versions": "versions/list"
  }
 }

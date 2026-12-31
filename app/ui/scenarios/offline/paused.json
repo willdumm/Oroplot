@@ -33,12 +33,10 @@
   "free": 21000000000
  },
  "go": {
-  "tab:map": "map/start",
-  "tab:pictures": "pictures/list",
-  "tab:offline": "offline/list",
   "new": "area/choose",
   "open:rainier": "saved-area/ready",
   "open:adams": "-",
-  "area:adams": "offline/downloading"
+  "area:adams": "offline/downloading",
+  "back": "settings/start"
  }
 }

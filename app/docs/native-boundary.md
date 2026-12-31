@@ -19,7 +19,7 @@ value with a confidence, and Rust weighs it like any other evidence.
 | Area | Rust | Native |
 |---|---|---|
 | Solving, fitting, projecting | All of it | - |
-| Screen logic | Screens with real rules: pair picker, monoplot, regions, publish | Settings and simple lists |
+| Screen logic | Screens with real rules: pair picker, oriented photos, named maps, regions, publish | Settings and simple lists |
 | Screen layout | - | Drawn from the JSON, except the picture and map views |
 | Pan, zoom, crosshair, loupe | - | All of it; tells Rust when a gesture ends |
 | Map | Makes contour, slope and overlay tiles | MapLibre view |
