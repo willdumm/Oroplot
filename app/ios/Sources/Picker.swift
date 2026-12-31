@@ -90,7 +90,7 @@ import UIKit
     v.x = c[0]; v.y = c[1]
     Task {
       try? await Task.sleep(for: .milliseconds(60))
-      let size = ground.bounds.size; v.s = min(size.width / 3600, size.height / 2600) * 1.1
+      let size = ground.bounds.size; v.s = min(size.width / 4300, size.height / 2600)
       ground.glide(v)
     }
   }

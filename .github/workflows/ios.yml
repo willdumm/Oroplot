@@ -47,8 +47,9 @@ jobs:
       - name: Touches
         working-directory: app/ios
         run: |
+          set -o pipefail
           xcodebuild test-without-building -project Terrapic.xcodeproj -scheme Terrapic -configuration Release \
-            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build -resultBundlePath touches.xcresult | tail -30
+            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build -resultBundlePath touches.xcresult | grep -E '^Test Case|error:|TEST EXECUTE'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

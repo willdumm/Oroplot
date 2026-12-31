@@ -14,7 +14,7 @@ points on the ground:
 - **Monoplots:** take or open a landscape photo, solve its camera offline, draw on it, see
   map features and your position in it, and publish it to a public site when online.
 - **Map overlays:** georeference a photographed trailhead board, a scan, a PDF or a
-  screenshot, and use it as a map layer.
+  screenshot, then use it as a map layer, or keep it as it is with your position and routes drawn on it.
 
 ## 2. Decisions
 
@@ -330,6 +330,33 @@ require a IIIF image, so this works for published images and not local files. Th
 polynomial and thin-plate-spline fits; a projective fit is exported by publishing the straightened image. Also export GeoTIFF
 or PMTiles. Sharing overlays publicly is **out of scope at first**: most maps are someone's copyright.
 
+### Two ways to use a georeferenced picture
+
+Asked for by the user, 2026-12-30. Both come from the same saved match, and one button switches between them,
+staying on the same place.
+
+| | **On the map** | **In the picture** |
+|---|---|---|
+| What bends | The picture, warped to Web Mercator as a MapLibre raster layer | Nothing: the picture stays as photographed |
+| What is drawn on it | The map's own layers, above or below it | Position, routes, tracks, waypoints and points, projected into the picture. Never the basemap |
+| Good for | Comparing with the terrain, combining layers | Reading a board or a landscape photo the way it was made |
+
+Rules for "In the picture":
+
+- **One viewer** for boards, scans and monoplots. Only the projection differs: the inverse of the fit for a flat map,
+  the solved camera and the terrain for a landscape photo. Both sit behind one Rust call, ground points in, picture points out.
+- **Lines are cut into short pieces before projecting,** because a straight route is curved in a flexible fit and on terrain.
+  They are clipped at the picture's mask, and at the horizon of a perspective fit.
+- **Symbols and line widths keep their size on screen.** Text stays upright.
+- **Position shows its error:** the GPS error and the match's error, projected, so it can be an ellipse. Off the picture, an
+  arrow at the edge gives direction and distance.
+- **In a landscape photo,** parts hidden behind terrain are drawn faint, or left out for the position dot, with a note.
+- **Tapping the picture** gives the place on the ground, so a point can be added there. Where a flexible fit folds over itself there is no
+  single answer, and the app says so.
+
+For landscape photos, "On the map" would lay the photo over the terrain it shows, with gaps where it can't see and heavy stretching far away.
+The engine can do it, but it comes after the other three cases.
+
 ### The shared part: the pair picker
 
 Monoplot control points, ridge matches and georeferencing are the same interaction: pick here,
@@ -349,7 +376,7 @@ It is the riskiest interaction in the app, and is the first screen to prototype.
 |---|---|
 | **Map** (start) | Map; layers; feature or waypoint detail; search (offline, by region); record track |
 | **Photos** | Library (drafts, solved, published, waiting to upload); capture; monoplot viewer; improve; publish |
-| **Overlays** (in Layers) | List; import and crop; pair picker; fit review |
+| **Overlays** (in Layers) | List; import and crop; pair picker; fit review; picture viewer (shared with Photos) |
 | **Explore** | Public monoplots on the map and as a list; profile |
 | **Offline** (from Map and Settings) | Regions; choose area and detail; storage |
 
@@ -399,7 +426,7 @@ Each phase ends with something to try, and a test that can fail.
 | **1. Core and contract** | `engine` crate split; logic out of the web page's JS; monoplot file format; specs, scenarios and gallery for the phase 2-4 screens | Web app runs on the new crates with unchanged results; you have approved the gallery |
 | **2. Offline map** | Regions, layers, contours, slope, GPS, waypoints, tracks | A day out in airplane mode |
 | **3. Monoplots, private** | Capture, automatic solve, check, improve, draw, export | Photos taken and solved in the field with no signal, and opened on the web |
-| **4. Overlays** | Import, pair picker, fits, masks, warped tiles | A trailhead board is usable as a layer within a few minutes, standing at it |
+| **4. Overlays** | Import, pair picker, fits, masks, warped tiles, the picture viewer from phase 3 on flat maps | A trailhead board is usable within a few minutes, standing at it, both as a layer and as the plain photo with position and a route on it |
 | **5. Publishing** | Accounts, outbox, public pages, Explore, moderation | First public TestFlight, then the App Store |
 | **6. Android** | Compose shell on the same contract | All scenarios render and the same flows pass |
 
