@@ -85,7 +85,12 @@ struct ScreenView: View {
           .onChange(of: text("text")) { _, now in AccessibilityNotification.Announcement(now).post() }
         one(c, "trailing", scope)
       }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 60))
-    case "ActionBar": return AnyView(HStack(spacing: 8) { children(c, scope) }.padding(.horizontal, 12).padding(.vertical, 8))
+    case "ActionBar": return AnyView(HStack(spacing: 8) { children(c, scope) }.padding(.horizontal, margin(id)).padding(.vertical, 8))
+    case "Panel":
+      return AnyView(VStack(alignment: .leading, spacing: 4) {
+        heading(text("title"), text("detail"), close: c.has("close") ? { send("close") } : nil)
+        children(c, scope)
+      }.foregroundStyle(Color.token("ink")).padding(.horizontal, margin(id)).padding(.top, 8))
     case "Button": return AnyView(button(c, id, text("label"), pressed: get("pressed").truthy, act).disabled(!enabled))
     case "Sheet": return AnyView(EmptyView()) // the screen shows it
     case "ChoiceRow":
@@ -156,12 +161,24 @@ struct ScreenView: View {
       let close = { surface.dispatch(c["close"]["event"]["name"].string ?? "", surface.resolve(c["close"]["event"]["context"], scope: scope)) }
       return SheetHost(open: AnyView(ScrollView {
         VStack(alignment: .leading, spacing: 8) {
-          HStack { Text(surface.resolve(c["title"], scope: scope).string ?? "").font(.headline); Spacer(); Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel(surface.word("close")) }
+          heading(surface.resolve(c["title"], scope: scope).string ?? "", close: close)
           children(c, scope)
         }.padding(16)
       }.id(id)), close: close)
     }
     return SheetHost(open: nil, close: {})
+  }
+
+  /// The top of a sheet or panel.
+  private func heading(_ title: String, _ detail: String = "", close: (() -> Void)?) -> some View {
+    HStack {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+        if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(Color.token("ink-soft")) }
+      }
+      Spacer()
+      if let close { Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect) }.accessibilityLabel(surface.word("close")) }
+    }
   }
 
   /// What stands directly on the screen needs the margin that pages and sheets give to their parts.

@@ -274,7 +274,7 @@
   "maps.import": "Import a file",
   "maps.import_about": "GPX, KML, GeoJSON or an Oroplot map",
   "maps.first": "My map",
-  "maps.move": "Move {s} to",
+  "maps.move": "Move to another map",
   "maps.copy": "Keep a copy in {s}",
   "settings.title": "Settings",
   "settings.general": "General",
