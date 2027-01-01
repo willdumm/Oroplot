@@ -112,6 +112,10 @@ impl Shapes {
 }
 
 impl Item {
+    pub fn place(name: &str, at: P, height: Option<f64>) -> Self {
+        Self { id: new_id(), name: name.into(), kind: Kind::Place, parts: vec![vec![Point { at, height, time: None }]], ..Self::default() }
+    }
+
     /// Leaves out what can't be drawn. False if nothing is left.
     fn tidy(&mut self) -> bool {
         for part in &mut self.parts {

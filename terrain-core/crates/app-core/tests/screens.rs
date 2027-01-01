@@ -367,3 +367,43 @@ fn a_track_is_recorded_named_and_saved() {
     let (view, _) = send(&mut map, json!({"name": "sure"}));
     assert_eq!((&view["track"], maps.shelf().items.len()), (&json!(null), 2), "only the recording goes");
 }
+
+#[test]
+fn places_are_found_and_saved() {
+    let dir = temp("places");
+    let (_, areas) = open(&dir.join("areas"));
+    areas.set_phone(phone(Network::None));
+    let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
+    let mut map = MapScreen::new(areas, maps.clone());
+    send(&mut map, json!({"name": "begin", "called": "My map"}));
+    send(&mut map, json!({"name": "gps", "allowed": true}));
+    send(&mut map, json!({"name": "position", "at": [-121.7, 46.8], "error_m": 5.0}));
+    let (view, _) = send(&mut map, json!({"name": "tapped", "id": null, "called": "Élan Peak", "kind": "peak", "at": [-121.7, 46.9]}));
+    let place = &view["place"];
+    assert_eq!((&place["kind"], &place["bearing"], &place["height_m"]), (&json!("summit"), &json!("north"), &json!(null)));
+    assert_eq!(view["map"]["mark"], json!([-121.7, 46.9]));
+    let (view, _) = send(&mut map, json!({"name": "save"}));
+    assert_eq!((&view["item"]["name"], &view["place"]), (&json!("Élan Peak"), &json!(null)));
+    let (view, _) = send(&mut map, json!({"name": "held", "at": [-121.0, 46.5]}));
+    assert_eq!((&view["place"]["name"], &view["item"]), (&json!("46.50000, -121.00000"), &json!(null)));
+
+    let (view, _) = send(&mut map, json!({"name": "search"}));
+    assert_eq!((&view["sheet"], &view["search"]["none"]), (&json!("search"), &json!(false)));
+    let (view, _) = send(&mut map, json!({"name": "type", "value": "nowhere"}));
+    assert_eq!((&view["search"]["none"], &view["search"]["results"]), (&json!(true), &json!(null)));
+    let (view, _) = send(&mut map, json!({"name": "type", "value": "elan"}));
+    assert_eq!((&view["search"]["results"][0]["kind"], &view["search"]["results"][0]["area"]), (&json!("own"), &json!("My map")));
+    let (view, _) = send(&mut map, json!({"name": "open", "id": "0"}));
+    assert_eq!((&view["item"]["name"], &view["sheet"]), (&json!("Élan Peak"), &json!(null)));
+    // A late answer to an old text.
+    send(&mut map, json!({"name": "search"}));
+    let late = map.handle(&json!({"name": "type", "value": "elan"})).work.unwrap();
+    send(&mut map, json!({"name": "type", "value": "47, -122"}));
+    let view = map.handle(&late()).view;
+    assert_eq!(view["search"]["results"][0]["kind"], "point");
+    let (view, effects) = send(&mut map, json!({"name": "open", "id": "0"}));
+    assert_eq!(view["map"]["mark"], json!([-122.0, 47.0]));
+    assert!(effects.contains(&json!({"do": "fit", "corners": [[-122.0, 47.0], [-122.0, 47.0]]})));
+    let (view, _) = send(&mut map, json!({"name": "search"}));
+    assert_eq!(view["search"]["results"][0]["name"], "47.00000, -122.00000", "found before");
+}

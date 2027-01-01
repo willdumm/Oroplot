@@ -113,6 +113,23 @@ import XCTest
     app.buttons["keep"].tap(); XCTAssert(app.buttons["item_move"].waitForExistence(timeout: 5)); XCTAssert(record.exists); sleep(1); shot(app, "track saved")
     app.buttons["item_delete"].tap(); app.buttons["sure_do"].tap(); XCTAssert(app.buttons["item_move"].waitForNonExistence(timeout: 5))
   }
+  /// A point held on the map, and a place found by its coordinates, are saved; the search then finds the saved one.
+  func testPlaces() {
+    continueAfterFailure = false
+    let app = XCUIApplication(); app.launch(); let more = app.buttons["b_more"], map = app.otherElements["main_map"], save = app.buttons["place_save"], item = app.buttons["item_move"]
+    XCTAssert(more.waitForExistence(timeout: 15)); sleep(3)
+    map.coordinate(withNormalizedOffset: .init(dx: 0.4, dy: 0.5)).press(forDuration: 1); XCTAssert(save.waitForExistence(timeout: 5)); sleep(3); shot(app, "point held")
+    app.buttons["Close"].tap(); XCTAssert(save.waitForNonExistence(timeout: 5))
+    let field = app.textFields["field"], hit = app.buttons["hit"].firstMatch
+    func find(_ text: String) { more.tap(); let s = app.buttons["m_search"]; XCTAssert(s.waitForExistence(timeout: 5)); s.tap(); XCTAssert(field.waitForExistence(timeout: 5)); field.tap(); field.typeText(text); sleep(1) }
+    find("46.8022, -121.7288"); XCTAssert(hit.waitForExistence(timeout: 10)); shot(app, "coordinates"); hit.tap()
+    XCTAssert(save.waitForExistence(timeout: 5)); sleep(6); shot(app, "place"); save.tap()
+    XCTAssert(item.waitForExistence(timeout: 5)); app.buttons["item_edit"].tap()
+    let name = app.alerts.textFields.firstMatch; XCTAssert(name.waitForExistence(timeout: 5)); name.buttons.firstMatch.tap(); name.typeText("The bench"); app.alerts.buttons["Save"].tap(); sleep(1); shot(app, "place saved")
+    app.buttons["Close"].tap(); find("ben"); XCTAssert(hit.waitForExistence(timeout: 10)); XCTAssert(hit.label.contains("The bench"), hit.label); shot(app, "found"); hit.tap()
+    XCTAssert(item.waitForExistence(timeout: 5)); sleep(1); app.buttons["item_delete"].tap(); let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); sure.tap(); XCTAssert(item.waitForNonExistence(timeout: 5))
+    find("zzzz"); XCTAssert(app.buttons["to_areas"].waitForExistence(timeout: 10)); shot(app, "nothing found")
+  }
   /// A file from another app becomes a map; its track is found in the list and on the map, moved, given away; the maps are deleted.
   func testNamedMaps() {
     continueAfterFailure = false

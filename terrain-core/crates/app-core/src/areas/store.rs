@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use terrain::source::decode_sized;
+use terrain::tile::{mercator_x, mercator_y};
 use terrain::{ElevationTile, Encoding, TerrainError, TileId, TileSource};
 
 /// The layer that the elevation comes from.
@@ -20,7 +21,7 @@ const RECENT: usize = 128;
 
 struct Saved {
     area: Area,
-    files: HashMap<String, Reader<File>>,
+    files: HashMap<String, Arc<Reader<File>>>,
 }
 
 /// A download as the list shows it.
@@ -275,6 +276,23 @@ impl Areas {
         saved.extend(now);
     }
 
+    /// The saved areas that have this layer, each with its file, to read many tiles from.
+    pub(crate) fn files(&self, layer: &str) -> Vec<(Area, Arc<Reader<File>>)> {
+        self.saved.read().unwrap().iter().filter_map(|s| Some((s.area.clone(), s.files.get(layer)?.clone()))).collect()
+    }
+
+    /// The height of the ground in metres, as finely as it is known.
+    pub(crate) fn height(self: &Arc<Self>, [lon, lat]: [f64; 2]) -> Option<f64> {
+        let ground = Ground(self.clone());
+        (0..=ground.max_zoom()).rev().find_map(|z| {
+            let n = f64::from(1u32 << z);
+            let (x, y) = (mercator_x(lon) * n, mercator_y(lat) * n);
+            let tile = ground.fetch(TileId::new(z, x as u32, y as u32)).ok()??;
+            let pixel = |v: f64| ((v.fract() * f64::from(tile.size)) as u32).min(tile.size - 1);
+            Some(f64::from(tile.get(pixel(x), pixel(y)))).filter(|h| h.is_finite())
+        })
+    }
+
     /// A tile for the map, from the first area that has it, else from the network. `None` if neither has it.
     pub fn tile(&self, layer: &str, id: TileId) -> Res<Option<Arc<Vec<u8>>>> {
         for s in &*self.saved.read().unwrap() {
@@ -298,7 +316,7 @@ impl Areas {
 impl Saved {
     fn open(folder: &Path) -> Option<Self> {
         let area: Area = serde_json::from_slice(&fs::read(folder.join(Area::FILE)).ok()?).ok()?;
-        let files = area.layers.iter().map(|l| Some((l.id.clone(), Reader::open(folder.join(&l.file)).ok()?))).collect::<Option<_>>()?;
+        let files = area.layers.iter().map(|l| Some((l.id.clone(), Arc::new(Reader::open(folder.join(&l.file)).ok()?)))).collect::<Option<_>>()?;
         // The folder is what counts, should it have been copied.
         let id = folder.file_name()?.to_string_lossy().into_owned();
         Some(Self { area: Area { id, ..area }, files })

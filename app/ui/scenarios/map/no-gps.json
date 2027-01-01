@@ -196,7 +196,8 @@
    "locate": false,
    "slope": false,
    "shade": true,
-   "edge": null
+   "edge": null,
+   "mark": null
   },
   "notice": {
    "key": "gps_off",

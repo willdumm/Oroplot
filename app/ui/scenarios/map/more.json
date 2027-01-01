@@ -206,7 +206,8 @@
    "locate": true,
    "slope": false,
    "shade": true,
-   "edge": null
+   "edge": null,
+   "mark": null
   },
   "notice": null,
   "place": null,
@@ -328,7 +329,7 @@
   "rename": "-",
   "delete": "map/delete",
   "open:pano": "map/track",
-  "open:pp": "map/place-saved",
+  "open:pp": "map/place-item",
   "open": "-"
  }
 }

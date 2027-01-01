@@ -29,7 +29,7 @@ Only one notice shows, the first of these that applies:
 - The phone asks whether the app may know the position when the position button is pressed for the first time, not at the start.
 - Zooming with two fingers doesn't end following; pulling the map does.
 - Without signal a broken line goes around every saved area, also where two overlap.
-- **Not built yet, and so not shown in the app** (`can` in the view, and null values): saving a place, drawing, search, own layers, georeferenced maps.
+- **Not built yet, and so not shown in the app** (`can` in the view, and null values): drawing, own layers, georeferenced maps.
 
 | Role | iOS | Android |
 |---|---|---|
@@ -56,4 +56,7 @@ Logic: `app_core::maps::Recording`, which writes every point to a file at once. 
 - Moving a thing: the other maps are listed, with a switch to leave a copy, and New map.
 - A whole map is shared as an Oroplot map (everything, for another phone, also by AirDrop) or as GPX, KML or GeoJSON ([map-format.md](../map-format.md)).
 - Before deleting, the app says what goes with it and what stays.
-- Search: by name or coordinates, nearest first. Without signal only in the saved areas.
+## Places and search
+
+- Touching a name on the map, or holding a finger anywhere, opens the place's panel: how high, how far from the user, and "Save to" the shown map. A saved place is a thing like others.
+- Search (`app_core::names`): by the start of any word, nearest first, in the shown map and in the names of the **saved areas**, read from their map tiles; with signal too. Or by coordinates. At first it lists the last five found.

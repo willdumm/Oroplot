@@ -206,7 +206,8 @@
    "locate": true,
    "slope": false,
    "shade": true,
-   "edge": null
+   "edge": null,
+   "mark": null
   },
   "notice": null,
   "place": null,

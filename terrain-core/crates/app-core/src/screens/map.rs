@@ -2,8 +2,8 @@
 
 use super::{Screen, Step, Work};
 use crate::areas::{Area, Areas, Loading, Network, Phone};
-use crate::maps::{distance, read, About, Fix, Format, Kind, Map, Maps, Phase, Recorded, Recording, Shelf, P};
-use crate::names;
+use crate::maps::{distance, read, About, Fix, Format, Item, Kind, Map, Maps, Phase, Recorded, Recording, Shelf, P};
+use crate::names::{self, Names, Spot};
 use crate::Res;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,6 +21,10 @@ const MINE: [&str; 2] = ["tracks", "places"];
 const ROUGH: f64 = 100.0;
 /// A place of the user this near, in metres, names the end of a track.
 const AT: f64 = 200.0;
+/// How many places the search remembers.
+const RECENT: usize = 5;
+/// The eight directions, keys of `bearing`.
+const BEARINGS: [&str; 8] = ["north", "north_east", "east", "south_east", "south", "south_west", "west", "north_west"];
 
 #[derive(Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case")]
@@ -56,8 +60,28 @@ enum Event {
     New,
     /// A map of the list, or a thing of the shown map.
     Open { id: String },
-    /// The user touched this thing on the map, or nothing.
-    Tapped { id: Option<String> },
+    /// The user touched this thing of the shown map, or a name that the map has (`kind` is the map's word), or nothing.
+    Tapped {
+        id: Option<String>,
+        called: Option<String>,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        at: P,
+    },
+    /// The user held a finger on this point.
+    Held { at: P },
+    /// How high the place of the panel is.
+    Height { at: P, metres: Option<f64> },
+    /// Puts that place into the shown map.
+    Save,
+    Search,
+    /// The text to search for.
+    Type { value: String },
+    /// The search for this text is done.
+    Found { text: String },
+    /// The button when nothing was found.
+    Areas,
     /// Without an `id` to choose a file, else what to do with it: `new` or `add`.
     Import { id: Option<String> },
     /// The file to import, from the user's choice or from another app.
@@ -128,6 +152,9 @@ struct Kept {
     follow: bool,
     /// Layers that the user switched.
     layers: BTreeMap<String, bool>,
+    /// What was found last, the newest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recent: Vec<Spot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -142,6 +169,22 @@ enum Sheet {
     Share,
     Sure,
     Move,
+    Search,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Search {
+    text: String,
+    /// `None` while the first search runs.
+    found: Option<Vec<Spot>>,
+}
+
+/// A place that isn't in the shown map.
+#[derive(Deserialize)]
+struct Place {
+    spot: Spot,
+    height_m: Option<f64>,
 }
 
 /// The file that is being imported.
@@ -166,6 +209,9 @@ struct State {
     sheet: Sheet,
     /// The thing of the shown map that the panel is about.
     item: Option<String>,
+    /// Or this place.
+    place: Option<Place>,
+    search: Search,
     /// Leave a copy when it moves.
     copy: bool,
     file: Incoming,
@@ -209,7 +255,7 @@ impl State {
         let map = self.item.is_none() && !self.drop_track;
         self.sheet = match self.sheet {
             Sheet::None => {
-                self.item = None;
+                (self.item, self.place) = (None, None);
                 Sheet::None
             }
             Sheet::Import => Sheet::Maps,
@@ -217,6 +263,16 @@ impl State {
             _ => Sheet::None,
         };
         self.drop_track = false;
+    }
+
+    /// Where the user is, as far as the app may know.
+    fn user(&self) -> Option<P> {
+        self.me.as_ref().filter(|_| self.gps == Gps::Allowed).map(|me| me.at)
+    }
+
+    /// The places that the search sheet lists.
+    fn listed(&self) -> &[Spot] {
+        if self.search.text.trim().is_empty() { &self.kept.recent } else { self.search.found.as_deref().unwrap_or_default() }
     }
 
     /// What the open sheet needs beyond the rest.
@@ -232,6 +288,17 @@ impl State {
             Sheet::Maps => view["maps"] = list(true).into(),
             Sheet::Move => (view["maps"], view["copy"]) = (list(false).into(), self.copy.into()),
             Sheet::Import => view["file"] = json!(self.file),
+            Sheet::Search => {
+                let (blank, from) = (self.search.text.trim().is_empty(), self.user().or(self.at));
+                let hit = |(i, s): (usize, &Spot)| json!({"id": i.to_string(), "name": s.name, "kind": s.kind, "area": s.area, "away_m": from.map(|p| distance(p, s.at).round())});
+                let results: Vec<_> = self.listed().iter().enumerate().map(hit).collect();
+                view["search"] = json!({
+                    "text": self.search.text,
+                    "heading": if blank { "recent" } else { "results" },
+                    "none": !blank && results.is_empty() && self.search.found.is_some(),
+                    "results": (!results.is_empty()).then_some(results),
+                });
+            }
             Sheet::More => {
                 let some = |all: Vec<Value>| (!all.is_empty()).then_some(all);
                 let (lines, places): (Vec<_>, Vec<_>) = shelf.items.iter().partition(|i| i.kind.is_line());
@@ -257,6 +324,7 @@ impl State {
         // Without signal the map ends there, although terrain goes on a little.
         let edge = (phone.network == Network::None && !saved.is_empty()).then(|| saved.iter().map(|a| &a.shape.corners).collect::<Vec<_>>());
         let item = self.item.as_ref().and_then(|id| shelf.items.iter().find(|i| i.id == *id));
+        let place = self.place.as_ref().filter(|_| item.is_none());
         let mut view = json!({
             "map": {
                 "locate": allowed,
@@ -266,6 +334,7 @@ impl State {
                 "slope": self.on("slope"),
                 "shade": self.on("shade"),
                 "edge": edge,
+                "mark": place.map(|p| p.spot.at),
                 // The map draws the file itself, again when the stamp changes.
                 "own": {"file": shelf.file, "stamp": shelf.stamp, "tracks": self.on("tracks"), "places": self.on("places"), "chosen": item.map(|i| &i.id)},
             },
@@ -280,17 +349,29 @@ impl State {
             },
             "name": shelf.shown.as_ref().map(|m| &m.name),
             "item": item.map(panel),
+            "place": place.map(|p| {
+                let from = self.user();
+                json!({
+                    "name": p.spot.name, "kind": p.spot.kind, "height_m": p.height_m, "picture": null,
+                    "away_m": from.map(|me| distance(me, p.spot.at).round()), "bearing": from.map(|me| bearing(me, p.spot.at)),
+                })
+            }),
             // One panel at a time. The recording goes on behind the other.
-            "track": self.track.as_ref().filter(|_| item.is_none()).map(|t| json!({
+            "track": self.track.as_ref().filter(|_| item.is_none() && place.is_none()).map(|t| json!({
                 "state": t.state, "time": clock(t.time_s), "length_m": t.length_m, "climb_m": t.climb_m, "name": t.name,
             })),
             "formats": null,
             // What the layout has and the app doesn't yet.
-            "can": {"record": self.track.is_none(), "search": false, "draw": false},
+            "can": {"record": self.track.is_none(), "search": true, "draw": false},
         });
         self.sheet(shelf, &mut view);
         view
     }
+}
+
+fn bearing(from: P, to: P) -> &'static str {
+    let (east, north) = ((to[0] - from[0]) * from[1].to_radians().cos(), to[1] - from[1]);
+    BEARINGS[((east.atan2(north).to_degrees() / 45.0).round() as i32).rem_euclid(8) as usize]
 }
 
 /// Hours and minutes.
@@ -332,11 +413,14 @@ pub struct MapScreen {
     /// What is in the file that is being imported, once it is read, and its path.
     incoming: Arc<Mutex<Option<(String, Res<Map>)>>>,
     reading: String,
+    names: Arc<Names>,
+    /// The text of the last search that is done, and what it found.
+    found: Arc<Mutex<(String, Vec<Spot>)>>,
 }
 
 impl MapScreen {
     pub fn new(areas: Arc<Areas>, maps: Arc<Maps>) -> Self {
-        Self { areas, maps, state: State::default(), recording: None, incoming: Arc::default(), reading: String::new() }
+        Self { areas, maps, state: State::default(), recording: None, incoming: Arc::default(), reading: String::new(), names: Arc::default(), found: Arc::default() }
     }
 
     /// Moves the map to these things.
@@ -349,6 +433,83 @@ impl MapScreen {
     fn go(&mut self, corners: [P; 2], effects: &mut Vec<Value>) {
         self.state.kept.follow = false;
         effects.push(json!({"do": "fit", "corners": corners}));
+    }
+
+    /// Opens the panel of a place. Its height comes a moment later.
+    fn place(&mut self, spot: Spot) -> Work {
+        let (areas, at) = (Arc::clone(&self.areas), spot.at);
+        (self.state.sheet, self.state.item, self.state.place) = (Sheet::None, None, Some(Place { spot, height_m: None }));
+        Box::new(move || json!({"name": "height", "at": at, "metres": areas.height(at)}))
+    }
+
+    /// The events about finding and saving places.
+    fn find(&mut self, event: Event, effects: &mut Vec<Value>) -> Res<Option<Work>> {
+        let s = &mut self.state;
+        match event {
+            Event::Tapped { id: Some(id), .. } => (s.item, s.place) = (Some(id), None),
+            Event::Tapped { called: Some(name), kind, at, .. } => return Ok(Some(self.place(Spot { name, kind: names::kind(&kind).into(), at, ..Spot::default() }))),
+            Event::Tapped { .. } => (s.item, s.place) = (None, None),
+            Event::Held { at } => return Ok(Some(self.place(Spot { name: names::written(at), kind: "point".into(), at, ..Spot::default() }))),
+            Event::Height { at, metres } => {
+                if let Some(p) = s.place.as_mut().filter(|p| p.spot.at == at) {
+                    p.height_m = metres;
+                }
+            }
+            Event::Save => {
+                let Some(p) = &s.place else { return Ok(None) };
+                let item = Item::place(&p.spot.name, p.spot.at, p.height_m);
+                let id = item.id.clone();
+                self.maps.add(&self.maps.shelf().shown.unwrap_or_default().id, vec![item])?;
+                (s.item, s.place) = (Some(id), None);
+            }
+            Event::Search => (s.sheet, s.item, s.place, s.search) = (Sheet::Search, None, None, Search::default()),
+            Event::Type { value } => {
+                let text = value.trim().to_string();
+                s.search.text = value;
+                if let Some(at) = names::coordinates(&text) {
+                    s.search.found = Some(vec![Spot { name: names::written(at), kind: "point".into(), at, ..Spot::default() }]);
+                    return Ok(None);
+                }
+                if text.is_empty() {
+                    s.search.found = None;
+                    return Ok(None);
+                }
+                let shelf = self.maps.shelf();
+                let map = shelf.shown.unwrap_or_default().name;
+                let middle = |i: &About| [0, 1].map(|k| (i.corners[0][k] + i.corners[1][k]) / 2.0);
+                let own = shelf.items.iter().map(|i| Spot { name: i.name.clone(), kind: "own".into(), at: middle(i), area: map.clone(), id: Some(i.id.clone()) }).collect();
+                let (from, areas) = (s.user().or(s.at).unwrap_or_default(), Arc::clone(&self.areas));
+                let (all, found) = (Arc::clone(&self.names), Arc::clone(&self.found));
+                return Ok(Some(Box::new(move || {
+                    let hits = all.find(&areas, own, &text, from);
+                    *found.lock().unwrap() = (text.clone(), hits);
+                    json!({"name": "found", "text": text})
+                })));
+            }
+            Event::Found { text } => {
+                let found = self.found.lock().unwrap();
+                // Else the user typed on.
+                if text == s.search.text.trim() && found.0 == text {
+                    s.search.found = Some(found.1.clone());
+                }
+            }
+            Event::Areas => effects.push(json!({"do": "leave", "to": "settings"})),
+            Event::Open { id } => {
+                let Some(spot) = id.parse().ok().and_then(|i: usize| s.listed().get(i)).cloned() else { return Ok(None) };
+                if let Some(id) = spot.id {
+                    (s.sheet, s.item) = (Sheet::None, Some(id.clone()));
+                    self.fit(|i| i.id == id, effects);
+                    return Ok(None);
+                }
+                s.kept.recent.retain(|r| *r != spot);
+                s.kept.recent.insert(0, spot.clone());
+                s.kept.recent.truncate(RECENT);
+                self.go([spot.at; 2], effects);
+                return Ok(Some(self.place(spot)));
+            }
+            _ => {}
+        }
+        Ok(None)
     }
 
     /// The events about the recorded track.
@@ -447,18 +608,17 @@ impl MapScreen {
         let shown = self.maps.shelf().shown.unwrap_or_default();
         let (s, maps) = (&mut self.state, Arc::clone(&self.maps));
         match event {
-            Event::Maps => (s.sheet, s.item) = (Sheet::Maps, None),
-            Event::More => (s.sheet, s.item) = (Sheet::More, None),
+            Event::Maps => (s.sheet, s.item, s.place) = (Sheet::Maps, None, None),
+            Event::More => (s.sheet, s.item, s.place) = (Sheet::More, None, None),
             Event::New => effects.push(json!({"do": "name", "id": "", "name": ""})),
             Event::Open { id } if s.sheet == Sheet::Maps => self.turn_to(&id, effects)?,
             Event::Open { id } => {
                 (s.sheet, s.item) = (Sheet::None, Some(id.clone()));
                 self.fit(|i| i.id == id, effects);
             }
-            Event::Tapped { id } => s.item = id,
             Event::Import { id: None } => effects.push(json!({"do": "pick"})),
             Event::File { path, called } => {
-                (s.sheet, s.item) = (Sheet::Import, None);
+                (s.sheet, s.item, s.place) = (Sheet::Import, None, None);
                 s.file = Incoming { name: called.clone(), state: "reading".into(), ..Incoming::default() };
                 self.reading = path.clone();
                 let incoming = Arc::clone(&self.incoming);
@@ -611,9 +771,12 @@ impl Screen for MapScreen {
             }),
             Event::Other => {}
             other => {
-                let fix = matches!(other, Event::Fix(_)); // comes all the time, also while another problem shows
+                // These come by themselves, also while another problem shows.
+                let fix = matches!(other, Event::Fix(_) | Event::Height { .. } | Event::Found { .. });
                 let done = match other {
                     Event::Record | Event::Fix(_) | Event::Pause | Event::Resume | Event::Finish { .. } | Event::Named { .. } | Event::Name { .. } | Event::Keep { .. } => self.track(other, &mut effects),
+                    Event::Tapped { .. } | Event::Held { .. } | Event::Height { .. } | Event::Save | Event::Search | Event::Type { .. } | Event::Found { .. } | Event::Areas => self.find(other, &mut effects),
+                    Event::Open { .. } if self.state.sheet == Sheet::Search => self.find(other, &mut effects),
                     _ => self.book(other, &mut effects),
                 };
                 match (&done, fix) {
@@ -653,7 +816,7 @@ mod tests {
             let g = Given::deserialize(given).unwrap();
             g.state.view(&g.maps, &g.saved, &[], &g.phone)
         };
-        let skip = ["image", "marks", "route", "pictures", "own", "drawing", "place", "can"];
-        assert_eq!(super::super::scenarios::check("map", &skip, run), 23);
+        let skip = ["image", "marks", "route", "pictures", "own", "drawing", "picture", "can"];
+        assert_eq!(super::super::scenarios::check("map", &skip, run), 28);
     }
 }

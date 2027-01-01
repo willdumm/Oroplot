@@ -1,5 +1,202 @@
 {
  "title": "A tapped place",
+ "given": {
+  "state": {
+   "kept": {
+    "follow": false,
+    "layers": {}
+   },
+   "gps": "allowed",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 8
+   },
+   "at": [
+    -121.72396,
+    46.80052
+   ],
+   "zoom": 12.75,
+   "sheet": "none",
+   "place": {
+    "spot": {
+     "name": "Panorama Point",
+     "kind": "summit",
+     "at": [
+      -121.728826,
+      46.802207
+     ]
+    },
+    "height_m": 2059
+   }
+  },
+  "maps": {
+   "maps": [
+    {
+     "id": "kodiak",
+     "name": "Kodiak",
+     "lines": 11,
+     "places": 23
+    },
+    {
+     "id": "rainier",
+     "name": "Rainier trip",
+     "lines": 2,
+     "places": 4
+    },
+    {
+     "id": "winter",
+     "name": "Winter ideas",
+     "lines": 5,
+     "places": 1
+    }
+   ],
+   "shown": {
+    "id": "rainier",
+    "name": "Rainier trip",
+    "lines": 2,
+    "places": 4
+   },
+   "items": [
+    {
+     "id": "pano",
+     "name": "Paradise to Panorama Point",
+     "kind": "track",
+     "length_m": 4100,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ],
+     "climb_m": 420,
+     "time_s": 6075
+    },
+    {
+     "id": "muir",
+     "name": "Muir plan",
+     "kind": "route",
+     "length_m": 7200,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "pp",
+     "name": "Panorama Point",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "av",
+     "name": "Alta Vista",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "car",
+     "name": "Car",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "snow",
+     "name": "Snowfield",
+     "kind": "area",
+     "length_m": 900,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    }
+   ]
+  },
+  "saved": [
+   {
+    "version": 1,
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "level": "standard",
+    "saved": "2026-12-28",
+    "layers": [],
+    "shape": {
+     "rect": true,
+     "corners": [
+      [
+       -122.02,
+       46.6201
+      ],
+      [
+       -121.44,
+       46.6201
+      ],
+      [
+       -121.44,
+       47.02
+      ],
+      [
+       -122.02,
+       47.02
+      ]
+     ]
+    }
+   }
+  ],
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2027-01-01"
+  }
+ },
  "expect": {
   "map": {
    "image": "paradise",
@@ -17,16 +214,22 @@
     "Panorama Point",
     "Alta Vista"
    ],
-   "chosen": "Panorama Point"
+   "locate": true,
+   "slope": false,
+   "shade": true,
+   "edge": null,
+   "mark": [
+    -121.728826,
+    46.802207
+   ]
   },
   "notice": null,
   "place": {
    "name": "Panorama Point",
-   "kind": "peak",
+   "kind": "summit",
    "height_m": 2059,
    "away_m": 416,
-   "bearing": "west",
-   "saved": false,
+   "bearing": "north_west",
    "picture": {
     "title": "Rainier from Pinnacle Peak",
     "thumb": "photo"
@@ -103,8 +306,7 @@
   "tab:pictures": "pictures/list",
   "tab:map": "map/start",
   "close": "map/start",
-  "save": "map/place-saved",
-  "share": "-",
+  "save": "map/place-item",
   "picture": "picture/landscape",
   "tab:settings": "settings/start",
   "maps": "map/maps",

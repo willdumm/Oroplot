@@ -172,7 +172,8 @@
    "edge": null,
    "locate": true,
    "slope": false,
-   "shade": true
+   "shade": true,
+   "mark": null
   },
   "notice": {
    "key": "none_saved",
