@@ -14,6 +14,7 @@ import UIKit
     self.ground = ground
     super.init(frame: .zero)
     ground.view.frame = bounds; ground.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]; addSubview(ground.view)
+    ground.view.tintColor = .systemBlue // the position; our accent is red and would look like a pin
     ground.view.compassViewPosition = .topLeft // our buttons are at the right
     ground.moved = { [weak self] byUser, going in if !going { self?.rest(byUser) } }
     ground.located = { [weak self] l in

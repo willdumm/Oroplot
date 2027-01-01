@@ -98,7 +98,7 @@
   "layer_about.tracks": "1 recorded",
   "layer_about.places": "4 saved",
   "map_notice.unsaved": "This area isn’t saved for offline use.",
-  "map_notice.edge": "No signal, and the map isn’t saved past this line.",
+  "map_notice.edge": "No signal, and the map isn’t saved here.",
   "map_notice.none_saved": "No signal, and no area is saved.",
   "map_notice.gps_off": "Oroplot can’t see your position.",
   "map_notice.gps_rough": "Your position is rough: you’re somewhere in the circle.",

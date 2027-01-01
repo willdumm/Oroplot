@@ -75,6 +75,7 @@ import XCTest
     let app = XCUIApplication(); app.resetAuthorizationStatus(for: .location); app.launch()
     let map = app.otherElements["main_map"], locate = app.buttons["b_locate"], notice = app.staticTexts["notice"]
     XCTAssert(locate.waitForExistence(timeout: 10)); sleep(5); shot(app, "map")
+    sleep(10); shot(app, "map later")
     XCTAssertFalse(question.exists, "asked without being asked to")
     XCTAssertFalse(app.buttons["b_more"].exists || app.buttons["b_track"].exists, "buttons without anything behind them")
     follow(app); sleep(8); shot(app, "map here")
@@ -92,11 +93,11 @@ import XCTest
   /// Without signal: what the map says where nothing is saved, and the line at the end of the trial region.
   func testTheMapsEdge() {
     continueAfterFailure = false
-    XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 57.62, longitude: -152.77)) // a little east of the region
+    XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 57.62, longitude: -152.777)) // 200 m east of the region
     let app = XCUIApplication(); app.launchEnvironment["TERRAPIC_OFFLINE"] = "1"; app.launch()
     app.tabBars.buttons["Pictures"].tap(); app.buttons["Offline map"].tap(); XCTAssert(app.buttons["map_check"].waitForExistence(timeout: 15)) // brings the region
     app.tabBars.buttons["Map"].tap(); follow(app)
-    let notice = app.staticTexts["notice"]; XCTAssert(notice.waitForExistence(timeout: 10)); wait(notice, "label CONTAINS 'line'"); sleep(6); shot(app, "map edge")
+    let notice = app.staticTexts["notice"]; XCTAssert(notice.waitForExistence(timeout: 10)); wait(notice, "label CONTAINS 'saved here'"); sleep(6); shot(app, "map edge")
     app.buttons["notice_do"].tap(); XCTAssert(app.buttons["save_area"].waitForExistence(timeout: 5))
   }
   /// The phone's question whether the app may know the position.
