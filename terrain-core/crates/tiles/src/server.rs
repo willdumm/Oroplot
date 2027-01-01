@@ -6,7 +6,7 @@
 use crate::{contours, slope, Gap};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -30,6 +30,8 @@ struct Shared {
     files: Box<Files>,
     /// Part of every address, so that other apps on the device can't read tiles.
     token: String,
+    /// Also part of every address, see [`Server::renew`]. Answers don't depend on it.
+    round: AtomicU32,
     port: AtomicU16,
     stats: Mutex<Stats>,
 }
@@ -56,7 +58,7 @@ impl Server {
         let mut seed = [0u8; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
         let token = seed.iter().map(|b| format!("{b:02x}")).collect();
-        let shared = Shared { terrain, files, token, port: AtomicU16::new(0), stats: Mutex::default() };
+        let shared = Shared { terrain, files, token, round: AtomicU32::new(0), port: AtomicU16::new(0), stats: Mutex::default() };
         let server = Self { shared: Arc::new(shared), listening: Mutex::new(None), open: Arc::default() };
         server.resume()?;
         Ok(server)
@@ -67,10 +69,16 @@ impl Server {
         self.shared.terrain.forget_absent();
     }
 
+    /// Gives the tiles another address. The map keeps a tile that was absent for as long as its address stays, also when
+    /// its style is loaded again.
+    pub fn renew(&self) {
+        self.shared.round.fetch_add(1, Relaxed);
+    }
+
     /// Start of every address: `<address>/contours/{z}/{x}/{y}.pbf`, `<address>/slope/{z}/{x}/{y}.png`,
     /// `<address>/file/<layer>/{z}/{x}/{y}`, `<address>/ping`.
     pub fn address(&self) -> String {
-        format!("http://127.0.0.1:{}/{}", self.shared.port.load(Relaxed), self.shared.token)
+        format!("http://127.0.0.1:{}/{}/{}", self.shared.port.load(Relaxed), self.shared.token, self.shared.round.load(Relaxed))
     }
 
     pub fn stats(&self) -> Stats {
@@ -105,7 +113,7 @@ impl Server {
     fn answers(&self) -> bool {
         let ask = || -> io::Result<bool> {
             let mut s = connect(self.shared.port.load(Relaxed))?;
-            write!(s, "GET /{}/ping HTTP/1.1\r\n\r\n", self.shared.token)?;
+            write!(s, "GET /{}/0/ping HTTP/1.1\r\n\r\n", self.shared.token)?;
             let mut start = [0; 12];
             s.read_exact(&mut start)?;
             Ok(&start == b"HTTP/1.1 200")
@@ -186,12 +194,14 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     }
     let path = line.strip_prefix("GET ").and_then(|l| l.split(' ').next());
     let t = Instant::now();
-    let reply = path.and_then(|p| p.strip_prefix('/')?.strip_prefix(shared.token.as_str())?.strip_prefix('/')).map_or(Ok(None), |p| respond(p, shared));
+    let asked = path.and_then(|p| Some(p.strip_prefix('/')?.strip_prefix(shared.token.as_str())?.strip_prefix('/')?.split_once('/')?.1));
+    let reply = asked.map_or(Ok(None), |p| respond(p, shared));
     let (status, kind, body) = match reply {
         Ok(Some((kind, body))) => ("200 OK", kind, body),
         Ok(None) => ("404 Not Found", "text/plain", Vec::new()),
-        // The map tries again after a while.
-        Err(e) => ("503 Service Unavailable", "text/plain", e.into_bytes()),
+        // After this the map tries again every few seconds. After a 503 it would wait twice as long each time, and the
+        // map would stay gray for minutes once the network is back.
+        Err(e) => ("429 Too Many Requests\r\nRetry-After: 5", "text/plain", e.into_bytes()),
     };
     if kind != "text/plain" {
         let (ms, mut s) = (t.elapsed().as_secs_f64() * 1e3, shared.stats.lock().unwrap());
@@ -302,9 +312,10 @@ mod tests {
         let ask = |path: &str| get(&s.address(), path).unwrap();
         assert_eq!(ask("file/map/1/1/0").1, b"map 1");
         assert!(ask("file/map/2/1/0").0.starts_with("HTTP/1.1 404"));
-        assert!(ask("file/map/3/1/0").0.starts_with("HTTP/1.1 503"));
+        let later = ask("file/map/3/1/0").0;
+        assert!(later.starts_with("HTTP/1.1 429") && later.contains("Retry-After: 5"), "{later}");
         for _ in 0..2 {
-            assert!(ask("contours/12/1/1.pbf").0.starts_with("HTTP/1.1 503"), "each time, as the gap isn't kept");
+            assert!(ask("contours/12/1/1.pbf").0.starts_with("HTTP/1.1 429"), "each time, as the gap isn't kept");
         }
     }
 
@@ -334,8 +345,8 @@ mod tests {
         // Lost for a request that is still going on.
         assert!(s.shared.terrain.tile(TileId::new(9, 400, 9)).is_none());
         assert!(ask("contours/10/10/18.pbf").starts_with("HTTP/1.1 200"), "needs none of it");
-        assert!(ask("contours/10/800/18.pbf").starts_with("HTTP/1.1 503"));
-        assert!(ask("slope/10/511/18.png").starts_with("HTTP/1.1 503"), "its border is lost");
+        assert!(ask("contours/10/800/18.pbf").starts_with("HTTP/1.1 429"));
+        assert!(ask("slope/10/511/18.png").starts_with("HTTP/1.1 429"), "its border is lost");
     }
 
     /// Each tile without data once cost a search of all zooms for every point, and kept saved tiles waiting.
@@ -375,6 +386,18 @@ mod tests {
             assert!(get(&address, "ping").unwrap().0.starts_with("HTTP/1.1 200"));
         }
         assert_eq!((s.address(), s.stats().starts), (address, 4));
+    }
+
+    #[test]
+    fn a_renewed_address_is_another_one_and_the_old_one_still_works() {
+        let s = server();
+        let before = s.address();
+        s.renew();
+        assert_ne!(s.address(), before);
+        for address in [before, s.address()] {
+            assert!(get(&address, "ping").unwrap().0.starts_with("HTTP/1.1 200"));
+        }
+        assert!(!s.resume().unwrap(), "still the same server");
     }
 
     #[test]

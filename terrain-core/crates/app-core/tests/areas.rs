@@ -161,11 +161,13 @@ fn the_map_reads_saved_areas_and_else_the_network() {
     net.asked.store(0, Relaxed);
     assert_eq!((text(&areas, inside), text(&areas, outside)), (Some(tile("map", 9, 256, 256)), None));
     assert_eq!(net.asked.load(Relaxed), 0);
+    assert!(areas.take_lost() && !areas.take_lost(), "one was not to be had");
     areas.set_phone(Phone::default());
     assert_eq!(text(&areas, outside), Some(tile("map", 9, 266, 266)));
     let asked = net.asked.load(Relaxed);
     assert_eq!(text(&areas, outside), Some(tile("map", 9, 266, 266)));
     assert_eq!(net.asked.load(Relaxed), asked, "kept");
+    assert!(!areas.take_lost());
 
     areas.rename("a1", "Gulf").unwrap();
     assert_eq!(open().list()[0].name, "Gulf");

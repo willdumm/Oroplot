@@ -25,7 +25,7 @@ import SwiftUI
   @ObservationIgnored private let grounds = NSHashTable<GroundMap>.weakObjects()
   @ObservationIgnored private var network = Signal.none
   /// Set by the offline check, which must not reach the internet, and by tests.
-  @ObservationIgnored var cutOff = ProcessInfo.processInfo.environment["TERRAPIC_OFFLINE"] != nil { didSet { lookAround(); if !cutOff { server?.forgetAbsent() } } }
+  @ObservationIgnored var cutOff = ProcessInfo.processInfo.environment["TERRAPIC_OFFLINE"] != nil { didSet { lookAround(); if !cutOff { fillMaps() } } }
   static let areasFolder = URL.applicationSupportDirectory.appending(path: "areas")
 
   private init() {
@@ -64,7 +64,7 @@ import SwiftUI
   private func reached(_ now: Signal) {
     let before = network
     network = now; lookAround()
-    if before == .none, now != .none { server?.forgetAbsent(); redrawMaps() }
+    if before == .none, now != .none { fillMaps() }
   }
   /// Tells the core about network, space and day, and the open screens that something changed.
   func lookAround() {
@@ -76,7 +76,7 @@ import SwiftUI
     for s in [mapScreen, settings, choosing] { s?.dispatch("look") }
   }
   private func came(_ finished: Bool) {
-    if finished { server?.forgetAbsent(); redrawMaps() }
+    if finished { fillMaps() }
     lookAround()
   }
   func phase(_ p: ScenePhase) {
@@ -93,6 +93,8 @@ import SwiftUI
   func newMap(at place: (Double, Double, Double)) -> GroundMap {
     let m = GroundMap(server: server?.address() ?? "", at: place); grounds.add(m); return m
   }
+  /// What the maps didn't get may be there now.
+  private func fillMaps() { server?.forgetAbsent(); redrawMaps() }
   private func redrawMaps() { if let server { for m in grounds.allObjects { m.style(server.address()) } } }
   /// Where the map was when the app was left; at first Mount Rainier.
   private var lastPlace: (Double, Double, Double) {
@@ -134,7 +136,7 @@ import SwiftUI
       if let to = e["to"].string.flatMap(Tab.init) { tab = to }
       lookAround()
     case "fetch": downloads?.sync()
-    case "map": server?.forgetAbsent(); redrawMaps()
+    case "map": fillMaps()
     case "look": lookAround()
     case "keep": UserDefaults.standard.set(e["state"].text, forKey: "kept-\(e["screen"].string ?? "")")
     case "ask_position": (s.canvas("MapView") as? MapCanvas)?.askForPosition()

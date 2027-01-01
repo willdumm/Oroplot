@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 use terrain::source::decode_sized;
 use terrain::tile::{mercator_x, mercator_y};
@@ -99,6 +100,8 @@ pub struct Areas {
     saved: RwLock<Vec<Saved>>,
     downloads: Mutex<BTreeMap<String, Arc<Download>>>,
     recent: Mutex<Recent>,
+    /// A tile was asked for that may exist, but couldn't be had.
+    lost: AtomicBool,
 }
 
 impl Areas {
@@ -133,6 +136,7 @@ impl Areas {
             saved: RwLock::new(saved),
             downloads: Mutex::new(downloads),
             recent: Mutex::default(),
+            lost: AtomicBool::new(false),
         };
         let unfinished: Vec<_> = areas.downloads.lock().unwrap().keys().cloned().collect();
         for id in unfinished {
@@ -308,14 +312,21 @@ impl Areas {
             }
         }
         if self.phone.read().unwrap().network == Network::None {
+            self.lost.store(true, Relaxed);
             return Ok(None);
         }
         let slot = self.recent.lock().unwrap().slot((layer.into(), id));
         let mut slot = slot.lock().unwrap();
         if slot.is_none() {
-            *slot = Some(self.planner.tile(layer, id)?.map(Arc::new));
+            let tile = self.planner.tile(layer, id).inspect_err(|_| self.lost.store(true, Relaxed))?;
+            *slot = Some(tile.map(Arc::new));
         }
         Ok(slot.clone().flatten())
+    }
+
+    /// Whether [`Self::tile`] was without an answer since the last call: then the map has gaps that may be filled now.
+    pub fn take_lost(&self) -> bool {
+        self.lost.swap(false, Relaxed)
     }
 }
 

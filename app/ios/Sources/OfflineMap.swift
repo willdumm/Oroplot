@@ -7,7 +7,7 @@ import SwiftUI
   @Published var slope = false { didSet { ground.shown["slope"] = slope } }
   let ground: GroundMap
   private let app = Oroplot.shared, server: TileServer
-  private var idle: CheckedContinuation<Bool, Never>?, errors: [String: Int] = [:], left: Date?, address = ""
+  private var idle: CheckedContinuation<Bool, Never>?, errors: [String: Int] = [:], left: Date?, before: Int?
   /// West, south, east, north of Region/.
   private static let bounds = (-153.6196, 57.3752, -152.7804, 57.8248)
 
@@ -20,22 +20,24 @@ import SwiftUI
     let home = Oroplot.areasFolder.appending(path: "trial-kodiak")
     if !FileManager.default.fileExists(atPath: home.path) { try FileManager.default.copyItem(at: files, to: home); try app.open() }
     guard let server = app.server else { throw CocoaError(.featureUnsupported) }
-    self.server = server; address = server.address()
+    self.server = server
     let p = (place ?? "").split(separator: ",").compactMap { Double($0) }
     ground = app.newMap(at: p.count > 2 ? (p[0], p[1], p[2]) : (-153.2, 57.6, 10.5))
     slope = p.count > 3; ground.shown["slope"] = slope
+    before = port
     ground.idle = { [weak self] in self?.finish(true) }
     ground.failed = { [weak self] in self?.report.append($0) }
     ground.missed = { [weak self] in self?.errors[$0, default: 0] += 1 }
   }
 
+  private var port: Int? { URL(string: server.address())?.port }
   /// Notes what leaving the app did to the server. `Oroplot` stops and starts it.
   func phase(_ p: ScenePhase) {
     if p == .background, left == nil { left = .now }
     if p == .active, let since = left {
       left = nil
-      report.append("back after \(Int(Date.now.timeIntervalSince(since))) s, address \(server.address() == address ? "kept" : "changed")")
-      address = server.address()
+      report.append("back after \(Int(Date.now.timeIntervalSince(since))) s, address \(port == before ? "kept" : "changed")")
+      before = port
     }
   }
 

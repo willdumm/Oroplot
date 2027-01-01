@@ -197,6 +197,7 @@ pub struct TileStats {
 #[derive(uniffi::Object)]
 pub struct TileServer {
     server: tiles::Server,
+    areas: Arc<app_core::areas::Areas>,
 }
 
 /// Decoded elevation the tile server keeps: 32 tiles of 1 MB.
@@ -220,12 +221,16 @@ impl TileServer {
             why.into_iter().for_each(|why| log.missed(format!("{layer} {}/{}/{}: {why}, network {:?}", id.z, id.x, id.y, files.phone().network)));
             Ok(tile?.map(|b| b.to_vec()))
         });
-        Ok(Self { server: tiles::Server::start(terrain, files).map_err(failed)? })
+        Ok(Self { server: tiles::Server::start(terrain, files).map_err(failed)?, areas: Arc::clone(&areas.areas) })
     }
 
-    /// Call when there is a network again or an area was saved: what was absent may be there now.
+    /// Call when there is a network again or an area was saved: what was absent may be there now. If the map has gaps,
+    /// the address changes, so give the map its style again.
     pub fn forget_absent(&self) {
         self.server.forget_absent();
+        if self.areas.take_lost() {
+            self.server.renew();
+        }
     }
 
     pub fn address(&self) -> String {

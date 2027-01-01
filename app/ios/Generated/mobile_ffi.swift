@@ -1578,7 +1578,8 @@ public protocol TileServerProtocol: AnyObject, Sendable {
     func address()  -> String
     
     /**
-     * Call when there is a network again or an area was saved: what was absent may be there now.
+     * Call when there is a network again or an area was saved: what was absent may be there now. If the map has gaps,
+     * the address changes, so give the map its style again.
      */
     func forgetAbsent() 
     
@@ -1673,7 +1674,8 @@ open func address() -> String  {
 }
     
     /**
-     * Call when there is a network again or an area was saved: what was absent may be there now.
+     * Call when there is a network again or an area was saved: what was absent may be there now. If the map has gaps,
+     * the address changes, so give the map its style again.
      */
 open func forgetAbsent()  {try! rustCall() {
         uniffiCallStatus in
@@ -2730,7 +2732,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_ffi_checksum_method_tileserver_address() != 23244) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_tileserver_forget_absent() != 34282) {
+    if (uniffi_mobile_ffi_checksum_method_tileserver_forget_absent() != 38548) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_method_tileserver_pause() != 8896) {

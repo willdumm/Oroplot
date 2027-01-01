@@ -98,7 +98,8 @@ import XCTest
     XCTAssert(add.waitForExistence(timeout: 5)); app.swipeUp(); add.tap(); XCTAssert(address.waitForExistence(timeout: 5)); sleep(1); XCTAssertFalse(save.isEnabled)
     name.tap(); name.typeText("Topo"); address.tap(); address.typeText("https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer"); save.tap()
     let wrong = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'curly brackets'")).firstMatch; XCTAssert(wrong.waitForExistence(timeout: 5)); shot(app, "layer refused")
-    address.tap(); address.typeText("/tile/{z}/{y}/{x}"); save.tap()
+    address.coordinate(withNormalizedOffset: .init(dx: 0.98, dy: 0.5)).tap(); address.typeText("/tile/{z}/{y}/{x}") // at the end of what is there
+    XCTAssertEqual(address.value as? String, "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}"); save.tap()
     XCTAssert(own.waitForExistence(timeout: 5)); XCTAssertEqual(own.value as? String, "1"); sleep(1); shot(app, "layer added")
     app.buttons["Close"].tap(); sleep(8); shot(app, "map own layer")
     app.tabBars.buttons["Settings"].tap(); let row = app.buttons["own_layer"]; XCTAssert(row.waitForExistence(timeout: 5)); row.tap()
