@@ -29,7 +29,7 @@ Only one notice shows, the first of these that applies:
 - The phone asks whether the app may know the position when the position button is pressed for the first time, not at the start.
 - Zooming with two fingers doesn't end following; pulling the map does.
 - Without signal a broken line goes around every saved area, also where two overlap.
-- **Not built yet, and so not shown in the app** (`can` in the view, and null values): drawing, own layers, georeferenced maps.
+- **Not built yet, and so not shown in the app** (`can` in the view, and null values): own layers, georeferenced maps.
 
 | Role | iOS | Android |
 |---|---|---|
@@ -46,6 +46,12 @@ Logic: `app_core::maps::Recording`, which writes every point to a file at once. 
 - Without permission for the position nothing starts, and the notice says why.
 - The suggested name comes from the user's own places within 200 m of each end, or else from the map's names (400 m, towns 800 m); without any it is "Track" and the day.
 - A tapped thing takes the place of the recording's panel until it is closed.
+
+## Drawing
+
+- A line, an area or a point, by touching the map; each corner can be dragged. Undo goes back one step, a whole drag at a time.
+- It is saved into the shown map under a name from the places at its ends, or in its middle, if there are any. Closing asks first once there are three points.
+- The corners are `Marks`, as on the screen that saves an area.
 
 ## Maps and what is in them (sheets)
 

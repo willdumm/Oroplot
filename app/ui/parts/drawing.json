@@ -8,7 +8,7 @@
    {"id":"d_line","component":"Button","label":{"@call":"t","args":{"group":"drawing","key":"line"}},"action":{"event":{"name":"tool","context":{"id":"line"}}},"icon":"line","iconOnly":true,"pressed":{"@call":"eq","args":{"value":{"@path":"/view/drawing"},"to":"line"}}},
    {"id":"d_area","component":"Button","label":{"@call":"t","args":{"group":"drawing","key":"area"}},"action":{"event":{"name":"tool","context":{"id":"area"}}},"icon":"area","iconOnly":true,"pressed":{"@call":"eq","args":{"value":{"@path":"/view/drawing"},"to":"area"}}},
    {"id":"d_point","component":"Button","label":{"@call":"t","args":{"group":"drawing","key":"point"}},"action":{"event":{"name":"tool","context":{"id":"point"}}},"icon":"pin","iconOnly":true,"pressed":{"@call":"eq","args":{"value":{"@path":"/view/drawing"},"to":"point"}}},
-   {"id":"d_done","component":"Button","label":{"@call":"t","args":{"group":"common","key":"save"}},"action":{"event":{"name":"done","context":{}}},"variant":"primary"}
+   {"id":"d_done","component":"Button","label":{"@call":"t","args":{"group":"common","key":"save"}},"action":{"event":{"name":"done","context":{}}},"variant":"primary","enabled":{"@path":"/view/drawing_ready"}}
   ]
  }
 }

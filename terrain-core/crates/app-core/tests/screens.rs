@@ -407,3 +407,50 @@ fn places_are_found_and_saved() {
     let (view, _) = send(&mut map, json!({"name": "search"}));
     assert_eq!(view["search"]["results"][0]["name"], "47.00000, -122.00000", "found before");
 }
+
+#[test]
+fn routes_and_areas_are_drawn() {
+    let dir = temp("draw");
+    let (_, areas) = open(&dir.join("areas"));
+    areas.set_phone(phone(Network::None));
+    let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
+    let mut map = MapScreen::new(areas, maps.clone());
+    send(&mut map, json!({"name": "begin", "called": "My map"}));
+    send(&mut map, json!({"name": "held", "at": [0.0, 0.0]}));
+    send(&mut map, json!({"name": "save"}));
+    send(&mut map, json!({"name": "renamed", "id": maps.shelf().items[0].id, "to": "Camp"}));
+
+    let done = json!({"name": "done", "called": "New route", "between": "{s} to {d}"});
+    let point = |at: [f64; 2]| json!({"name": "point", "at": at, "grip": null});
+    let corner = |map: &mut MapScreen| [[1.0, 1.0], [1.1, 1.0], [1.1, 1.1]].map(|at| drop(send(map, point(at))));
+    send(&mut map, json!({"name": "draw"}));
+    let (view, _) = send(&mut map, point([0.0, 0.0]));
+    assert_eq!((&view["route"]["state"], &view["drawing_ready"], &view["item"]), (&json!("start"), &json!(false), &json!(null)));
+    send(&mut map, done.clone());
+    assert_eq!(maps.shelf().items.len(), 1, "one point is no route");
+    send(&mut map, point([0.02, 0.0]));
+    let (view, _) = send(&mut map, point([0.05, 0.05]));
+    assert_eq!(view["map"]["drawing"]["corners"].as_array().unwrap().len(), 3);
+    for (x, moving) in [(0.06, true), (0.07, true), (0.08, false)] {
+        send(&mut map, json!({"name": "grip", "i": 2, "at": [x, 0.05], "moving": moving}));
+    }
+    let (view, _) = send(&mut map, json!({"name": "undo"}));
+    assert_eq!(view["map"]["drawing"]["corners"][2], json!([0.05, 0.05]), "a drag is one step");
+    let (view, _) = send(&mut map, json!({"name": "close"}));
+    assert_eq!((&view["sure"]["kind"], &view["drawing"]), (&json!("drawing"), &json!("line")));
+    let (view, _) = send(&mut map, json!({"name": "close"}));
+    assert_eq!((&view["sheet"], &view["drawing"]), (&json!(null), &json!("line")));
+    let (view, _) = send(&mut map, done);
+    assert_eq!((&view["item"]["name"], &view["item"]["about"], &view["drawing"]), (&json!("Camp"), &json!("line"), &json!(null)));
+
+    send(&mut map, json!({"name": "draw"}));
+    send(&mut map, json!({"name": "tool", "id": "area"}));
+    corner(&mut map);
+    let (view, _) = send(&mut map, json!({"name": "done", "called": "New area"}));
+    assert_eq!((&view["item"]["name"], &view["item"]["about"]), (&json!("New area"), &json!("area")));
+    send(&mut map, json!({"name": "draw"}));
+    corner(&mut map);
+    send(&mut map, json!({"name": "close"}));
+    let (view, _) = send(&mut map, json!({"name": "sure"}));
+    assert_eq!((&view["sheet"], &view["drawing"], maps.shelf().items.len()), (&json!(null), &json!(null), 3), "only the drawing goes");
+}

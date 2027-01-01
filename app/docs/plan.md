@@ -480,7 +480,7 @@ component, screen, type or helper, look for one to extend.
 
 Phase 1 was finished on 2026-12-31. `.github/workflows/android.yml` compiles the core for Android on every change to it.
 
-Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (built, to be tried on a phone); named maps with import and export (built, to be tried on a phone); recording a track, saving and
+Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (built, to be tried on a phone); named maps with import and export (built, to be tried on a phone); recording a track, search, saving and
 drawing places and routes, search; sharing between phones.
 
 Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase

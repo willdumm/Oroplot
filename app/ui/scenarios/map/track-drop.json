@@ -27,7 +27,7 @@
     "climb_m": 420,
     "name": "Paradise to Panorama Point"
    },
-   "drop_track": true
+   "doomed": "track"
   },
   "maps": {
    "maps": [
@@ -211,7 +211,8 @@
    "slope": false,
    "shade": true,
    "edge": null,
-   "mark": null
+   "mark": null,
+   "drawing": null
   },
   "notice": null,
   "place": null,
@@ -287,7 +288,8 @@
    "kind": "item",
    "name": "Paradise to Panorama Point",
    "n": 1
-  }
+  },
+  "drawing_ready": false
  },
  "go": {
   "layers": "map/layers",

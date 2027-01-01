@@ -165,7 +165,11 @@ struct ScreenView: View {
   private func openSheet(_ screen: J, _ scope: J) -> SheetHost {
     for (id, scope) in list(screen, scope) {
       guard let c = surface.components[id], c["component"].string == "Sheet", surface.resolve(c["open"], scope: scope).truthy else { continue }
-      let close = { surface.dispatch(c["close"]["event"]["name"].string ?? "", surface.resolve(c["close"]["event"]["context"], scope: scope)) }
+      let close = {
+        // SwiftUI also says so when the logic closed the sheet, and then a second close would end what came after it.
+        guard surface.resolve(c["open"], scope: scope).truthy else { return }
+        surface.dispatch(c["close"]["event"]["name"].string ?? "", surface.resolve(c["close"]["event"]["context"], scope: scope))
+      }
       return SheetHost(open: AnyView(ScrollView {
         VStack(alignment: .leading, spacing: 8) {
           heading(surface.resolve(c["title"], scope: scope).string ?? "", close: close)

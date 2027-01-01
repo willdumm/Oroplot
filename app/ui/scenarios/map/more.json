@@ -207,7 +207,8 @@
    "slope": false,
    "shade": true,
    "edge": null,
-   "mark": null
+   "mark": null,
+   "drawing": null
   },
   "notice": null,
   "place": null,
@@ -310,7 +311,8 @@
    "record": true,
    "search": true,
    "draw": true
-  }
+  },
+  "drawing_ready": false
  },
  "go": {
   "layers": "map/layers",
@@ -324,7 +326,7 @@
   "more": "map/more",
   "close": "map/start",
   "search": "map/search",
-  "draw": "map/draw",
+  "draw": "map/draw-start",
   "share": "map/share",
   "rename": "-",
   "delete": "map/delete",

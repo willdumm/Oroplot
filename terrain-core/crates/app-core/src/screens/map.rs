@@ -1,6 +1,6 @@
 //! The map, and what belongs to the named map it shows. Layout: `app/ui/screens/map.json`.
 
-use super::{Screen, Step, Work};
+use super::{Screen, Step, Steps, Work};
 use crate::areas::{Area, Areas, Loading, Network, Phone};
 use crate::maps::{distance, read, About, Fix, Format, Item, Kind, Map, Maps, Phase, Recorded, Recording, Shelf, P};
 use crate::names::{self, Names, Spot};
@@ -75,6 +75,28 @@ enum Event {
     Height { at: P, metres: Option<f64> },
     /// Puts that place into the shown map.
     Save,
+    /// Starts to draw a line, an area or a point.
+    Draw,
+    Tool { id: Tool },
+    /// A touch on the map, unless on the point `grip`.
+    Point { at: P, grip: Option<usize> },
+    /// The point `i` is dragged.
+    Grip {
+        i: usize,
+        at: P,
+        #[serde(default)]
+        moving: bool,
+    },
+    Undo,
+    /// Puts the drawing into the shown map, under the name `called`.
+    Done {
+        #[serde(default)]
+        called: String,
+        #[serde(default)]
+        between: String,
+    },
+    /// A better name for the thing that is still called `was`.
+    Better { id: String, was: String, called: String },
     Search,
     /// The text to search for.
     Type { value: String },
@@ -172,6 +194,50 @@ enum Sheet {
     Search,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Tool {
+    #[default]
+    Line,
+    Area,
+    Point,
+}
+
+/// What the user draws on the map.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Drawing {
+    tool: Tool,
+    steps: Steps<Vec<P>>,
+}
+
+impl Drawing {
+    fn corners(&self) -> Vec<P> {
+        self.steps.now()
+    }
+
+    /// As a thing for the map, if there is enough of it.
+    fn item(&self) -> Option<Item> {
+        let kind = match self.tool {
+            Tool::Line => Kind::Route,
+            Tool::Area => Kind::Area,
+            Tool::Point => Kind::Place,
+        };
+        Item::drawn(kind, &self.corners())
+    }
+}
+
+/// What the question before deleting is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Doomed {
+    /// The thing of the panel, or else the shown map.
+    #[default]
+    Stored,
+    Track,
+    Drawing,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Search {
@@ -218,8 +284,8 @@ struct State {
     /// Something couldn't be written, which the user must know.
     unsaved: bool,
     track: Option<Recorded>,
-    /// The question before deleting is about that track.
-    drop_track: bool,
+    drawing: Option<Drawing>,
+    doomed: Doomed,
     /// A finished track had no line.
     nothing: bool,
 }
@@ -252,8 +318,19 @@ impl State {
     }
 
     fn close(&mut self) {
-        let map = self.item.is_none() && !self.drop_track;
+        let map = self.item.is_none() && self.doomed == Doomed::Stored;
         self.sheet = match self.sheet {
+            Sheet::None if self.item.is_none() && self.place.is_none() && self.drawing.is_some() => {
+                // A few points are soon drawn again.
+                let much = self.drawing.as_ref().is_some_and(|d| d.corners().len() > 2);
+                if much {
+                    self.doomed = Doomed::Drawing;
+                    self.sheet = Sheet::Sure;
+                } else {
+                    self.drawing = None;
+                }
+                return;
+            }
             Sheet::None => {
                 (self.item, self.place) = (None, None);
                 Sheet::None
@@ -262,7 +339,7 @@ impl State {
             Sheet::Share | Sheet::Sure if map => Sheet::More,
             _ => Sheet::None,
         };
-        self.drop_track = false;
+        self.doomed = Doomed::Stored;
     }
 
     /// Where the user is, as far as the app may know.
@@ -311,7 +388,8 @@ impl State {
                 view["formats"] = all[usize::from(item.is_some())..].iter().map(|(id, icon)| json!({"id": id, "icon": icon})).collect();
             }
             Sheet::Sure => view["sure"] = match (item.map(|i| &i.name), &self.track) {
-                (None, Some(t)) if self.drop_track => json!({"kind": "item", "name": t.name, "n": 1}),
+                _ if self.doomed == Doomed::Drawing => json!({"kind": "drawing", "name": "", "n": 1}),
+                (None, Some(t)) if self.doomed == Doomed::Track => json!({"kind": "item", "name": t.name, "n": 1}),
                 (Some(name), _) => json!({"kind": "item", "name": name, "n": 1}),
                 (None, _) => json!({"kind": "map", "name": shown.name, "n": shown.lines + shown.places}),
             },
@@ -325,6 +403,8 @@ impl State {
         let edge = (phone.network == Network::None && !saved.is_empty()).then(|| saved.iter().map(|a| &a.shape.corners).collect::<Vec<_>>());
         let item = self.item.as_ref().and_then(|id| shelf.items.iter().find(|i| i.id == *id));
         let place = self.place.as_ref().filter(|_| item.is_none());
+        let free = item.is_none() && place.is_none();
+        let drawing = self.drawing.as_ref();
         let mut view = json!({
             "map": {
                 "locate": allowed,
@@ -334,6 +414,10 @@ impl State {
                 "slope": self.on("slope"),
                 "shade": self.on("shade"),
                 "edge": edge,
+                "drawing": drawing.map(|d| {
+                    let corners = d.corners();
+                    json!({"grips": corners, "corners": corners, "open": d.tool != Tool::Area || corners.len() < 3})
+                }),
                 "mark": place.map(|p| p.spot.at),
                 // The map draws the file itself, again when the stamp changes.
                 "own": {"file": shelf.file, "stamp": shelf.stamp, "tracks": self.on("tracks"), "places": self.on("places"), "chosen": item.map(|i| &i.id)},
@@ -349,6 +433,12 @@ impl State {
             },
             "name": shelf.shown.as_ref().map(|m| &m.name),
             "item": item.map(panel),
+            "drawing": drawing.map(|d| d.tool),
+            "route": drawing.filter(|_| free).map(|d| match d.item() {
+                Some(i) => json!({"state": d.tool, "length_m": i.about().length_m.round()}),
+                None => json!({"state": "start", "length_m": null}),
+            }),
+            "drawing_ready": drawing.is_some_and(|d| d.item().is_some()),
             "place": place.map(|p| {
                 let from = self.user();
                 json!({
@@ -357,12 +447,12 @@ impl State {
                 })
             }),
             // One panel at a time. The recording goes on behind the other.
-            "track": self.track.as_ref().filter(|_| item.is_none() && place.is_none()).map(|t| json!({
+            "track": self.track.as_ref().filter(|_| free && drawing.is_none()).map(|t| json!({
                 "state": t.state, "time": clock(t.time_s), "length_m": t.length_m, "climb_m": t.climb_m, "name": t.name,
             })),
             "formats": null,
             // What the layout has and the app doesn't yet.
-            "can": {"record": self.track.is_none(), "search": true, "draw": false},
+            "can": {"record": self.track.is_none(), "search": true, "draw": drawing.is_none()},
         });
         self.sheet(shelf, &mut view);
         view
@@ -435,6 +525,16 @@ impl MapScreen {
         effects.push(json!({"do": "fit", "corners": corners}));
     }
 
+    /// Works out a name for something between two places; `called` if there are none. Slow.
+    fn name_for(&self, ends: [P; 2], between: String, called: String) -> impl FnOnce() -> String + Send + 'static {
+        let (own, areas) = (self.maps.shelf().items, Arc::clone(&self.areas));
+        move || match ends.map(|at| at_own(&own, at).or_else(|| names::here(&areas, at))) {
+            [Some(a), Some(b)] if a != b => between.replace("{s}", &a).replace("{d}", &b),
+            [Some(a), _] | [None, Some(a)] => a,
+            [None, None] => called,
+        }
+    }
+
     /// Opens the panel of a place. Its height comes a moment later.
     fn place(&mut self, spot: Spot) -> Work {
         let (areas, at) = (Arc::clone(&self.areas), spot.at);
@@ -442,10 +542,59 @@ impl MapScreen {
         Box::new(move || json!({"name": "height", "at": at, "metres": areas.height(at)}))
     }
 
-    /// The events about finding and saving places.
+    /// The events about finding, drawing and saving.
     fn find(&mut self, event: Event, effects: &mut Vec<Value>) -> Res<Option<Work>> {
         let s = &mut self.state;
         match event {
+            Event::Draw => {
+                (s.sheet, s.item, s.place, s.drawing) = (Sheet::None, None, None, Some(Drawing::default()));
+                s.kept.follow = false; // the map must stay under the finger
+            }
+            Event::Tool { id } => {
+                if let Some(d) = &mut s.drawing {
+                    d.tool = id;
+                }
+            }
+            Event::Point { at, grip: None } => {
+                if let Some(d) = &mut s.drawing {
+                    let mut corners = d.corners();
+                    if d.tool == Tool::Point {
+                        corners.clear();
+                    }
+                    corners.push(at);
+                    d.steps.push(corners);
+                }
+            }
+            Event::Grip { i, at, moving } => {
+                if let Some(d) = &mut s.drawing {
+                    let mut corners = d.corners();
+                    if let Some(c) = corners.get_mut(i) {
+                        *c = at;
+                        d.steps.drag(corners, moving);
+                    }
+                }
+            }
+            Event::Undo => s.drawing.iter_mut().for_each(|d| d.steps.undo()),
+            Event::Done { called, between } => {
+                let Some(mut item) = s.drawing.as_ref().and_then(Drawing::item) else { return Ok(None) };
+                let (id, line) = (item.id.clone(), item.kind.is_line());
+                let about = item.about();
+                let first = item.parts[0][0].at;
+                item.name = if item.kind == Kind::Place { names::written(first) } else { called };
+                let was = item.name.clone();
+                let shelf = self.maps.shelf();
+                self.maps.add(&shelf.shown.unwrap_or_default().id, vec![item.clone()])?;
+                (s.drawing, s.item) = (None, Some(id.clone()));
+                let ends = if line { [first, item.parts[0].last().unwrap().at] } else { [about.middle(); 2] };
+                let name = self.name_for(ends, between, was.clone());
+                return Ok(Some(Box::new(move || json!({"name": "better", "id": id, "was": was, "called": name()}))));
+            }
+            Event::Better { id, was, called } => {
+                let shelf = self.maps.shelf();
+                if was != called && shelf.items.iter().any(|i| i.id == id && i.name == was) {
+                    self.maps.rename_item(&shelf.shown.unwrap_or_default().id, &id, &called)?;
+                }
+            }
             Event::Tapped { id: Some(id), .. } => (s.item, s.place) = (Some(id), None),
             Event::Tapped { called: Some(name), kind, at, .. } => return Ok(Some(self.place(Spot { name, kind: names::kind(&kind).into(), at, ..Spot::default() }))),
             Event::Tapped { .. } => (s.item, s.place) = (None, None),
@@ -476,8 +625,7 @@ impl MapScreen {
                 }
                 let shelf = self.maps.shelf();
                 let map = shelf.shown.unwrap_or_default().name;
-                let middle = |i: &About| [0, 1].map(|k| (i.corners[0][k] + i.corners[1][k]) / 2.0);
-                let own = shelf.items.iter().map(|i| Spot { name: i.name.clone(), kind: "own".into(), at: middle(i), area: map.clone(), id: Some(i.id.clone()) }).collect();
+                let own = shelf.items.iter().map(|i| Spot { name: i.name.clone(), kind: "own".into(), at: i.middle(), area: map.clone(), id: Some(i.id.clone()) }).collect();
                 let (from, areas) = (s.user().or(s.at).unwrap_or_default(), Arc::clone(&self.areas));
                 let (all, found) = (Arc::clone(&self.names), Arc::clone(&self.found));
                 return Ok(Some(Box::new(move || {
@@ -558,17 +706,8 @@ impl MapScreen {
                 };
                 let ends = [track.parts.first().and_then(|p| p.first()), track.parts.last().and_then(|p| p.last())].map(|p| p.unwrap().at);
                 self.go(track.about().corners, effects);
-                let own = self.maps.shelf().items;
-                let areas = Arc::clone(&self.areas);
-                return Ok(Some(Box::new(move || {
-                    let name = ends.map(|at| at_own(&own, at).or_else(|| names::here(&areas, at)));
-                    let called = match name {
-                        [Some(a), Some(b)] if a != b => between.replace("{s}", &a).replace("{d}", &b),
-                        [Some(a), _] | [None, Some(a)] => a,
-                        [None, None] => called,
-                    };
-                    json!({"name": "named", "called": called})
-                })));
+                let name = self.name_for(ends, between, called);
+                return Ok(Some(Box::new(move || json!({"name": "named", "called": name()}))));
             }
             // Unless the user was faster.
             Event::Named { called } if r.phase() == Phase::Done && r.show().name.is_empty() => r.name(&called, true)?,
@@ -678,13 +817,15 @@ impl MapScreen {
             Event::Renamed { id, to } if id == shown.id => maps.rename(&id, to.trim())?,
             Event::Renamed { id, to } => maps.rename_item(&shown.id, &id, to.trim())?,
             Event::Delete | Event::Discard => {
-                s.drop_track = matches!(event, Event::Discard) && s.item.is_none();
+                s.doomed = if matches!(event, Event::Discard) && s.item.is_none() { Doomed::Track } else { Doomed::Stored };
                 s.sheet = Sheet::Sure;
             }
             Event::Sure => {
+                let doomed = std::mem::take(&mut s.doomed);
                 match &s.item {
-                    None if s.drop_track => {
-                        (s.sheet, s.drop_track) = (Sheet::None, false);
+                    _ if doomed == Doomed::Drawing => s.drawing = None,
+                    None if doomed == Doomed::Track => {
+                        s.sheet = Sheet::None;
                         return self.forget_track(effects).map(|()| None);
                     }
                     Some(item) => maps.delete_item(&shown.id, item)?,
@@ -772,9 +913,10 @@ impl Screen for MapScreen {
             Event::Other => {}
             other => {
                 // These come by themselves, also while another problem shows.
-                let fix = matches!(other, Event::Fix(_) | Event::Height { .. } | Event::Found { .. });
+                let fix = matches!(other, Event::Fix(_) | Event::Height { .. } | Event::Found { .. } | Event::Better { .. });
                 let done = match other {
                     Event::Record | Event::Fix(_) | Event::Pause | Event::Resume | Event::Finish { .. } | Event::Named { .. } | Event::Name { .. } | Event::Keep { .. } => self.track(other, &mut effects),
+                    Event::Draw | Event::Tool { .. } | Event::Point { .. } | Event::Grip { .. } | Event::Undo | Event::Done { .. } | Event::Better { .. } => self.find(other, &mut effects),
                     Event::Tapped { .. } | Event::Held { .. } | Event::Height { .. } | Event::Save | Event::Search | Event::Type { .. } | Event::Found { .. } | Event::Areas => self.find(other, &mut effects),
                     Event::Open { .. } if self.state.sheet == Sheet::Search => self.find(other, &mut effects),
                     _ => self.book(other, &mut effects),
@@ -816,7 +958,7 @@ mod tests {
             let g = Given::deserialize(given).unwrap();
             g.state.view(&g.maps, &g.saved, &[], &g.phone)
         };
-        let skip = ["image", "marks", "route", "pictures", "own", "drawing", "picture", "can"];
-        assert_eq!(super::super::scenarios::check("map", &skip, run), 28);
+        let skip = ["image", "marks", "route", "pictures", "own", "picture", "can"];
+        assert_eq!(super::super::scenarios::check("map", &skip, run), 31);
     }
 }

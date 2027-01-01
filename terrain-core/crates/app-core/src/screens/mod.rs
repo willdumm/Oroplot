@@ -11,6 +11,7 @@ pub use area::AreaScreen;
 pub use map::MapScreen;
 pub use settings::Settings;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// Something slow. The host runs it off the main thread and hands what it returns to the screen, as an event.
@@ -68,5 +69,54 @@ fn with<'a>(layers: impl Iterator<Item = &'a str>) -> &'static str {
         (true, false) => "map",
         (false, true) => "terrain",
         (false, false) => "none",
+    }
+}
+
+/// What is drawn by hand, with every step for undo. The last one counts.
+#[derive(Deserialize)]
+#[serde(from = "Vec<T>")]
+struct Steps<T> {
+    all: Vec<T>,
+    /// The last step is a drag that goes on.
+    dragging: bool,
+}
+
+impl<T> From<Vec<T>> for Steps<T> {
+    fn from(all: Vec<T>) -> Self {
+        Self { all, dragging: false }
+    }
+}
+
+impl<T> Default for Steps<T> {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl<T: Clone + Default> Steps<T> {
+    fn now(&self) -> T {
+        self.all.last().cloned().unwrap_or_default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    fn push(&mut self, step: T) {
+        self.all.push(step);
+        self.dragging = false;
+    }
+
+    /// However long a drag is, it is one step.
+    fn drag(&mut self, step: T, moving: bool) {
+        if std::mem::replace(&mut self.dragging, moving) {
+            self.all.pop();
+        }
+        self.all.push(step);
+    }
+
+    fn undo(&mut self) {
+        self.all.pop();
+        self.dragging = false;
     }
 }

@@ -208,7 +208,8 @@
    "slope": false,
    "shade": true,
    "edge": null,
-   "mark": null
+   "mark": null,
+   "drawing": null
   },
   "notice": null,
   "place": null,
@@ -296,7 +297,8 @@
     "places": 1,
     "on": false
    }
-  ]
+  ],
+  "drawing_ready": false
  },
  "go": {
   "layers": "map/layers",

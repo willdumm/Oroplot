@@ -1,6 +1,6 @@
 //! Choosing an area to save. Layout: `app/ui/screens/area.json`.
 
-use super::{notice, with, Screen, Step, Work};
+use super::{Screen, Step, Steps, Work, notice, with};
 use crate::areas::{Areas, Choice, Network, Phone, Shape, Survey, TOO_LARGE};
 use engine::oriented_photo::id_text;
 use serde::Deserialize;
@@ -92,10 +92,7 @@ struct State {
     drawn: bool,
     /// West, south, east, north.
     rect: [f64; 4],
-    /// Each step of drawing; the last one counts.
-    rings: Vec<Ring>,
-    /// The last step is a drag that goes on.
-    dragging: bool,
+    rings: Steps<Ring>,
     level: String,
     left_out: BTreeSet<String>,
     include: bool,
@@ -109,8 +106,7 @@ impl Default for State {
         Self {
             drawn: false,
             rect: [0.0; 4],
-            rings: Vec::new(),
-            dragging: false,
+            rings: Steps::default(),
             level: LEVELS[1].into(),
             left_out: BTreeSet::new(),
             include: false,
@@ -122,7 +118,7 @@ impl Default for State {
 
 impl State {
     fn ring(&self) -> Ring {
-        self.rings.last().cloned().unwrap_or_default()
+        self.rings.now()
     }
 
     /// The shape to save, if it is finished.
@@ -150,11 +146,7 @@ impl State {
             let mut ring = self.ring();
             let Some(c) = ring.corners.get_mut(i) else { return };
             *c = [x, y];
-            // One step for undo, however long the drag was.
-            if std::mem::replace(&mut self.dragging, moving) {
-                self.rings.pop();
-            }
-            self.rings.push(ring);
+            self.rings.drag(ring, moving);
             return;
         }
         let [w, s, e, n] = &mut self.rect;
@@ -251,7 +243,7 @@ impl AreaScreen {
             state.left_out = areas.planner().layers().filter(|l| a.layers.iter().all(|s| s.id != *l)).map(String::from).collect();
             state.rect = a.shape.bounds(0.0);
             if state.drawn {
-                state.rings = vec![Ring { corners: a.shape.corners, closed: true }];
+                state.rings = vec![Ring { corners: a.shape.corners, closed: true }].into();
             }
             Known { id: a.id, name: a.name }
         });
@@ -356,7 +348,7 @@ impl Screen for AreaScreen {
                 }
             }
             Event::Undo if self.state.drawn => {
-                self.state.rings.pop();
+                self.state.rings.undo();
                 work = self.ask();
             }
             Event::Level { id } if LEVELS.contains(&&*id) => self.state.level = id,

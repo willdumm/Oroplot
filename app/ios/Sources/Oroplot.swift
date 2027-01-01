@@ -116,9 +116,11 @@ import SwiftUI
     canvas.send = { [weak s] in s?.dispatch($0, $1) }
     recorder.send = { [weak s] in s?.dispatch("fix", $0) }
     s.extras = { [weak s] name in
-      guard let s, name == "finish" || name == "keep" else { return [:] }
+      guard let s, ["finish", "keep", "done"].contains(name) else { return [:] }
+      let between = J.str(s.text("map.track_between"))
+      if name == "done" { return ["called": .str(s.text("new_thing.\(s.resolve.model["view"]["drawing"].string ?? "")")), "between": between] }
       let day = Date.now.formatted(date: .abbreviated, time: .omitted)
-      return ["called": .str(s.text("map.track_called").replacingOccurrences(of: "{d}", with: day)), "between": .str(s.text("map.track_between"))]
+      return ["called": .str(s.text("map.track_called").replacingOccurrences(of: "{d}", with: day)), "between": between]
     }
     let kept = UserDefaults.standard.string(forKey: "kept-map") ?? ""
     s.dispatch("begin", .obj(["kept": (try? J.parse(Data(kept.utf8))) ?? .null, "called": .str(s.text("maps.first"))]))

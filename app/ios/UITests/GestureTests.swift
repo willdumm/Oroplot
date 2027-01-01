@@ -130,6 +130,20 @@ import XCTest
     XCTAssert(item.waitForExistence(timeout: 5)); sleep(1); app.buttons["item_delete"].tap(); let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); sure.tap(); XCTAssert(item.waitForNonExistence(timeout: 5))
     find("zzzz"); XCTAssert(app.buttons["to_areas"].waitForExistence(timeout: 10)); shot(app, "nothing found")
   }
+  /// An area is drawn with four touches, one corner dragged, one step undone, and saved.
+  func testDrawing() {
+    continueAfterFailure = false
+    let app = XCUIApplication(); app.launch(); let more = app.buttons["b_more"], map = app.otherElements["main_map"], done = app.buttons["d_done"], item = app.buttons["item_move"]
+    XCTAssert(more.waitForExistence(timeout: 15)); sleep(3); more.tap(); let draw = app.buttons["m_draw"]; XCTAssert(draw.waitForExistence(timeout: 5)); draw.tap()
+    XCTAssert(done.waitForExistence(timeout: 5)); sleep(1); XCTAssertFalse(done.isEnabled); app.buttons["d_area"].tap()
+    let at = { (x: Double, y: Double) in map.coordinate(withNormalizedOffset: .init(dx: x, dy: y)) }
+    for (x, y) in [(0.25, 0.4), (0.7, 0.4), (0.7, 0.75), (0.3, 0.8)] { at(x, y).tap(); sleep(1) } // two quick ones would zoom
+    XCTAssert(done.isEnabled); shot(app, "drawing")
+    at(0.25, 0.4).press(forDuration: 0.1, thenDragTo: at(0.45, 0.3)); sleep(1); shot(app, "corner dragged"); app.buttons["d_undo"].tap(); sleep(1); shot(app, "drag undone")
+    app.buttons["Close"].tap(); let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); shot(app, "discard drawing"); app.buttons["Close"].firstMatch.tap(); sleep(1)
+    done.tap(); XCTAssert(item.waitForExistence(timeout: 5)); sleep(2); shot(app, "area drawn")
+    app.buttons["item_delete"].tap(); XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); sure.tap(); XCTAssert(item.waitForNonExistence(timeout: 5))
+  }
   /// A file from another app becomes a map; its track is found in the list and on the map, moved, given away; the maps are deleted.
   func testNamedMaps() {
     continueAfterFailure = false

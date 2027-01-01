@@ -7,16 +7,22 @@ import UIKit
 @MainActor final class MapCanvas: UIView, Shown, @preconcurrency CLLocationManagerDelegate {
   let ground: GroundMap
   var send: (String, J) -> Void = { _, _ in }
+  private let marks: Marks
   private let permission = CLLocationManager()
   private var drawn = J.null, last: CLLocation?
 
   init(_ ground: GroundMap) {
-    self.ground = ground
+    self.ground = ground; marks = Marks(ground); marks.dims = false
     super.init(frame: .zero)
-    ground.view.frame = bounds; ground.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]; addSubview(ground.view)
+    clipsToBounds = true
+    for v in [ground.view, marks] { v.frame = bounds; v.autoresizingMask = [.flexibleWidth, .flexibleHeight]; addSubview(v) }
+    marks.send = { [weak self] in self?.send($0, $1) }
     ground.view.tintColor = .systemBlue // the position; our accent is red and would look like a pin
     ground.view.compassViewPosition = .topLeft // our buttons are at the right
-    ground.moved = { [weak self] byUser, going in if !going { self?.rest(byUser) } }
+    ground.moved = { [weak self] byUser, going in
+      self?.marks.draw()
+      if !going { self?.rest(byUser) }
+    }
     ground.located = { [weak self] l in
       guard let self, l !== self.last, l.horizontalAccuracy >= 0 else { return } // also called when only the compass turned
       self.last = l
@@ -37,6 +43,7 @@ import UIKit
     let was = drawn, own = j["own"]; drawn = j
     ground.shown = Dictionary(uniqueKeysWithValues: GroundMap.layers.keys.map { ($0, (own.has($0) ? own : j)[$0].truthy) })
     ground.own = own
+    marks.shape = j["drawing"]
     if j["mark"] != was["mark"] { ground.mark = j["mark"].array.count == 2 ? j["mark"].coordinate : nil }
     if j["edge"] != was["edge"] { ground.edge = j["edge"].array.map { $0.array.map(\.coordinate) } }
     // Only when it changes: the map itself stops following when it is pulled, a moment before the logic knows.
@@ -44,17 +51,18 @@ import UIKit
     if j["locate"].truthy != was["locate"].truthy { ground.view.showsUserHeadingIndicator = j["locate"].truthy; ground.view.showsUserLocation = j["locate"].truthy }
     if j["follow"] != was["follow"] { ground.view.setUserTrackingMode(j["follow"].truthy ? .follow : .none, animated: true, completionHandler: nil) }
   }
-  override func layoutSubviews() { super.layoutSubviews(); rest(false) }
+  override func layoutSubviews() { super.layoutSubviews(); marks.draw(); rest(false) }
   private func rest(_ byUser: Bool) { tell("moved", ["at": ground.centre, "zoom": .num(ground.view.zoomLevel), "by_user": .bool(byUser)]) }
   /// A moment later, because the map also reports while `show` runs, which must not change what is shown.
   private func tell(_ name: String, _ context: [String: J] = [:]) { Task { send(name, .obj(context)) } }
 
   @objc private func tapped(_ g: UITapGestureRecognizer) {
+    if drawn["drawing"] != .null { return marks.point(g, grip: nil) }
     let p = g.location(in: ground.view)
     tell("tapped", ground.item(at: p).map { ["id": .str($0)] } ?? ground.name(at: p))
   }
   @objc private func held(_ g: UILongPressGestureRecognizer) {
-    guard g.state == .began else { return }
+    guard g.state == .began, drawn["drawing"] == .null else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     tell("held", ["at": .point(ground.view.convert(g.location(in: ground.view), toCoordinateFrom: ground.view))])
   }

@@ -89,6 +89,12 @@ pub struct About {
     pub corners: [P; 2],
 }
 
+impl About {
+    pub fn middle(&self) -> P {
+        [0, 1].map(|k| (self.corners[0][k] + self.corners[1][k]) / 2.0)
+    }
+}
+
 /// Everything a feature of a file has, before it becomes things of ours.
 #[derive(Default)]
 struct Shapes {
@@ -112,6 +118,16 @@ impl Shapes {
 }
 
 impl Item {
+    /// From the corners that the user set; `None` if they are too few.
+    pub fn drawn(kind: Kind, corners: &[P]) -> Option<Self> {
+        let points = corners.iter().map(|&at| Point { at, height: None, time: None }).collect();
+        let mut item = Self { id: new_id(), kind, parts: vec![points], ..Self::default() };
+        if kind == Kind::Area && corners.len() < 3 {
+            return None;
+        }
+        item.tidy().then_some(item)
+    }
+
     pub fn place(name: &str, at: P, height: Option<f64>) -> Self {
         Self { id: new_id(), name: name.into(), kind: Kind::Place, parts: vec![vec![Point { at, height, time: None }]], ..Self::default() }
     }

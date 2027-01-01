@@ -1,6 +1,244 @@
 {
  "title": "Drawing a route",
- "note": "Tap Panorama Point on the map.",
+ "given": {
+  "state": {
+   "kept": {
+    "follow": false,
+    "layers": {}
+   },
+   "gps": "allowed",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 8
+   },
+   "at": [
+    -121.72396,
+    46.80052
+   ],
+   "zoom": 12.75,
+   "sheet": "none",
+   "drawing": {
+    "tool": "line",
+    "steps": [
+     [
+      [
+       -121.736,
+       46.7925
+      ]
+     ],
+     [
+      [
+       -121.736,
+       46.7925
+      ],
+      [
+       -121.7325,
+       46.7962
+      ]
+     ],
+     [
+      [
+       -121.736,
+       46.7925
+      ],
+      [
+       -121.7325,
+       46.7962
+      ],
+      [
+       -121.7302,
+       46.799
+      ]
+     ],
+     [
+      [
+       -121.736,
+       46.7925
+      ],
+      [
+       -121.7325,
+       46.7962
+      ],
+      [
+       -121.7302,
+       46.799
+      ],
+      [
+       -121.7288,
+       46.8022
+      ]
+     ]
+    ]
+   }
+  },
+  "maps": {
+   "maps": [
+    {
+     "id": "kodiak",
+     "name": "Kodiak",
+     "lines": 11,
+     "places": 23
+    },
+    {
+     "id": "rainier",
+     "name": "Rainier trip",
+     "lines": 2,
+     "places": 4
+    },
+    {
+     "id": "winter",
+     "name": "Winter ideas",
+     "lines": 5,
+     "places": 1
+    }
+   ],
+   "shown": {
+    "id": "rainier",
+    "name": "Rainier trip",
+    "lines": 2,
+    "places": 4
+   },
+   "items": [
+    {
+     "id": "pano",
+     "name": "Paradise to Panorama Point",
+     "kind": "track",
+     "length_m": 4100,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ],
+     "climb_m": 420,
+     "time_s": 6075
+    },
+    {
+     "id": "muir",
+     "name": "Muir plan",
+     "kind": "route",
+     "length_m": 7200,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "pp",
+     "name": "Panorama Point",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "av",
+     "name": "Alta Vista",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "car",
+     "name": "Car",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "snow",
+     "name": "Snowfield",
+     "kind": "area",
+     "length_m": 900,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    }
+   ]
+  },
+  "saved": [
+   {
+    "version": 1,
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "level": "standard",
+    "saved": "2026-12-28",
+    "layers": [],
+    "shape": {
+     "rect": true,
+     "corners": [
+      [
+       -122.02,
+       46.6201
+      ],
+      [
+       -121.44,
+       46.6201
+      ],
+      [
+       -121.44,
+       47.02
+      ],
+      [
+       -122.02,
+       47.02
+      ]
+     ]
+    }
+   }
+  ],
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2027-01-01"
+  }
+ },
  "expect": {
   "map": {
    "image": "paradise",
@@ -12,12 +250,56 @@
     "error_m": 8
    },
    "follow": false,
-   "route": true,
+   "route": false,
    "contours": true,
    "marks": [
     "Panorama Point",
     "Alta Vista"
-   ]
+   ],
+   "locate": true,
+   "slope": false,
+   "shade": true,
+   "edge": null,
+   "mark": null,
+   "drawing": {
+    "grips": [
+     [
+      -121.736,
+      46.7925
+     ],
+     [
+      -121.7325,
+      46.7962
+     ],
+     [
+      -121.7302,
+      46.799
+     ],
+     [
+      -121.7288,
+      46.8022
+     ]
+    ],
+    "corners": [
+     [
+      -121.736,
+      46.7925
+     ],
+     [
+      -121.7325,
+      46.7962
+     ],
+     [
+      -121.7302,
+      46.799
+     ],
+     [
+      -121.7288,
+      46.8022
+     ]
+    ],
+    "open": true
+   }
   },
   "notice": null,
   "place": null,
@@ -77,14 +359,16 @@
   "formats": null,
   "sheet": null,
   "route": {
-   "length_m": 1900
+   "state": "line",
+   "length_m": 1219
   },
   "drawing": "line",
   "can": {
    "record": true,
    "search": true,
    "draw": true
-  }
+  },
+  "drawing_ready": true
  },
  "go": {
   "layers": "map/layers",
@@ -96,7 +380,7 @@
   "tab:settings": "settings/start",
   "maps": "map/maps",
   "more": "map/more",
-  "close": "map/start",
+  "close": "map/draw-drop",
   "undo": "-",
   "tool": "-",
   "done": "map/start"

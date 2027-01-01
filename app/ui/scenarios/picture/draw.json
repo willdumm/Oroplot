@@ -41,7 +41,8 @@
   ],
   "error_m": 25,
   "map_name": "Rainier trip",
-  "drawing": "line"
+  "drawing": "line",
+  "drawing_ready": true
  },
  "go": {
   "back": "pictures/list",
