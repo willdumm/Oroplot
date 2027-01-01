@@ -3,6 +3,7 @@
 use super::{color, time, Item, Kind, Map, Point, Shapes};
 use crate::Res;
 use serde_json::{json, Map as Object, Value};
+use std::fmt::Write;
 
 /// Of our additions. A file with a higher one may mean something else by them.
 const VERSION: u64 = 1;
@@ -66,21 +67,31 @@ pub fn read(text: &str) -> Res<Map> {
     Ok(Map { name: v["name"].as_str().unwrap_or("").trim().into(), items })
 }
 
-/// One part stands alone, several in a list.
-fn one_or_all(mut parts: Vec<Value>) -> Value {
-    if parts.len() == 1 { parts.remove(0) } else { parts.into() }
+/// `[a,b]`, each written by `one`.
+fn array<T>(out: &mut String, all: &[T], mut one: impl FnMut(&mut String, &T)) {
+    out.push('[');
+    for (i, x) in all.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        one(out, x);
+    }
+    out.push(']');
 }
 
+/// As the geometry nests its points: one place, a line alone, or a list of lines or rings.
+fn nested(out: &mut String, i: &Item, one: impl Fn(&mut String, &Point)) {
+    match (i.kind, &i.parts[..]) {
+        (Kind::Place, parts) => one(out, &parts[0][0]),
+        (Kind::Track | Kind::Route, [line]) => array(out, line, one),
+        (_, parts) => array(out, parts, |out, part| array(out, part, &one)),
+    }
+}
+
+/// The points go directly into the text: a map can have hundreds of thousands.
 pub fn write(map: &Map) -> String {
-    let features = map.items.iter().map(|i| {
-        let at = |p: &Point| p.height.map_or(json!(p.at), |h| json!([p.at[0], p.at[1], h]));
-        let parts: Vec<Value> = i.parts.iter().map(|part| part.iter().map(at).collect()).collect();
-        let (shape, coordinates) = match i.kind {
-            Kind::Place => ("Point", parts[0][0].clone()),
-            Kind::Area => ("Polygon", parts.into()),
-            _ if parts.len() == 1 => ("LineString", one_or_all(parts)),
-            _ => ("MultiLineString", one_or_all(parts)),
-        };
+    let mut out = format!("{{\"type\":\"FeatureCollection\",\"oroplot\":{VERSION},\"name\":{},\"features\":", json!(map.name));
+    array(&mut out, &map.items, |out, i| {
         let mut p = Object::new();
         p.insert("name".into(), json!(i.name));
         p.insert("kind".into(), json!(i.kind));
@@ -95,15 +106,30 @@ pub fn write(map: &Map) -> String {
             };
             keys.iter().for_each(|k| drop(p.insert((*k).into(), json!(c))));
         }
+        let head = Value::from(p).to_string();
+        *out += &format!("{{\"type\":\"Feature\",\"id\":{},\"properties\":{}", json!(i.id), &head[..head.len() - 1]);
         if i.parts.iter().flatten().any(|p| p.time.is_some()) {
-            let when = |p: &Point| json!(p.time.map(time::text));
-            let times: Vec<Value> = i.parts.iter().map(|part| part.iter().map(when).collect()).collect();
-            match i.kind {
-                Kind::Place => p.insert("time".into(), times[0][0].clone()),
-                _ => p.insert("coordTimes".into(), one_or_all(times)),
-            };
+            *out += if i.kind == Kind::Place { ",\"time\":" } else { ",\"coordTimes\":" };
+            nested(out, i, |out, p| match p.time {
+                Some(t) => *out += &format!("\"{}\"", time::text(t)),
+                None => *out += "null",
+            });
         }
-        json!({"type": "Feature", "id": i.id, "properties": p, "geometry": {"type": shape, "coordinates": coordinates}})
+        let shape = match i.kind {
+            Kind::Place => "Point",
+            Kind::Area => "Polygon",
+            _ if i.parts.len() == 1 => "LineString",
+            _ => "MultiLineString",
+        };
+        *out += &format!("}},\"geometry\":{{\"type\":\"{shape}\",\"coordinates\":");
+        nested(out, i, |out, p| {
+            let _ = write!(out, "[{},{}", p.at[0], p.at[1]);
+            if let Some(h) = p.height {
+                let _ = write!(out, ",{h}");
+            }
+            out.push(']');
+        });
+        *out += "}}";
     });
-    json!({"type": "FeatureCollection", "oroplot": VERSION, "name": map.name, "features": features.collect::<Vec<_>>()}).to_string()
+    out + "}"
 }
