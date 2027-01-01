@@ -1,0 +1,113 @@
+{
+ "title": "Search, before typing",
+ "expect": {
+  "map": {
+   "image": "paradise",
+   "me": {
+    "at": [
+     -121.72396,
+     46.80052
+    ],
+    "error_m": 8
+   },
+   "follow": true,
+   "route": true,
+   "contours": true,
+   "marks": [
+    "Panorama Point",
+    "Alta Vista"
+   ]
+  },
+  "notice": null,
+  "place": null,
+  "track": null,
+  "layers": {
+   "terrain": [
+    {
+     "id": "contours",
+     "on": true
+    },
+    {
+     "id": "slope",
+     "on": false
+    },
+    {
+     "id": "shade",
+     "on": true
+    }
+   ],
+   "mine": [
+    {
+     "id": "tracks",
+     "on": true
+    },
+    {
+     "id": "places",
+     "on": true
+    }
+   ],
+   "pictures": [
+    {
+     "id": "cameras",
+     "name": "Where photos were taken",
+     "kind": "cameras",
+     "error_m": null,
+     "on": true
+    },
+    {
+     "id": "board",
+     "name": "Paradise trail board",
+     "error_m": 40,
+     "on": false,
+     "kind": "georeferenced"
+    }
+   ],
+   "own": [
+    {
+     "id": "county",
+     "name": "County trails",
+     "state": "online",
+     "on": false
+    }
+   ]
+  },
+  "name": "Rainier trip",
+  "item": null,
+  "formats": null,
+  "sheet": "search",
+  "route": null,
+  "drawing": null,
+  "search": {
+   "text": "",
+   "heading": "recent",
+   "results": [
+    {
+     "name": "Panorama Point",
+     "kind": "summit",
+     "area": "Mount Rainier",
+     "away_m": 720
+    },
+    {
+     "name": "Camp Muir",
+     "kind": "place",
+     "area": "Mount Rainier",
+     "away_m": 4200
+    }
+   ]
+  }
+ },
+ "go": {
+  "layers": "map/layers",
+  "locate": "map/start",
+  "record": "map/recording",
+  "place": "map/place",
+  "tab:pictures": "pictures/list",
+  "tab:map": "map/start",
+  "tab:settings": "settings/start",
+  "maps": "map/maps",
+  "more": "map/more",
+  "close": "map/start",
+  "open": "map/place",
+  "type": "map/found"
+ }
+}

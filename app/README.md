@@ -6,7 +6,7 @@ App ID `dev.dummthings.oroplot`, future site oroplot.dummthings.dev. The mobile 
 - `docs/native-boundary.md`: what is Rust and what is native
 - `docs/oriented-photo-format.md`: the oriented photo file, approved, not built yet
 - `docs/ui/screens.md`: the spec of the phase 2-4 screens, approved; `docs/ui/<screen>.md`: one spec per built screen
-- `ui/`: the UI as data. `catalog.json` (the components screens may use), `screens/` (layouts, A2UI 1.0),
+- `ui/`: the UI as data. `catalog.json` (the components screens may use), `screens/` (layouts, A2UI 1.0), `parts/` (what several screens share),
   `strings/`, `tokens.json`, `actions.json`, `scenarios/` (events and the state they must give),
   `gallery.json` (what the gallery shows)
 - `proto/`: clickable web versions: `pair-picker`, and `gallery` with every other screen and state

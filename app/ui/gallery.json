@@ -8,11 +8,19 @@
  "screens": {
   "map": {
    "title": "Map",
-   "about": "The start. It shows the data of one named map at a time; its name is at the top. Search is under More.",
+   "about": "The start. One named map is shown at a time; its name is at the top. Maps, search, layers and sharing open over the map.",
    "states": [
     "start",
     "other",
+    "maps",
+    "new",
+    "import",
     "more",
+    "share",
+    "delete",
+    "search",
+    "found",
+    "not-found",
     "place",
     "place-saved",
     "track",
@@ -23,6 +31,7 @@
     "slope",
     "layers-board",
     "board",
+    "add-layer",
     "recording",
     "paused",
     "track-done",
@@ -30,33 +39,6 @@
     "edge",
     "rough",
     "no-gps"
-   ]
-  },
-  "maps": {
-   "title": "My maps",
-   "about": "Named maps hold everything you make: tracks, routes, places, areas.",
-   "states": [
-    "list",
-    "new",
-    "import"
-   ]
-  },
-  "one-map": {
-   "title": "One map",
-   "about": "What’s in it, sharing it, deleting it.",
-   "states": [
-    "contents",
-    "share",
-    "delete"
-   ]
-  },
-  "search": {
-   "title": "Search",
-   "about": "Opened from More on the map. Over the saved areas, without signal.",
-   "states": [
-    "start",
-    "results",
-    "none"
    ]
   },
   "pictures": {
@@ -83,35 +65,20 @@
   },
   "match": {
    "title": "Match a photo",
-   "about": "The app looks for the view by itself. You decide whether it fits.",
+   "about": "The app looks for the view by itself. You decide whether it fits. If not, it says what would help most.",
    "states": [
     "working",
     "good",
     "good-hidden",
+    "help",
     "doubtful",
     "failed",
     "no-position",
-    "no-terrain"
-   ]
-  },
-  "improve": {
-   "title": "Improve a match",
-   "about": "When it doesn’t fit: one suggestion, and the other ways below.",
-   "states": [
-    "start",
+    "no-terrain",
     "skyline",
     "skyline-drawn",
     "hand",
     "position"
-   ]
-  },
-  "versions": {
-   "title": "Versions of an oriented photo",
-   "about": "Everyone’s attempts at its position are kept in the file. One is in use.",
-   "states": [
-    "list",
-    "merged",
-    "first"
    ]
   },
   "picture": {
@@ -128,6 +95,9 @@
     "ridges",
     "draw",
     "drawn",
+    "versions",
+    "merged",
+    "older",
     "share",
     "board",
     "board-map",
@@ -148,20 +118,16 @@
   },
   "settings": {
    "title": "Settings",
-   "about": "The third place at the bottom.",
+   "about": "Saved areas and your own layers are right here, one tap from the details.",
    "states": [
-    "start"
-   ]
-  },
-  "offline": {
-   "title": "Offline maps",
-   "about": "In Settings. What’s on the phone, and downloads that survive leaving the app.",
-   "states": [
-    "list",
+    "start",
     "empty",
     "downloading",
     "paused",
-    "full"
+    "full",
+    "area",
+    "delete",
+    "add-layer"
    ]
   },
   "area": {
@@ -172,7 +138,6 @@
     "tall",
     "drawing",
     "drawn",
-    "detail",
     "light",
     "fine",
     "include",
@@ -181,64 +146,38 @@
     "mobile-data",
     "large"
    ]
-  },
-  "saved-area": {
-   "title": "A saved area",
-   "about": "Size, detail, and what deleting it means.",
-   "states": [
-    "ready",
-    "delete"
-   ]
-  },
-  "layers": {
-   "title": "Map layers",
-   "about": "Your own layers, and which layers can be downloaded.",
-   "states": [
-    "list",
-    "add"
-   ]
   }
  },
  "asks": [
   {
-   "see": "pictures/list",
-   "title": "The names: “oriented photo” and “georeferenced map”",
-   "text": "Oriented is the word in photogrammetry for a photo whose camera position and direction are known. The file would end in .orientedphoto."
-  },
-  {
-   "see": "map/start",
-   "title": "The selected map’s name stands at the top",
-   "text": "Tap it to choose another. Only that map’s tracks, places and areas are shown, and new ones go into it."
-  },
-  {
    "see": "map/more",
-   "title": "Search is under More",
-   "text": "With drawing, importing and sharing the map. Layers, position and recording keep their own buttons."
+   "title": "“My maps”, “One map” and “Search” are no longer pages",
+   "text": "They open over the map. More shows what’s in the map you’re looking at, so there’s no separate page for it."
+  },
+  {
+   "see": "settings/start",
+   "title": "Saved areas and layers stand directly in Settings",
+   "text": "Before: Settings, Offline maps, an area. Three pages are gone."
   },
   {
    "see": "area/choose",
-   "title": "An area is a rectangle or your own shape",
-   "text": "Below it, how detailed it is and which layers it includes. Map and terrain are on at first."
+   "title": "The detail is chosen in place",
+   "text": "It used to open a list of its own. Included layers still do."
   },
   {
-   "see": "picture/landscape-map",
-   "title": "The ground a photo shows is shaded",
-   "text": "Computed from the terrain, so what’s behind a ridge stays clear. Only what is inside the frame counts."
+   "see": "match/doubtful",
+   "title": "A poor match shows what would help, at once",
+   "text": "“Improve” was a second screen for the same job. Now it’s part of the match."
   },
   {
-   "see": "versions/merged",
-   "title": "Someone else’s version never replaces yours",
-   "text": "It’s added to the list, and you choose which one is used."
+   "see": "match/failed",
+   "title": "A map mistaken for a landscape has a way out",
+   "text": "New: “This is a map” at the end of the list."
   },
   {
-   "see": "match/good",
-   "title": "Only you can say that a match fits",
-   "text": "A photo is matched as soon as it’s added, then waits for you to compare the lines with the ridges."
-  },
-  {
-   "see": "improve/start",
-   "title": "One suggestion when a match is poor",
-   "text": "The web page shows all tools at once. Here the app names the one that would help most, with the rest below it."
+   "see": "picture/versions",
+   "title": "Versions open over the photo",
+   "text": "Together with how good the match is, and the button to improve it."
   }
  ]
 }

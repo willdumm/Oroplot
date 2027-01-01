@@ -45,6 +45,14 @@
         "dark": {
           "type": "boolean",
           "description": "Dark in both themes, for the camera"
+        },
+        "back": {
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Goes back one screen. The platform draws the button and allows its own gesture"
+        },
+        "cancels": {
+          "type": "boolean",
+          "description": "The way back is called Cancel, for a task that is given up"
         }
       },
       "required": [
@@ -359,7 +367,8 @@
           "$ref": "common_types.json#/$defs/DynamicBoolean"
         },
         "close": {
-          "$ref": "common_types.json#/$defs/Child"
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Closes it. The platform draws the button and allows a swipe"
         },
         "children": {
           "$ref": "common_types.json#/$defs/ChildList"
@@ -595,7 +604,8 @@
           "$ref": "common_types.json#/$defs/DynamicString"
         },
         "close": {
-          "$ref": "common_types.json#/$defs/Child"
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Closes it. The platform draws the button"
         },
         "children": {
           "$ref": "common_types.json#/$defs/ChildList"

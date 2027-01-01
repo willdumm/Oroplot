@@ -1,0 +1,21 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "maps",
+  "components": [
+   {"id":"maps","component":"Sheet","title":{"@call":"t","args":{"group":"maps","key":"title"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"maps"}},"close":{"event":{"name":"close","context":{}}},"children":["maps_list","new_map","import_file","every"]},
+   {"id":"maps_list","component":"List","label":{"@call":"t","args":{"group":"maps","key":"title"}},"children":{"path":"/view/maps","componentId":"one"}},
+   {"id":"one","component":"ChoiceRow","label":{"@path":"name"},"detail":{"@call":"t","args":{"group":"maps","key":"line","n":{"@path":"tracks"},"s":{"@path":"places"}}},"selected":{"@path":"on"},"action":{"event":{"name":"open","context":{"id":{"@path":"id"}}}}},
+   {"id":"new_map","component":"Row","title":{"@call":"t","args":{"group":"maps","key":"new"}},"icon":"plus","action":{"event":{"name":"new","context":{}}}},
+   {"id":"import_file","component":"Row","title":{"@call":"t","args":{"group":"maps","key":"import"}},"icon":"import","detail":{"@call":"t","args":{"group":"maps","key":"import_about"}},"action":{"event":{"name":"import","context":{}}}},
+   {"id":"every","component":"Text","text":{"@call":"t","args":{"group":"maps","key":"every"}}},
+   {"id":"new","component":"Sheet","title":{"@call":"t","args":{"group":"maps","key":"new"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"new"}},"close":{"event":{"name":"close","context":{}}},"children":["map_name","create"]},
+   {"id":"map_name","component":"Field","label":{"@call":"t","args":{"group":"common","key":"name"}},"value":{"@path":"/view/new/name"},"action":{"event":{"name":"name","context":{}}}},
+   {"id":"create","component":"Button","label":{"@call":"t","args":{"group":"maps","key":"create"}},"action":{"event":{"name":"save","context":{}}},"variant":"primary"},
+   {"id":"import","component":"Sheet","title":{"@path":"/view/file/name"},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"import"}},"close":{"event":{"name":"close","context":{}}},"children":["file_has","as_new","as_add"]},
+   {"id":"file_has","component":"Text","text":{"@call":"t","args":{"group":"maps","key":"file_has","n":{"@path":"/view/file/tracks"},"s":{"@path":"/view/file/places"}}}},
+   {"id":"as_new","component":"Row","title":{"@call":"t","args":{"group":"maps","key":"as_new"}},"icon":"map","action":{"event":{"name":"import","context":{"id":"new"}}}},
+   {"id":"as_add","component":"Row","title":{"@call":"t","args":{"group":"maps","key":"as_add","s":{"@path":"/view/name"}}},"icon":"plus","action":{"event":{"name":"import","context":{"id":"add"}}}}
+  ]
+ }
+}

@@ -61,10 +61,9 @@
  },
  "go": {
   "back": "back",
-  "save": "offline/downloading",
+  "save": "settings/downloading",
   "shape:rect": "area/choose",
   "shape:draw": "area/drawing",
-  "level:open": "area/detail",
   "level:standard": "area/choose",
   "level:light": "area/light",
   "level:fine": "area/fine",

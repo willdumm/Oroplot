@@ -3,11 +3,10 @@
  "updateComponents": {
   "surfaceId": "camera",
   "components": [
-   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"camera","key":"title"}},"dark":true,"leading":"close","children":["camera","modes","hint","actions"]},
-   {"id":"close","component":"Button","label":{"@call":"t","args":{"group":"camera","key":"close"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"camera","key":"title"}},"dark":true,"children":["camera","modes","hint","actions"],"back":{"event":{"name":"back","context":{}}},"cancels":true},
    {"id":"camera","component":"CameraView","label":{"@call":"t","args":{"group":"camera","key":"title"}},"show":{"@path":"/view/camera"}},
    {"id":"modes","component":"Segments","label":{"@call":"t","args":{"group":"camera","key":"mode"}},"children":{"path":"/view/modes","componentId":"mode"}},
-   {"id":"mode","component":"Segment","label":{"@call":"t","args":{"group":"camera","key":{"@path":"id"}}},"selected":{"@path":"on"},"action":{"event":{"name":"mode","context":{"id":{"@path":"id"}}}}},
+   {"id":"mode","component":"Segment","label":{"@call":"t","args":{"group":"camera_mode","key":{"@path":"id"}}},"selected":{"@path":"on"},"action":{"event":{"name":"mode","context":{"id":{"@path":"id"}}}}},
    {"id":"hint","component":"Prompt","text":{"@call":"t","args":{"group":"camera_hint","key":{"@path":"/view/hint/key"},"d":{"@call":"distance","args":{"metres":{"@path":"/view/camera/error_m"}}}}},"tone":{"@path":"/view/hint/tone"}},
    {"id":"actions","component":"ActionBar","children":["shoot","allow"]},
    {"id":"shoot","component":"Button","label":{"@call":"t","args":{"group":"camera","key":"shoot"}},"action":{"event":{"name":"shoot","context":{}}},"variant":"shutter","visible":{"@path":"/view/can_shoot"}},

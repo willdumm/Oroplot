@@ -1,0 +1,29 @@
+{
+ "title": "Where you stood",
+ "expect": {
+  "photo": null,
+  "map": {
+   "image": "edge",
+   "cross": true,
+   "me": null
+  },
+  "tool": "position",
+  "prompt": {
+   "key": "position",
+   "tone": "plain"
+  },
+  "progress": null,
+  "reasons": null,
+  "tools": null,
+  "lines": null,
+  "bar": true,
+  "other": null,
+  "primary": "here",
+  "can_undo": false,
+  "can_go": true
+ },
+ "go": {
+  "back": "back",
+  "do:here": "match/working"
+ }
+}

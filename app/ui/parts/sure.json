@@ -1,0 +1,11 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "sure",
+  "components": [
+   {"id":"sure","component":"Sheet","title":{"@call":"t","args":{"group":"sure","key":{"@path":"/view/sure/kind"},"s":{"@path":"/view/sure/name"}}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"sure"}},"close":{"event":{"name":"close","context":{}}},"children":["sure_about","sure_do"]},
+   {"id":"sure_about","component":"Text","text":{"@call":"t","args":{"group":"sure_about","key":{"@path":"/view/sure/kind"},"n":{"@path":"/view/sure/n"}}}},
+   {"id":"sure_do","component":"Button","label":{"@call":"t","args":{"group":"common","key":"delete"}},"action":{"event":{"name":"sure","context":{}}},"icon":"trash","variant":"primary"}
+  ]
+ }
+}

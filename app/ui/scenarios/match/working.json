@@ -6,6 +6,8 @@
    "picture": "photo",
    "skyline": "half"
   },
+  "map": null,
+  "tool": "none",
   "prompt": {
    "key": "working",
    "tone": "plain"
@@ -15,18 +17,16 @@
    "value": 0.55
   },
   "reasons": null,
-  "can_judge": false,
-  "lead": "accept",
-  "can_stop": true,
-  "need": null,
-  "can_hide": false,
-  "lines_key": "hide"
+  "tools": null,
+  "lines": null,
+  "bar": true,
+  "other": "stop",
+  "primary": null,
+  "can_undo": false,
+  "can_go": true
  },
  "go": {
   "back": "pictures/list",
-  "improve": "improve/start",
-  "accept": "picture/landscape",
-  "stop": "match/failed",
-  "next": "match/good"
+  "do:stop": "match/failed"
  }
 }

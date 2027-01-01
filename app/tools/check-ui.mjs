@@ -2,7 +2,9 @@
 //   node app/tools/check-ui.mjs
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from '../proto/shared/render.js';
+import { screenFile } from './screen-file.mjs';
 const ui = new URL('../ui/', import.meta.url), json = (p) => JSON.parse(readFileSync(new URL(p, ui)));
+const ACTIONS = ['action', 'back', 'close']; // the properties that send an event
 const catalog = json('catalog.json'), strings = json('strings/en.json'), actions = json('actions.json');
 export function check(name, file, scenarios, uiStates, go) {
   const bad = [], err = (id, m) => bad.push(`${name} ${id}: ${m}`), list = file.updateComponents.components;
@@ -17,7 +19,7 @@ export function check(name, file, scenarios, uiStates, go) {
     for (const [k, v] of Object.entries(c)) if (def.properties[k]?.enum && !def.properties[k].enum.includes(v)) err(c.id, `${k} cannot be "${v}"`);
     if (['label', 'title', 'text'].some((k) => typeof c[k] === 'string')) err(c.id, 'text must come from ui/strings');
     for (const [k, d] of Object.entries(def.properties)) if (/\/Child(List)?$/.test(d.$ref ?? '') && c[k]) for (const r of Array.isArray(c[k]) ? c[k] : [c[k].componentId ?? c[k]]) { if (byId[r]) used.add(r); else err(c.id, `${k} names "${r}", which does not exist`); }
-    if (c.action) { const e = c.action.event?.name; if (![...actions.core, ...actions.screens].includes(e) && !(e in actions.shell)) err(c.id, `unknown action "${e}"`); }
+    for (const k of ACTIONS) if (c[k]) { const e = c[k].event?.name; if (![...actions.core, ...actions.screens].includes(e) && !(e in actions.shell)) err(c.id, `unknown action "${e}"`); }
     calls(c, (v) => { if (v['@call'] && !catalog.functions[v['@call']]) err(c.id, `unknown function ${v['@call']}`); });
   }
   for (const c of list) if (!used.has(c.id)) err(c.id, 'is never shown');
@@ -30,14 +32,14 @@ export function check(name, file, scenarios, uiStates, go) {
       if (c.visible !== undefined && !get(c.visible)) return;
       if (c.component === 'Sheet' && !get(c.open)) return;
       shown.push(c);
-      if (go && c.action && !(c.enabled !== undefined && !get(c.enabled))) { const { name: e, context } = c.action.event, to = go.to[sname][`${e}:${get(context ?? {}).id}`] ?? go.to[sname][e]; if (!to) err(id, `"${e}" leads nowhere in scenario ${sname}`); }
+      if (go && !(c.enabled !== undefined && !get(c.enabled))) for (const k of ACTIONS) if (c[k]) { const { name: e, context } = c[k].event, to = go.to[sname][`${e}:${get(context ?? {}).id}`] ?? go.to[sname][e]; if (!to) err(id, `"${e}" leads nowhere in scenario ${sname}`); }
       for (const [k, v] of Object.entries(c)) {
         calls(v, (x) => { if (x['@path'] && get(x) === undefined && !/\/(n|d)$/.test(x['@path'])) err(id, `${k}: nothing at ${x['@path']} in scenario ${sname}`); });
         const r = typeof v === 'object' && !Array.isArray(v) && (v['@call'] || v['@path']) ? get(v) : null;
         if (typeof r === 'string' && /^\[|\{|undefined|NaN/.test(r)) err(id, `${k} reads "${r}" in scenario ${sname}`);
         if (['label', 'title', 'text'].includes(k) && !r) err(id, `${k} is empty in scenario ${sname}`);
       }
-      for (const k of ['leading', 'trailing', 'first', 'second', 'close']) if (c[k]) walk(c[k], scope);
+      for (const k of ['leading', 'trailing', 'first', 'second']) if (c[k]) walk(c[k], scope);
       if (Array.isArray(c.children)) c.children.forEach((k) => walk(k, scope)); else if (c.children) (get({ '@path': c.children.path }) ?? []).forEach((it) => walk(c.children.componentId, it));
     };
     walk('root');
@@ -54,8 +56,13 @@ export const pairUi = (view) => ['both', 'second'].filter((s) => s === 'both' ||
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   const dir = new URL('scenarios/pair-picker/', ui);
   const sc = Object.fromEntries(readdirSync(dir).map((f) => [f.replace('.json', ''), JSON.parse(readFileSync(new URL(f, dir))).expect]));
-  const bad = check('pair-picker', json('screens/pair-picker.json'), sc, pairUi);
+  const bad = check('pair-picker', screenFile('pair-picker'), sc, pairUi);
   console.log(bad.length ? bad.join('\n') : `pair-picker: ${Object.keys(sc).length} scenarios, no problems`); 
+  // Every text is used: a group is read by name or looked up by a value, never both.
+  const byName = new Set(['tab.map', 'tab.pictures', 'tab.settings', 'common.back', 'common.cancel', 'common.close']), byValue = new Set();
+  const texts = (v) => { if (v && typeof v === 'object') { if (v['@call'] === 't') { if (typeof v.args.key === 'string') byName.add(`${v.args.group}.${v.args.key}`); else byValue.add(v.args.group); } Object.values(v).forEach(texts); } };
+  for (const d of ['screens', 'parts']) for (const f of readdirSync(new URL(`${d}/`, ui))) texts(json(`${d}/${f}`));
+  for (const k of Object.keys(strings)) { const g = k.split('.')[0]; if (!byName.has(k) && !byValue.has(g)) bad.push(`en.json: ${k} is not used`); if (byName.has(k) && byValue.has(g)) bad.push(`en.json: ${k} is read by name in a group looked up by value`); }
   // The screens of the gallery: the same checks, and every button in every state leads somewhere.
   const g = json('gallery.json'), every = new Set(['back', '-', 'pair-picker']); let states = 0;
   for (const [n, x] of Object.entries(g.screens)) for (const k of x.states) every.add(`${n}/${k}`);
@@ -64,7 +71,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
     const files = readdirSync(new URL(`scenarios/${n}/`, ui)).map((f) => f.replace('.json', '')), sc = Object.fromEntries(x.states.map((k) => [k, json(`scenarios/${n}/${k}.json`)])); states += x.states.length;
     for (const f of files) if (!x.states.includes(f)) bad.push(`${n}/${f}: not in gallery.json`);
     for (const [k, s] of Object.entries(sc)) for (const [e, to] of Object.entries(s.go)) if (!every.has(to)) bad.push(`${n}/${k}: "${e}" leads to ${to}, which does not exist`);
-    bad.push(...check(n, json(`screens/${n}.json`), Object.fromEntries(Object.entries(sc).map(([k, s]) => [k, s.expect])), () => [{}], { tabs: g.tabs, to: Object.fromEntries(Object.entries(sc).map(([k, s]) => [k, s.go])) }));
+    bad.push(...check(n, screenFile(n), Object.fromEntries(Object.entries(sc).map(([k, s]) => [k, s.expect])), () => [{}], { tabs: g.tabs, to: Object.fromEntries(Object.entries(sc).map(([k, s]) => [k, s.go])) }));
   }
   console.log(bad.length ? bad.join('\n') : `gallery: ${Object.keys(g.screens).length} screens, ${states} states, no problems`); process.exitCode = bad.length ? 1 : 0;
 }

@@ -1,0 +1,58 @@
+{
+ "title": "Not quite: the best next step first",
+ "expect": {
+  "photo": {
+   "picture": "photo",
+   "skyline": "half"
+  },
+  "map": null,
+  "tool": "none",
+  "prompt": {
+   "key": "help",
+   "tone": "plain"
+  },
+  "progress": null,
+  "reasons": null,
+  "tools": [
+   {
+    "id": "skyline",
+    "icon": "skyline",
+    "tag": "best"
+   },
+   {
+    "id": "points",
+    "icon": "points",
+    "tag": "none"
+   },
+   {
+    "id": "ridge",
+    "icon": "ridge",
+    "tag": "none"
+   },
+   {
+    "id": "hand",
+    "icon": "hand",
+    "tag": "none"
+   },
+   {
+    "id": "position",
+    "icon": "locate",
+    "tag": "none"
+   }
+  ],
+  "lines": null,
+  "bar": false,
+  "other": null,
+  "primary": null,
+  "can_undo": false,
+  "can_go": true
+ },
+ "go": {
+  "back": "match/good",
+  "tool:skyline": "match/skyline",
+  "tool:points": "pair-picker",
+  "tool:ridge": "pair-picker",
+  "tool:hand": "match/hand",
+  "tool:position": "match/position"
+ }
+}

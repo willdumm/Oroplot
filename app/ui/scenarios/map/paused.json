@@ -23,7 +23,6 @@
    "climb_m": 260,
    "name": ""
   },
-  "layers_open": false,
   "layers": {
    "terrain": [
     {
@@ -75,10 +74,11 @@
    ]
   },
   "name": "Rainier trip",
-  "sheet": null,
   "item": null,
+  "formats": null,
+  "sheet": null,
   "route": null,
-  "formats": null
+  "drawing": null
  },
  "go": {
   "layers": "map/layers",
@@ -90,8 +90,7 @@
   "resume": "map/recording",
   "finish": "map/track-done",
   "tab:settings": "settings/start",
-  "maps": "maps/list",
-  "more": "map/more",
-  "layer_add": "layers/add"
+  "maps": "map/maps",
+  "more": "map/more"
  }
 }

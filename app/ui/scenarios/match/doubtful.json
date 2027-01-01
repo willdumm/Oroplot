@@ -1,5 +1,5 @@
 {
- "title": "A doubtful match, and why",
+ "title": "A doubtful match: why, and what would help",
  "expect": {
   "photo": {
    "picture": "photo",
@@ -9,6 +9,8 @@
     0.012
    ]
   },
+  "map": null,
+  "tool": "none",
   "prompt": {
    "key": "doubt",
    "tone": "warn"
@@ -22,19 +24,48 @@
     "key": "moved"
    }
   ],
-  "can_judge": true,
-  "lead": "improve",
-  "can_stop": false,
-  "need": null,
-  "can_hide": true,
-  "lines_key": "hide"
+  "tools": [
+   {
+    "id": "skyline",
+    "icon": "skyline",
+    "tag": "best"
+   },
+   {
+    "id": "points",
+    "icon": "points",
+    "tag": "none"
+   },
+   {
+    "id": "ridge",
+    "icon": "ridge",
+    "tag": "none"
+   },
+   {
+    "id": "hand",
+    "icon": "hand",
+    "tag": "none"
+   },
+   {
+    "id": "position",
+    "icon": "locate",
+    "tag": "none"
+   }
+  ],
+  "lines": "hide",
+  "bar": true,
+  "other": "accept",
+  "primary": null,
+  "can_undo": false,
+  "can_go": true
  },
  "go": {
   "back": "pictures/list",
-  "improve": "improve/start",
-  "accept": "picture/landscape",
-  "stop": "match/failed",
-  "next": "match/good",
-  "lines": "match/good-hidden"
+  "lines": "match/good-hidden",
+  "do:accept": "picture/landscape",
+  "tool:skyline": "match/skyline",
+  "tool:points": "pair-picker",
+  "tool:ridge": "pair-picker",
+  "tool:hand": "match/hand",
+  "tool:position": "match/position"
  }
 }

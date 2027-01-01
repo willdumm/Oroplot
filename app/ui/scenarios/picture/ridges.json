@@ -1,9 +1,7 @@
 {
  "title": "Ridgelines switched on",
  "expect": {
-  "kind": "view",
   "title": "Pinnacle Peak",
-  "mode": "look",
   "photo": {
    "picture": "photo",
    "route": true,
@@ -45,7 +43,7 @@
   ],
   "error_m": 25,
   "map_name": "Rainier trip",
-  "versions": 3
+  "drawing": null
  },
  "go": {
   "back": "pictures/list",
@@ -59,14 +57,13 @@
   "place": "picture/place",
   "save": "-",
   "see": "map/place",
-  "rematch": "improve/start",
+  "rematch": "picture/versions",
   "show": "-",
   "show:ridges": "picture/shown",
   "undo": "-",
   "tool": "-",
   "done": "picture/drawn",
   "export": "-",
-  "strength": "-",
-  "versions": "versions/list"
+  "strength": "-"
  }
 }

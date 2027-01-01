@@ -1,0 +1,30 @@
+{
+ "title": "The missing part drawn",
+ "expect": {
+  "photo": {
+   "picture": "photo",
+   "skyline": "drawn"
+  },
+  "map": null,
+  "tool": "skyline",
+  "prompt": {
+   "key": "skyline_done",
+   "tone": "plain"
+  },
+  "progress": null,
+  "reasons": null,
+  "tools": null,
+  "lines": null,
+  "bar": true,
+  "other": null,
+  "primary": "again",
+  "can_undo": true,
+  "can_go": true
+ },
+ "go": {
+  "back": "match/help",
+  "do:again": "match/good",
+  "undo": "match/skyline",
+  "erase": "-"
+ }
+}

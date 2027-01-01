@@ -3,12 +3,11 @@
  "updateComponents": {
   "surfaceId": "board",
   "components": [
-   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"board_title","key":{"@path":"/view/step"}}},"leading":"back","children":["photo","map","prompt","name","crop","error","actions"]},
-   {"id":"back","component":"Button","label":{"@call":"t","args":{"group":"board","key":"back"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"board_title","key":{"@path":"/view/step"}}},"children":["photo","map","prompt","name","crop","error","actions"],"back":{"event":{"name":"back","context":{}}}},
    {"id":"photo","component":"PhotoView","visible":{"@call":"has","args":{"value":{"@path":"/view/photo"}}},"label":{"@call":"t","args":{"group":"board","key":"photo"}},"show":{"@path":"/view/photo"}},
-   {"id":"map","component":"MapView","visible":{"@call":"has","args":{"value":{"@path":"/view/map"}}},"label":{"@call":"t","args":{"group":"board","key":"map"}},"show":{"@path":"/view/map"}},
+   {"id":"map","component":"MapView","visible":{"@call":"has","args":{"value":{"@path":"/view/map"}}},"label":{"@call":"t","args":{"group":"map","key":"title"}},"show":{"@path":"/view/map"}},
    {"id":"prompt","component":"Prompt","text":{"@call":"t","args":{"group":"board_prompt","key":{"@path":"/view/prompt/key"}}},"tone":{"@path":"/view/prompt/tone"}},
-   {"id":"name","component":"Field","visible":{"@call":"has","args":{"value":{"@path":"/view/name"}}},"label":{"@call":"t","args":{"group":"board","key":"name"}},"value":{"@path":"/view/name"},"action":{"event":{"name":"name","context":{}}}},
+   {"id":"name","component":"Field","visible":{"@call":"has","args":{"value":{"@path":"/view/name"}}},"label":{"@call":"t","args":{"group":"common","key":"name"}},"value":{"@path":"/view/name"},"action":{"event":{"name":"name","context":{}}}},
    {"id":"crop","component":"Switch","visible":{"@call":"has","args":{"value":{"@path":"/view/name"}}},"label":{"@call":"t","args":{"group":"board","key":"crop"}},"detail":{"@call":"t","args":{"group":"board","key":"crop_about"}},"on":{"@path":"/view/crop"},"action":{"event":{"name":"crop","context":{}}}},
    {"id":"error","component":"Row","visible":{"@call":"has","args":{"value":{"@path":"/view/error_m"}}},"title":{"@call":"t","args":{"group":"board","key":"error"}},"value":{"@call":"distance","args":{"metres":{"@path":"/view/error_m"}}},"action":{"event":{"name":"pairs","context":{}}}},
    {"id":"actions","component":"ActionBar","children":["whole","fix","go"]},

@@ -8,6 +8,8 @@ import UIKit
 
   private(set) var components: [String: J] = [:]
   private(set) var resolve = Resolver(model: .null, strings: [:])
+  /// A word every screen uses: back, close, cancel.
+  func word(_ k: String) -> String { resolve.strings["common.\(k)"]?.string ?? k }
   private(set) var note: String? // a problem in a reloaded file
   var done: String? // what was accepted, in words, until the user answers
   private var ui: [String: J] = ["show": .str("both"), "sheet": .bool(false), "linked": .bool(true), "overlay": .num(0.7)]

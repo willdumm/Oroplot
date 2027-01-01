@@ -23,7 +23,6 @@
    "climb_m": 420,
    "name": "Paradise to Panorama Point"
   },
-  "layers_open": false,
   "layers": {
    "terrain": [
     {
@@ -75,10 +74,11 @@
    ]
   },
   "name": "Rainier trip",
-  "sheet": null,
   "item": null,
+  "formats": null,
+  "sheet": null,
   "route": null,
-  "formats": null
+  "drawing": null
  },
  "go": {
   "layers": "map/layers",
@@ -91,8 +91,7 @@
   "discard": "map/start",
   "keep": "map/track",
   "tab:settings": "settings/start",
-  "maps": "maps/list",
-  "more": "map/more",
-  "layer_add": "layers/add"
+  "maps": "map/maps",
+  "more": "map/more"
  }
 }

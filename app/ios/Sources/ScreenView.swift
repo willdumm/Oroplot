@@ -20,7 +20,7 @@ struct ScreenView: View {
     let get = { (k: String) in picker.resolve(c[k], scope: scope) }
     if c.has("visible"), !get("visible").truthy { return AnyView(EmptyView()) }
     let text = { (k: String) in get(k).string ?? "" }
-    let act = { picker.dispatch(c["action"]["event"]["name"].string ?? "", picker.resolve(c["action"]["event"]["context"], scope: scope)) }
+    let send = { (k: String) in picker.dispatch(c[k]["event"]["name"].string ?? "", picker.resolve(c[k]["event"]["context"], scope: scope)) }, act = { send("action") }
     let enabled = !c.has("enabled") || get("enabled").truthy
 
     switch c["component"].string {
@@ -30,7 +30,12 @@ struct ScreenView: View {
           .background(Color.token("surface"))
           .navigationTitle(text("title")).navigationBarTitleDisplayMode(.inline)
           .toolbar {
-            ToolbarItem(placement: .cancellationAction) { one(c, "leading", scope).fixedSize() }
+            ToolbarItem(placement: .cancellationAction) {
+              if c.has("back") {
+                Button { send("back") } label: { if c["cancels"].truthy { Text(picker.word("cancel")) } else { Image(systemName: "chevron.left") } }
+                  .accessibilityLabel(picker.word(c["cancels"].truthy ? "cancel" : "back"))
+              } else { one(c, "leading", scope).fixedSize() }
+            }
             ToolbarItem(placement: .confirmationAction) { one(c, "trailing", scope).fixedSize() }
           }
       })
@@ -86,12 +91,11 @@ struct ScreenView: View {
     case "ActionBar": return AnyView(HStack(spacing: 8) { children(c, scope) }.padding(.horizontal, 12).padding(.vertical, 8))
     case "Button": return AnyView(button(c, id, text("label"), pressed: get("pressed").truthy, act).disabled(!enabled))
     case "Sheet":
-      let close = picker.components[c["close"].string ?? ""]?["action"]["event"] ?? .null
       return AnyView(Color.clear.frame(height: 0).sheet(isPresented: Binding(
-        get: { get("open").truthy }, set: { if !$0 { picker.dispatch(close["name"].string ?? "", close["context"]) } })) {
+        get: { get("open").truthy }, set: { if !$0 { send("close") } })) {
         ScrollView {
           VStack(alignment: .leading, spacing: 8) {
-            HStack { Text(text("title")).font(.headline); Spacer(); one(c, "close", scope) }
+            HStack { Text(text("title")).font(.headline); Spacer(); Button { send("close") } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel(picker.word("close")) }
             children(c, scope)
           }.padding(16)
         }

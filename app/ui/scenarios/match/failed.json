@@ -1,28 +1,64 @@
 {
- "title": "No match",
+ "title": "No match: one hint from you",
  "expect": {
   "photo": {
    "picture": "photo",
    "skyline": "half"
   },
+  "map": null,
+  "tool": "none",
   "prompt": {
    "key": "failed",
    "tone": "warn"
   },
   "progress": null,
   "reasons": null,
-  "can_judge": true,
-  "lead": "help",
-  "can_stop": false,
-  "need": null,
-  "can_hide": false,
-  "lines_key": "hide"
+  "tools": [
+   {
+    "id": "skyline",
+    "icon": "skyline",
+    "tag": "best"
+   },
+   {
+    "id": "points",
+    "icon": "points",
+    "tag": "none"
+   },
+   {
+    "id": "ridge",
+    "icon": "ridge",
+    "tag": "none"
+   },
+   {
+    "id": "hand",
+    "icon": "hand",
+    "tag": "none"
+   },
+   {
+    "id": "position",
+    "icon": "locate",
+    "tag": "none"
+   },
+   {
+    "id": "map",
+    "icon": "map",
+    "tag": "none"
+   }
+  ],
+  "lines": null,
+  "bar": false,
+  "other": null,
+  "primary": null,
+  "can_undo": false,
+  "can_go": true
  },
  "go": {
   "back": "pictures/list",
-  "improve": "improve/start",
-  "accept": "picture/landscape",
-  "stop": "match/failed",
-  "next": "match/good"
+  "tool:skyline": "match/skyline",
+  "tool:points": "pair-picker",
+  "tool:ridge": "pair-picker",
+  "tool:hand": "match/hand",
+  "tool:position": "match/position",
+  "tool:map": "board/corners"
  }
 }

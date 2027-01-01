@@ -17,7 +17,6 @@
   "notice": null,
   "place": null,
   "track": null,
-  "layers_open": true,
   "layers": {
    "terrain": [
     {
@@ -69,10 +68,11 @@
    ]
   },
   "name": "Rainier trip",
-  "sheet": null,
   "item": null,
+  "formats": null,
+  "sheet": "layers",
   "route": null,
-  "formats": null
+  "drawing": null
  },
  "go": {
   "layers": "map/layers",
@@ -85,8 +85,8 @@
   "layer:slope": "map/layers",
   "layer": "-",
   "tab:settings": "settings/start",
-  "maps": "maps/list",
+  "maps": "map/maps",
   "more": "map/more",
-  "layer_add": "layers/add"
+  "layer_add": "map/add-layer"
  }
 }

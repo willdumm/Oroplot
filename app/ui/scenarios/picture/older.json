@@ -1,0 +1,93 @@
+{
+ "title": "Looking at an older version",
+ "expect": {
+  "title": "Pinnacle Peak",
+  "photo": {
+   "picture": "photo",
+   "ridges": true,
+   "shift": [
+    0.03,
+    0.022
+   ]
+  },
+  "map": null,
+  "note": null,
+  "place": null,
+  "bar": true,
+  "sheet": "versions",
+  "shown": [
+   {
+    "id": "me",
+    "on": true
+   },
+   {
+    "id": "route",
+    "on": true
+   },
+   {
+    "id": "names",
+    "on": true
+   },
+   {
+    "id": "ridges",
+    "on": false
+   },
+   {
+    "id": "drawings",
+    "on": true
+   }
+  ],
+  "error_m": 25,
+  "map_name": "Rainier trip",
+  "drawing": null,
+  "from": null,
+  "versions": [
+   {
+    "id": "c",
+    "note": "Two points on Little Tahoma",
+    "who": "Sam, Dec 30",
+    "error_m": 15,
+    "on": false
+   },
+   {
+    "id": "b",
+    "note": "Skyline fixed",
+    "who": "You, Dec 28",
+    "error_m": 25,
+    "on": false
+   },
+   {
+    "id": "a",
+    "note": "Matched by itself",
+    "who": "You, Dec 28",
+    "error_m": 40,
+    "on": true
+   }
+  ]
+ },
+ "go": {
+  "back": "pictures/list",
+  "share": "picture/share",
+  "look:picture": "picture/landscape",
+  "look:map": "picture/landscape-map",
+  "shown": "picture/shown",
+  "draw": "picture/draw",
+  "me": "picture/landscape",
+  "close": "picture/landscape",
+  "place": "picture/place",
+  "save": "-",
+  "see": "map/place",
+  "rematch": "picture/versions",
+  "show": "-",
+  "show:ridges": "picture/ridges",
+  "undo": "-",
+  "tool": "-",
+  "done": "picture/drawn",
+  "export": "-",
+  "strength": "-",
+  "use:a": "picture/older",
+  "use:b": "picture/merged",
+  "use:c": "picture/versions",
+  "improve": "match/help"
+ }
+}

@@ -1,9 +1,7 @@
 {
  "title": "You’re off the board",
  "expect": {
-  "kind": "map",
   "title": "Trail board",
-  "mode": "look",
   "photo": {
    "picture": "board",
    "route": true,
@@ -33,7 +31,7 @@
   ],
   "error_m": 40,
   "map_name": "Rainier trip",
-  "versions": 1
+  "drawing": null
  },
  "go": {
   "back": "pictures/list",

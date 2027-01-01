@@ -3,23 +3,29 @@
  "updateComponents": {
   "surfaceId": "match",
   "components": [
-   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"match","key":"title"}},"leading":"back","trailing":"lines","children":["photo","prompt","progress","reasons","ask","wait","position"]},
-   {"id":"back","component":"Button","label":{"@call":"t","args":{"group":"match","key":"back"}},"action":{"event":{"name":"back","context":{}}},"variant":"text"},
-   {"id":"lines","component":"Button","label":{"@call":"t","args":{"group":"match","key":{"@path":"/view/lines_key"}}},"action":{"event":{"name":"lines","context":{}}},"variant":"text","visible":{"@path":"/view/can_hide"}},
-   {"id":"photo","component":"PhotoView","label":{"@call":"t","args":{"group":"match","key":"photo"}},"show":{"@path":"/view/photo"}},
+   {"id":"root","component":"Screen","title":{"@call":"t","args":{"group":"match_title","key":{"@path":"/view/tool"}}},"back":{"event":{"name":"back","context":{}}},"trailing":"lines","children":["photo","map","prompt","progress","help","turn","actions"]},
+   {"id":"lines","component":"Button","label":{"@call":"t","args":{"group":"match_lines","key":{"@path":"/view/lines"}}},"action":{"event":{"name":"lines","context":{}}},"variant":"text","visible":{"@call":"has","args":{"value":{"@path":"/view/lines"}}}},
+   {"id":"photo","component":"PhotoView","visible":{"@call":"has","args":{"value":{"@path":"/view/photo"}}},"label":{"@call":"t","args":{"group":"match","key":"photo"}},"show":{"@path":"/view/photo"}},
+   {"id":"map","component":"MapView","visible":{"@call":"has","args":{"value":{"@path":"/view/map"}}},"label":{"@call":"t","args":{"group":"map","key":"title"}},"show":{"@path":"/view/map"}},
    {"id":"prompt","component":"Prompt","text":{"@call":"t","args":{"group":"match_prompt","key":{"@path":"/view/prompt/key"}}},"tone":{"@path":"/view/prompt/tone"}},
    {"id":"progress","component":"Progress","visible":{"@call":"has","args":{"value":{"@path":"/view/progress"}}},"label":{"@call":"t","args":{"group":"match_step","key":{"@path":"/view/progress/key"}}},"value":{"@path":"/view/progress/value"}},
+   {"id":"help","component":"Page","visible":{"@call":"has","args":{"value":{"@path":"/view/tools"}}},"children":["reasons","tools"]},
    {"id":"reasons","component":"List","label":{"@call":"t","args":{"group":"match","key":"why"}},"visible":{"@call":"has","args":{"value":{"@path":"/view/reasons"}}},"children":{"path":"/view/reasons","componentId":"reason"}},
    {"id":"reason","component":"Text","text":{"@call":"t","args":{"group":"match_reason","key":{"@path":"key"}}}},
-   {"id":"ask","component":"ActionBar","visible":{"@path":"/view/can_judge"},"children":["no","yes","anyway","improve"]},
-   {"id":"no","component":"Button","label":{"@call":"t","args":{"group":"match","key":"no"}},"action":{"event":{"name":"improve","context":{}}},"visible":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"accept"}}},
-   {"id":"yes","component":"Button","label":{"@call":"t","args":{"group":"match","key":"yes"}},"action":{"event":{"name":"accept","context":{}}},"variant":"primary","visible":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"accept"}}},
-   {"id":"anyway","component":"Button","label":{"@call":"t","args":{"group":"match","key":"anyway"}},"action":{"event":{"name":"accept","context":{}}},"visible":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"improve"}}},
-   {"id":"improve","component":"Button","label":{"@call":"t","args":{"group":"match","key":"improve"}},"action":{"event":{"name":"improve","context":{}}},"variant":"primary","visible":{"@call":"not","args":{"value":{"@call":"eq","args":{"value":{"@path":"/view/lead"},"to":"accept"}}}}},
-   {"id":"wait","component":"ActionBar","visible":{"@path":"/view/can_stop"},"children":["stop"]},
-   {"id":"stop","component":"Button","label":{"@call":"t","args":{"group":"match","key":"stop"}},"action":{"event":{"name":"stop","context":{}}}},
-   {"id":"position","component":"ActionBar","visible":{"@call":"has","args":{"value":{"@path":"/view/need"}}},"children":["need"]},
-   {"id":"need","component":"Button","label":{"@call":"t","args":{"group":"match_need","key":{"@path":"/view/need"}}},"action":{"event":{"name":"need","context":{}}},"variant":"primary"}
+   {"id":"tools","component":"List","label":{"@call":"t","args":{"group":"match","key":"tools"}},"children":{"path":"/view/tools","componentId":"tool"}},
+   {"id":"tool","component":"Row","title":{"@call":"t","args":{"group":"tool","key":{"@path":"id"}}},"icon":{"@path":"icon"},"detail":{"@call":"t","args":{"group":"tool_about","key":{"@path":"id"}}},"value":{"@call":"t","args":{"group":"tool_tag","key":{"@path":"tag"}}},"action":{"event":{"name":"tool","context":{"id":{"@path":"id"}}}}},
+   {"id":"turn","component":"ActionBar","visible":{"@call":"eq","args":{"value":{"@path":"/view/tool"},"to":"hand"}},"children":["left","right","up","down","wider","closer"]},
+   {"id":"left","component":"Button","label":{"@call":"t","args":{"group":"match","key":"left"}},"action":{"event":{"name":"nudge","context":{"id":"left"}}},"icon":"left","iconOnly":true},
+   {"id":"right","component":"Button","label":{"@call":"t","args":{"group":"match","key":"right"}},"action":{"event":{"name":"nudge","context":{"id":"right"}}},"icon":"right","iconOnly":true},
+   {"id":"up","component":"Button","label":{"@call":"t","args":{"group":"match","key":"up"}},"action":{"event":{"name":"nudge","context":{"id":"up"}}},"icon":"up","iconOnly":true},
+   {"id":"down","component":"Button","label":{"@call":"t","args":{"group":"match","key":"down"}},"action":{"event":{"name":"nudge","context":{"id":"down"}}},"icon":"down","iconOnly":true},
+   {"id":"wider","component":"Button","label":{"@call":"t","args":{"group":"match","key":"wider"}},"action":{"event":{"name":"nudge","context":{"id":"wider"}}},"icon":"minus","iconOnly":true},
+   {"id":"closer","component":"Button","label":{"@call":"t","args":{"group":"match","key":"closer"}},"action":{"event":{"name":"nudge","context":{"id":"closer"}}},"icon":"plus","iconOnly":true},
+   {"id":"actions","component":"ActionBar","visible":{"@path":"/view/bar"},"children":["undo","erase","other","primary"]},
+   {"id":"undo","component":"Button","label":{"@call":"t","args":{"group":"common","key":"undo"}},"action":{"event":{"name":"undo","context":{}}},"icon":"undo","iconOnly":true,"visible":{"@call":"eq","args":{"value":{"@path":"/view/tool"},"to":"skyline"}},"enabled":{"@path":"/view/can_undo"}},
+   {"id":"erase","component":"Button","label":{"@call":"t","args":{"group":"match","key":"erase"}},"action":{"event":{"name":"erase","context":{}}},"icon":"erase","iconOnly":true,"visible":{"@call":"eq","args":{"value":{"@path":"/view/tool"},"to":"skyline"}}},
+   {"id":"other","component":"Button","label":{"@call":"t","args":{"group":"match_do","key":{"@path":"/view/other"}}},"action":{"event":{"name":"do","context":{"id":{"@path":"/view/other"}}}},"visible":{"@call":"has","args":{"value":{"@path":"/view/other"}}}},
+   {"id":"primary","component":"Button","label":{"@call":"t","args":{"group":"match_do","key":{"@path":"/view/primary"}}},"action":{"event":{"name":"do","context":{"id":{"@path":"/view/primary"}}}},"variant":"primary","visible":{"@call":"has","args":{"value":{"@path":"/view/primary"}}},"enabled":{"@path":"/view/can_go"}}
   ]
  }
 }

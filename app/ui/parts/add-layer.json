@@ -1,0 +1,13 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "add-layer",
+  "components": [
+   {"id":"add_layer","component":"Sheet","title":{"@call":"t","args":{"group":"layers","key":"add"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"add-layer"}},"close":{"event":{"name":"close","context":{}}},"children":["layer_name","address","hint","add"]},
+   {"id":"layer_name","component":"Field","label":{"@call":"t","args":{"group":"common","key":"name"}},"value":{"@path":"/view/new/name"},"action":{"event":{"name":"name","context":{}}}},
+   {"id":"address","component":"Field","label":{"@call":"t","args":{"group":"layers","key":"address"}},"value":{"@path":"/view/new/address"},"action":{"event":{"name":"type","context":{}}}},
+   {"id":"hint","component":"Text","text":{"@call":"t","args":{"group":"layers","key":"hint"}}},
+   {"id":"add","component":"Button","label":{"@call":"t","args":{"group":"common","key":"add"}},"action":{"event":{"name":"save","context":{}}},"variant":"primary"}
+  ]
+ }
+}

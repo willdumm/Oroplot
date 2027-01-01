@@ -404,13 +404,13 @@ It is the riskiest interaction in the app, and is the first screen to prototype.
 ## 8. Screens
 
 Three places at the bottom, as the user asked on 2026-12-31: Map, Pictures, Settings. Details in [ui/screens.md](ui/screens.md)
-and the gallery, approved on 2026-12-31.
+and the gallery, approved on 2026-12-31 and then simplified from 16 screens to 8: lists, details and choices are sheets over these, not pages.
 
 | Place | Screens |
 |---|---|
-| **Map** (start) | Map with the selected named map; named maps and what is in each; layers; place, track or area detail; record; draw; search, behind More; import and share |
-| **Pictures** | Library of oriented photos and georeferenced maps, told apart by name and filter; capture; match; improve; versions; viewer; publish. For maps: import and crop, pair picker, fit review |
-| **Settings** | Offline maps: saved areas, choose area, detail and layers, storage. Custom layers. Units, permissions, about |
+| **Map** (start) | Map with the selected named map. Over it: the named maps, what is in the shown one, layers, place, track or area detail; record; draw; search, behind More; import and share |
+| **Pictures** | Library of oriented photos and georeferenced maps, told apart by name and filter; capture; match, with the ways to improve it; viewer, with the versions; publish. For maps: import and crop, pair picker, fit review |
+| **Settings** | One page: saved areas and storage, custom layers, units, permissions, about. Choosing an area, its detail and layers is the one page behind it |
 | **Explore** (phase 5) | Public oriented photos on the map and as a list; profile |
 
 ## 9. Building without a daily Mac

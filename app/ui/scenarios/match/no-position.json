@@ -4,25 +4,24 @@
   "photo": {
    "picture": "photo"
   },
+  "map": null,
+  "tool": "none",
   "prompt": {
    "key": "no_position",
    "tone": "plain"
   },
   "progress": null,
   "reasons": null,
-  "can_judge": false,
-  "lead": "accept",
-  "can_stop": false,
-  "need": "position",
-  "can_hide": false,
-  "lines_key": "hide"
+  "tools": null,
+  "lines": null,
+  "bar": true,
+  "other": null,
+  "primary": "position",
+  "can_undo": false,
+  "can_go": true
  },
  "go": {
   "back": "pictures/list",
-  "improve": "improve/start",
-  "accept": "picture/landscape",
-  "stop": "match/failed",
-  "next": "match/good",
-  "need": "improve/position"
+  "do:position": "match/position"
  }
 }

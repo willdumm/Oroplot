@@ -1,0 +1,12 @@
+{
+ "version": "1.0",
+ "updateComponents": {
+  "surfaceId": "share",
+  "components": [
+   {"id":"share","component":"Sheet","title":{"@call":"t","args":{"group":"common","key":"share"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"share"}},"close":{"event":{"name":"close","context":{}}},"children":["share_warn","formats"]},
+   {"id":"share_warn","component":"Notice","visible":{"@call":"has","args":{"value":{"@path":"/view/share_warn"}}},"text":{"@call":"t","args":{"group":"share_warn","key":{"@path":"/view/share_warn"}}},"tone":"warn"},
+   {"id":"formats","component":"List","label":{"@call":"t","args":{"group":"common","key":"share"}},"children":{"path":"/view/formats","componentId":"format"}},
+   {"id":"format","component":"Row","title":{"@call":"t","args":{"group":"format","key":{"@path":"id"}}},"icon":{"@path":"icon"},"detail":{"@call":"t","args":{"group":"format_about","key":{"@path":"id"}}},"action":{"event":{"name":"export","context":{"id":{"@path":"id"}}}}}
+  ]
+ }
+}
