@@ -11,7 +11,7 @@ points on the ground. The user's own data is organized in named maps (section 5b
 
 - **Offline map:** Protomaps vector basemap, plus hillshade, slope shading and contours made
   on the device from the same elevation data the monoplotting engine uses.
-- **Oriented photos** (a proposed name; "monoplots" in older notes and in the code): take or open a landscape photo, solve its camera
+- **Oriented photos** ("monoplots" in older notes and in the code): take or open a landscape photo, solve its camera
   offline, draw on it, see map features and your position in it, and publish it to a public site when online.
 - **Georeferenced maps:** place a photographed trailhead board, a scan, a PDF or a
   screenshot, then use it as a map layer, or keep it as it is with your position and routes drawn on it.
@@ -299,7 +299,7 @@ The web page shows every tool at once. The phone shows one step at a time:
 5. **Use.** Draw, measure, show tracks and live position in the photo, export, publish. What is drawn is stored in the selected
    named map, not in the photo.
 6. **See what it sees** (user, 2026-12-31). The map can shade the ground that is visible in a photo: not a wedge for the view angle, but the terrain in the
-   frame that isn't hidden, computed from the camera and the elevation data. A new engine operation; it needs elevation out to the horizon, like the solve.
+   frame that isn't hidden, computed from the camera and the elevation data. Only ground inside the frame counts (user, 2026-12-31). A new engine operation; it needs elevation out to the horizon, like the solve.
 
 A photo can be saved at any step and finished later, on the phone or on the web.
 
@@ -404,7 +404,7 @@ It is the riskiest interaction in the app, and is the first screen to prototype.
 ## 8. Screens
 
 Three places at the bottom, as the user asked on 2026-12-31: Map, Pictures, Settings. Details in [ui/screens.md](ui/screens.md)
-and the gallery, which still wait for approval.
+and the gallery, approved on 2026-12-31.
 
 | Place | Screens |
 |---|---|
@@ -454,7 +454,8 @@ native modules with cloud builds. The Rust core and the UI contract carry over u
 
 ## 10. Phases
 
-Each phase ends with something to try, and a test that can fail.
+Each phase ends with something to try, and a test that can fail. Reuse components and code wherever possible (user, 2026-12-31): before adding a
+component, screen, type or helper, look for one to extend.
 
 | Phase | Work | Done when |
 |---|---|---|
@@ -489,8 +490,7 @@ Settled 2026-12-29: the Mac is for setup and occasional use, with cloud builds (
 Publishing comes after the basic app; internal TestFlight builds start in phase 0.
 
 1. Which iOS version is the minimum? A2UI needs 17 and the newer Vision requests 18. Proposal: 26, so the current one and the one before.
-2. The name "oriented photo", and with it the file extension ([oriented-photo-format.md](oriented-photo-format.md)).
-3. The one-file formats for a named map and a georeferenced map (section 5b).
+2. The one-file formats for a named map and a georeferenced map (section 5b).
 
 ## Sources
 

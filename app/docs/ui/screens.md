@@ -1,6 +1,6 @@
 # The screens of phases 2-4
 
-Draft 2, 2026-12-31, after the user's first comments; not approved yet. Sixteen screens, 96 states. The gallery shows all of them and can be tapped through:
+Draft 2, 2026-12-31, approved by the user, with one more pass to come: simpler flows and wording, fewer nested pages. Sixteen screens, 96 states. The gallery shows all of them and can be tapped through:
 `node app/proto/build.mjs gallery`, then serve `app/proto/dist/gallery/`.
 
 Each screen is `ui/screens/<screen>.json`, each state `ui/scenarios/<screen>/<state>.json`: the title says what the state is, `expect` is what the
@@ -17,7 +17,7 @@ When a screen is built, its section moves to its own file, like [pair-picker.md]
 5. **Nothing is lost by leaving.** A match in progress, a half-made pair, a frame for an area: all are kept.
 6. **Every estimate says how good it is,** in distance: "usually within 130 ft". Never a percentage or a score.
 7. **Words:** *map* for the user's named map, *oriented photo* for a photo with its position and direction found, *georeferenced map* for a board, scan or PDF
-   placed on the ground (both names are proposals), *picture* for either, *match* for finding where a picture belongs, *saved area* for an offline region.
+   placed on the ground *picture* for either, *match* for finding where a picture belongs, *saved area* for an offline region.
    Not: solve, pose, monoplot, DEM.
 8. **Units** follow the phone's setting. Contours are in feet only for now, and the layer list says so.
 

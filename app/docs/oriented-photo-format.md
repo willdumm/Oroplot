@@ -1,16 +1,16 @@
 # The oriented photo file
 
-Draft 2, 2026-12-31. Nothing writes this file yet. It becomes fixed at the end of phase 1, because published files can't be
-changed afterwards. Draft 1 was approved by the user except for the points marked *new*.
+Draft 2, 2026-12-31, approved. Nothing writes this file yet. It becomes fixed at the end of phase 1, because published files can't be
+changed afterwards. *New* marks what changed since draft 1.
 
 ## The name
 
-*New, a proposal.* A photo whose camera has been solved is an **oriented photo**, in the file and in the app. A photographed or scanned map that has
+Decided by the user, 2026-12-31. A photo whose camera has been solved is an **oriented photo**, in the file and in the app. A photographed or scanned map that has
 been placed is a **georeferenced map**. A photo that isn't solved yet is just a photo.
 
 | Candidate | Where it's used | Verdict |
 |---|---|---|
-| **Oriented photo** | Photogrammetry calls the solved camera the photo's interior and exterior *orientation*; Esri calls collections of such pictures [oriented imagery](https://doc.esri.com/en/arcgis-pro/latest/help/data/imagery/oriented-imagery-dataset.html) | **Proposed.** Weakness: could be read as portrait or landscape |
+| **Oriented photo** | Photogrammetry calls the solved camera the photo's interior and exterior *orientation*; Esri calls collections of such pictures [oriented imagery](https://doc.esri.com/en/arcgis-pro/latest/help/data/imagery/oriented-imagery-dataset.html) | **Chosen.** Weakness: could be read as portrait or landscape |
 | Georeferenced photo | GIS, mostly for pictures that lie flat on the map | Too close to the georeferenced maps it has to be told apart from |
 | Geotagged photo | Photos with a GPS position | Says less than we have: no direction, no lens |
 | Posed photo | Computer vision | People read it as someone posing |
@@ -217,5 +217,6 @@ perspective fields, KML PhotoOverlay for Google Earth.
 
 ## Decided and open
 
-- Decided 2026-12-31 by the user: folder while working and zip when shared; the photo may be left out; no drawings; many versions in one file.
-- Open: the name "oriented photo", and with it the extension `.orientedphoto`.
+- Decided 2026-12-31 by the user: folder while working and zip when shared; the photo may be left out; no drawings; many versions in one file;
+  the name "oriented photo" and the extension `.orientedphoto`.
+- Open: nothing. Next is building it.
