@@ -1,9 +1,11 @@
 import MapLibre
 import SwiftUI
+import os
 
 /// The map with our style, whose tiles all come from this phone (`TileServer`).
 @MainActor final class GroundMap: NSObject, MLNMapViewDelegate {
   let view = MLNMapView(frame: .zero)
+  private static let log = Logger(subsystem: "dev.dummthings.oroplot", category: "online")
   /// Our names for layers of the style that can be switched.
   static let layers = ["contours": ["contours", "contours_index", "contours_label"], "slope": ["slope"], "shade": ["hillshade"],
     "tracks": ["items_casing", "items_line"], "places": ["items_area", "items_area_line", "items_place", "items_name"]]
@@ -164,7 +166,7 @@ import SwiftUI
   func mapView(_ mapView: MLNMapView, didUpdate userLocation: MLNUserLocation?) { if let l = userLocation?.location { located(l) } }
   func mapView(_ mapView: MLNMapView, didChange mode: MLNUserTrackingMode, animated: Bool) { if mode == .none { letGo() } }
   func mapView(_ mapView: MLNMapView, tileDidTriggerAction operation: MLNTileOperation, x: Int, y: Int, z: Int, wrap: Int, overscaledZ: Int, sourceID: String) {
-    if operation == .error { missed(sourceID) }
+    if operation == .error { Self.log.notice("map: no \(sourceID, privacy: .public) \(z)/\(x)/\(y)"); missed(sourceID) }
   }
   func mapViewDidFailLoadingMap(_ mapView: MLNMapView, withError error: Error) { failed("map: \(error.localizedDescription)") }
 }

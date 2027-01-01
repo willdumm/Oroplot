@@ -250,12 +250,20 @@ typedef void (*UniffiCallbackInterfaceFetcherMethod0)(uint64_t, RustBuffer, uint
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_FETCHER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_FETCHER_METHOD1
+typedef void (*UniffiCallbackInterfaceFetcherMethod1)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_FETCHER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_FETCHER
 typedef struct UniffiVTableCallbackInterfaceFetcher {
     UniffiCallbackInterfaceFree _Nonnull uniffiFree;
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceFetcherMethod0 _Nonnull fetch;
+    UniffiCallbackInterfaceFetcherMethod1 _Nonnull missed;
 } UniffiVTableCallbackInterfaceFetcher;
 
 #endif
@@ -398,6 +406,11 @@ void uniffi_mobile_ffi_fn_init_callback_vtable_fetcher(const UniffiVTableCallbac
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_FETCHER_FETCH
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_FETCHER_FETCH
 RustBuffer uniffi_mobile_ffi_fn_method_fetcher_fetch(uint64_t ptr, RustBuffer url, uint64_t offset, uint64_t length, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_FETCHER_MISSED
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_FETCHER_MISSED
+void uniffi_mobile_ffi_fn_method_fetcher_missed(uint64_t ptr, RustBuffer what, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_SCREEN
@@ -864,6 +877,12 @@ uint16_t uniffi_mobile_ffi_checksum_method_areas_take(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_FETCHER_FETCH
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_FETCHER_FETCH
 uint16_t uniffi_mobile_ffi_checksum_method_fetcher_fetch(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_FETCHER_MISSED
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_FETCHER_MISSED
+uint16_t uniffi_mobile_ffi_checksum_method_fetcher_missed(void
     
 );
 #endif

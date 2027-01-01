@@ -209,8 +209,17 @@ impl TileServer {
     pub fn new(areas: Arc<Areas>) -> Result<Self, EngineError> {
         let ground = app_core::areas::Ground(Arc::clone(&areas.areas));
         let terrain = terrain::Terrain::new(vec![Box::new(ground)], TILE_CACHE_BYTES).map_err(failed)?;
-        let files = Arc::clone(&areas.areas);
-        let files = Box::new(move |layer: &str, id| Ok(files.tile(layer, id)?.map(|b| b.to_vec())));
+        let (files, log) = (Arc::clone(&areas.areas), Arc::clone(&areas.fetcher));
+        let files = Box::new(move |layer: &str, id: terrain::TileId| {
+            let tile = files.tile(layer, id);
+            let why = match &tile {
+                Ok(Some(_)) => None,
+                Ok(None) => Some("absent"),
+                Err(e) => Some(&**e),
+            };
+            why.into_iter().for_each(|why| log.missed(format!("{layer} {}/{}/{}: {why}, network {:?}", id.z, id.x, id.y, files.phone().network)));
+            Ok(tile?.map(|b| b.to_vec()))
+        });
         Ok(Self { server: tiles::Server::start(terrain, files).map_err(failed)? })
     }
 

@@ -1071,6 +1071,11 @@ public protocol Fetcher: AnyObject, Sendable {
     
     func fetch(url: String, offset: UInt64, length: UInt64)  -> Reply
     
+    /**
+     * For the log of the phone: a tile that the map asked for and didn't get, and why.
+     */
+    func missed(what: String) 
+    
 }
 /**
  * Fetches a small part of an online file, and waits for it. Called from several threads at once, never the main one.
@@ -1140,6 +1145,18 @@ open func fetch(url: String, offset: UInt64, length: UInt64) -> Reply  {
 })
 }
     
+    /**
+     * For the log of the phone: a tile that the map asked for and didn't get, and why.
+     */
+open func missed(what: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_fetcher_missed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(what),uniffiCallStatus
+    )
+}
+}
+    
 
     
 }
@@ -1190,6 +1207,30 @@ fileprivate struct UniffiCallbackInterfaceFetcher {
 
             
             let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeReply_lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        missed: { (
+            uniffiHandle: UInt64,
+            what: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeFetcher.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.missed(
+                     what: try FfiConverterString.lift(what)
+                )
+            }
+
+            
+            let writeReturn = { () }
             uniffiTraitInterfaceCall(
                 callStatus: uniffiCallStatus,
                 makeCall: makeCall,
@@ -2720,6 +2761,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_method_fetcher_fetch() != 53965) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_ffi_checksum_method_fetcher_missed() != 252) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_method_screen_handle() != 32444) {

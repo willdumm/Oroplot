@@ -39,6 +39,7 @@ final class Online: Fetcher, @unchecked Sendable {
     done.wait()
     return box.reply
   }
+  func missed(what: String) { Self.log.notice("no tile \(what, privacy: .public)") }
   private final class Box: @unchecked Sendable { var reply = Reply(status: 0, etag: nil, bytes: Data()) }
 }
 

@@ -17,6 +17,8 @@ pub struct Reply {
 #[uniffi::export(with_foreign)]
 pub trait Fetcher: Send + Sync {
     fn fetch(&self, url: String, offset: u64, length: u64) -> Reply;
+    /// For the log of the phone: a tile that the map asked for and didn't get, and why.
+    fn missed(&self, what: String);
 }
 
 struct Net(Arc<dyn Fetcher>);
@@ -53,6 +55,7 @@ pub struct DuePart {
 #[derive(uniffi::Object)]
 pub struct Areas {
     pub(crate) areas: Arc<areas::Areas>,
+    pub(crate) fetcher: Arc<dyn Fetcher>,
 }
 
 #[uniffi::export]
@@ -60,7 +63,8 @@ impl Areas {
     /// `layers` is the text of `app/map/layers.json`.
     #[uniffi::constructor]
     pub fn new(folder: String, layers: String, fetcher: Arc<dyn Fetcher>) -> Result<Self, EngineError> {
-        Ok(Self { areas: Arc::new(areas::Areas::open(folder.as_ref(), &layers, Arc::new(Net(fetcher))).map_err(failed)?) })
+        let net = Arc::new(Net(Arc::clone(&fetcher)));
+        Ok(Self { areas: Arc::new(areas::Areas::open(folder.as_ref(), &layers, net).map_err(failed)?), fetcher })
     }
 
     /// Call at the start and when one of these changes; `today` is `2027-01-01`.

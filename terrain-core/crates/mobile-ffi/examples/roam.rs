@@ -11,6 +11,7 @@ static ASKED: AtomicUsize = AtomicUsize::new(0);
 static WAIT: AtomicUsize = AtomicUsize::new(200);
 struct Dead;
 impl Fetcher for Dead {
+    fn missed(&self, _: String) {}
     fn fetch(&self, _: String, _: u64, _: u64) -> Reply {
         ASKED.fetch_add(1, Relaxed);
         std::thread::sleep(Duration::from_millis(WAIT.load(Relaxed) as u64));
