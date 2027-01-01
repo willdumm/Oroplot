@@ -53,7 +53,7 @@
   "new": "area/choose",
   "open:rainier": "settings/area",
   "open:adams": "-",
-  "edit": "-",
+  "edit": "settings/layer",
   "layer_add": "settings/add-layer",
   "units": "-",
   "allow": "-",

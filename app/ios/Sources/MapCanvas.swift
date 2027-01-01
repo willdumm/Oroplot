@@ -40,9 +40,9 @@ import UIKit
 
   func show(_ j: J) {
     guard j != drawn else { return }
-    let was = drawn, own = j["own"]; drawn = j
+    let was = drawn, own = j["items"]; drawn = j
     ground.shown = Dictionary(uniqueKeysWithValues: GroundMap.layers.keys.map { ($0, (own.has($0) ? own : j)[$0].truthy) })
-    ground.own = own
+    ground.own = own; ground.added = j["added"]
     marks.shape = j["drawing"]
     if j["mark"] != was["mark"] { ground.mark = j["mark"].array.count == 2 ? j["mark"].coordinate : nil }
     if j["edge"] != was["edge"] { ground.edge = j["edge"].array.map { $0.array.map(\.coordinate) } }

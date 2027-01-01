@@ -4,7 +4,9 @@
   "state": {
    "kept": {
     "follow": true,
-    "layers": {}
+    "layers": {
+     "county": false
+    }
    },
    "gps": "allowed",
    "me": {
@@ -154,7 +156,21 @@
    "network": "none",
    "free": 21000000000,
    "today": "2027-01-01"
-  }
+  },
+  "own": [
+   {
+    "id": "county",
+    "name": "County trails",
+    "address": "https://tiles.example.org/trails/{z}/{x}/{y}.png",
+    "tiles": {
+     "kind": "pictures",
+     "addresses": [
+      "https://tiles.example.org/trails/{z}/{x}/{y}.png"
+     ],
+     "tms": false
+    }
+   }
+  ]
  },
  "expect": {
   "map": {

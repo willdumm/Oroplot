@@ -4,7 +4,7 @@ use super::download::{FileJob, Job, RangeJob};
 use super::fetch::{side_by_side, Fetch, Fetched, Gate};
 use super::{cover, Area, ByteRange, Catalog, Layer, SavedLayer, Shape, Source};
 use crate::Res;
-use pmtiles_sync::{cut, zxy_to_tile_id, Reader, Sparse, Stored, WriterOptions};
+use pmtiles_sync::{cut, zxy_to_tile_id, Reader, Sparse, Stored, TileType, WriterOptions};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -147,6 +147,23 @@ impl Planner {
                 Err(format!("{url} changed"))
             }
         }
+    }
+
+    /// What kind of tiles any archive has, and its metadata.
+    pub fn look_into(&self, url: &str) -> Res<(TileType, String)> {
+        let found = self.until_ready(&*self.net, || {
+            let mut archives = self.archives.lock().unwrap();
+            let a = archives.entry(url.into()).or_default();
+            if a.absent {
+                return Err(format!("{url} isn't there"));
+            }
+            let Some((reader, _)) = a.locate(url, &[], 0)? else { return Ok(Answer::Need(a.queries(url))) };
+            let mut need = Vec::new();
+            let metadata = a.metadata(url, &reader, &mut need)?;
+            Ok(if need.is_empty() { Answer::Ready((reader.header().tile_type, metadata)) } else { Answer::Need(need) })
+        });
+        self.archives.lock().unwrap().remove(url); // it isn't one of ours
+        found
     }
 
     /// Takes a part of an index. `etag` is the version the server names; a new one drops what is known of the old.

@@ -2,6 +2,7 @@
 //! what to fetch, what it means and how it is kept is decided here (`app/docs/native-boundary.md`).
 
 pub mod areas;
+pub mod layers;
 pub mod maps;
 mod names;
 pub mod screens;

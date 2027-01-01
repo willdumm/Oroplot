@@ -25,5 +25,9 @@ Logic: `app_core::screens::Settings`. Layout: `ui/screens/settings.json`. The st
   is as large as the area. It is deleted when the share sheet closes.
 - **Receiving:** opening such a file, also one that came by AirDrop, adds the area at once, without a question, and then shows its sheet. A notice stands at the top
   while it's read, and if it can't be taken: no room, a newer Oroplot, damaged. The same area isn't kept twice.
-- **Not built yet, and so not shown in the app:** own layers, units, permissions, about; "a newer map is available"; how many photos
+- **Own layers** (`app_core::layers`): one form to add, change and delete, here and under the map's layers. An address is either one of pictures, with z, x and y, `{quadkey}`
+  or `{bbox-epsg-3857}` in curly brackets (also `{s}`, `{-y}`, `{zoom}`, `{switch:a,b}`, as other programs write them), or of a PMTiles file with pictures or shapes. A PMTiles file is asked what is in it
+  before it is added; for pictures only the address is checked, because no tile is sure to be there. Shapes have no style of their own and are drawn in one color.
+  Only https. Without a name the layer is called after its server. They are kept beside the maps, in `.layers`, and so in the phone's backup.
+- **Not built yet, and so not shown in the app:** units, permissions, about; "a newer map is available"; how many photos
   depend on an area; the small map beside each area.

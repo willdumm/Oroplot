@@ -859,6 +859,13 @@
         "component": {
           "const": "Field"
         },
+        "kind": {
+          "enum": [
+            "text",
+            "address"
+          ],
+          "description": "address: a web address, so the phone's keyboard has / and no capitals; default text"
+        },
         "visible": {
           "$ref": "common_types.json#/$defs/DynamicBoolean",
           "description": "Drawn only when true; default true"

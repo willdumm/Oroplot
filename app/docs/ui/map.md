@@ -10,7 +10,8 @@
 - Outside saved areas the map still loads when there is signal, and offers to save the area. Without signal, a line marks where the saved map ends,
   because terrain goes on past it and would look like empty land (trial A).
 - Georeferenced maps are layers here too. Their strength slider shows only when one is on. The user's own layers follow, marked "Online only".
-- **Layers:** contours, steepness and hill shading. The choice stays over restarts, and so does following.
+- **Layers:** contours, steepness, hill shading and the user's own layers ([settings.md](settings.md)). The choice stays over restarts, and so does following.
+- Own layers lie over our map and its contours, the last one on top, but under tracks and places. A new one shows at once.
 
 Logic: `app_core::screens::MapScreen`. Layout: `ui/screens/map.json`. The states are in `ui/scenarios/map/`; those with `given` are tested against the logic.
 
@@ -29,12 +30,13 @@ Only one notice shows, the first of these that applies:
 - The phone asks whether the app may know the position when the position button is pressed for the first time, not at the start.
 - Zooming with two fingers doesn't end following; pulling the map does.
 - Without signal a broken line goes around every saved area, also where two overlap.
-- **Not built yet, and so not shown in the app** (`can` in the view, and null values): own layers, georeferenced maps.
+- **Not built yet, and so not shown in the app** (`can` in the view, and null values): georeferenced maps.
 
 | Role | iOS | Android |
 |---|---|---|
 | The map | `MapCanvas` on `GroundMap`: MapLibre, which draws the position, its circle and the direction | MapLibre with its location component |
-| What is in the shown map | the `items` layers of the map style, filled from the map's own file (`map.own` in the view) | the same |
+| What is in the shown map | the `items` layers of the map style, filled from the map's own file (`map.items` in the view) | the same |
+| Own layers | raster and vector sources added to the style, from `map.added`; MapLibre asks their servers itself, and reads PMTiles | the same |
 | Positions for a track | `Recorder`: Core Location, goes on in the background with permission "while using" | a foreground service |
 | Name, file to import, share sheet | `Dialogs` | the system's |
 

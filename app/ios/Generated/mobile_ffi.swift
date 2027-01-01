@@ -667,7 +667,7 @@ public protocol AreasProtocol: AnyObject, Sendable {
     /**
      * The logic of the settings screen.
      */
-    func settingsScreen()  -> Screen
+    func settingsScreen(maps: Maps)  -> Screen
     
     /**
      * Takes the answer to a part. True when its area is finished, so that the map must be drawn again.
@@ -800,11 +800,12 @@ open func setPhone(network: Signal, free: UInt64, today: String)  {try! rustCall
     /**
      * The logic of the settings screen.
      */
-open func settingsScreen() -> Screen  {
+open func settingsScreen(maps: Maps) -> Screen  {
     return try!  FfiConverterTypeScreen_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mobile_ffi_fn_method_areas_settings_screen(
-            self.uniffiCloneHandle(),uniffiCallStatus
+            self.uniffiCloneHandle(),
+        FfiConverterTypeMaps_lower(maps),uniffiCallStatus
     )
 })
 }
@@ -2712,7 +2713,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_ffi_checksum_method_areas_set_phone() != 26337) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areas_settings_screen() != 27977) {
+    if (uniffi_mobile_ffi_checksum_method_areas_settings_screen() != 58925) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_method_areas_take() != 27547) {

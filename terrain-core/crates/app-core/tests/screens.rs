@@ -1,6 +1,7 @@
 //! Choosing, saving, pausing and deleting an area through the screens, as the apps do.
 mod common;
 use app_core::areas::*;
+use app_core::layers::OwnLayers;
 use app_core::maps::{Format, Maps};
 use app_core::screens::*;
 use common::*;
@@ -20,6 +21,10 @@ fn send(screen: &mut dyn Screen, event: Value) -> (Value, Vec<Value>) {
         effects.append(&mut step.effects);
     }
     (step.view, effects)
+}
+
+fn no_layers() -> Arc<OwnLayers> {
+    Arc::new(OwnLayers::open(Path::new("nowhere")))
 }
 
 fn phone(network: Network) -> Phone {
@@ -117,7 +122,7 @@ fn a_download_is_paused_stopped_and_renewed() {
     send(&mut area, json!({"name": "begin", "at": [0.0, 0.0]}));
     send(&mut area, save());
     let id = areas.loading()[0].area.id.clone();
-    let mut settings = Settings::new(areas.clone());
+    let mut settings = Settings::new(areas.clone(), no_layers());
     let state = |view: &Value| view["areas"][0]["state"].as_str().unwrap().to_string();
     let press = json!({"name": "area", "id": id});
 
@@ -164,7 +169,7 @@ fn a_full_phone_fetches_nothing() {
     send(&mut area, json!({"name": "begin", "at": [0.0, 0.0]}));
     send(&mut area, save());
     areas.set_phone(Phone { free: 100, ..phone(Network::Wifi) });
-    let (view, _) = send(&mut Settings::new(areas.clone()), json!({"name": "look"}));
+    let (view, _) = send(&mut Settings::new(areas.clone(), no_layers()), json!({"name": "look"}));
     assert_eq!((&view["areas"][0]["state"], &view["notice"]["key"]), (&json!("failed"), &json!("full")));
     assert!(areas.due().is_empty());
 }
@@ -173,7 +178,7 @@ fn a_full_phone_fetches_nothing() {
 fn the_map_follows_until_it_is_pulled_away() {
     let (_, areas) = open(&temp("follow"));
     let maps = Arc::new(Maps::open(&temp("follow-maps")).unwrap());
-    let mut map = MapScreen::new(areas.clone(), maps.clone());
+    let mut map = MapScreen::new(areas.clone(), maps.clone(), no_layers());
     let see = |view: &Value| (view["map"]["follow"].clone(), view["notice"]["key"].clone());
     let keep = |follow: bool, layers: Value| json!({"do": "keep", "screen": "map", "state": {"follow": follow, "layers": layers}});
     send(&mut map, json!({"name": "begin", "kept": null}));
@@ -197,14 +202,14 @@ fn the_map_follows_until_it_is_pulled_away() {
 
     let (view, effects) = send(&mut map, json!({"name": "layer", "id": "slope"}));
     assert_eq!((&view["map"]["slope"], &effects), (&json!(true), &vec![keep(false, json!({"slope": true}))]));
-    let (view, _) = send(&mut MapScreen::new(areas, maps), json!({"name": "begin", "kept": effects[0]["state"]}));
+    let (view, _) = send(&mut MapScreen::new(areas, maps, no_layers()), json!({"name": "begin", "kept": effects[0]["state"]}));
     assert_eq!((&view["map"]["slope"], &view["map"]["contours"]), (&json!(true), &json!(true)), "after a restart");
 }
 
 #[test]
 fn the_map_says_where_it_is_not_saved() {
     let (net, areas) = open(&temp("unsaved"));
-    let mut map = MapScreen::new(areas.clone(), Arc::new(Maps::open(&temp("unsaved-maps")).unwrap()));
+    let mut map = MapScreen::new(areas.clone(), Arc::new(Maps::open(&temp("unsaved-maps")).unwrap()), no_layers());
     let mut look = |network, at: [f64; 2]| {
         areas.set_phone(phone(network));
         let (view, _) = send(&mut map, json!({"name": "moved", "at": at, "zoom": 12.0}));
@@ -234,7 +239,7 @@ const GPX: &str = "<gpx><wpt lat='2' lon='1'><name>Hut</name></wpt><trk><name>Lo
 fn a_file_is_imported_sorted_and_given_away() {
     let (dir, (_, areas)) = (temp("named"), open(&temp("named-areas")));
     let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
-    let mut map = MapScreen::new(areas, maps.clone());
+    let mut map = MapScreen::new(areas, maps.clone(), no_layers());
     let (view, _) = send(&mut map, json!({"name": "begin", "kept": null, "called": "My map"}));
     assert_eq!((&view["name"], &view["item"]), (&json!("My map"), &Value::Null));
     send(&mut map, json!({"name": "gps", "allowed": true}));
@@ -265,7 +270,7 @@ fn a_file_is_imported_sorted_and_given_away() {
     let (view, _) = send(&mut map, json!({"name": "more"}));
     let id = view["contents"]["lines"][0]["id"].clone();
     let (view, effects) = send(&mut map, json!({"name": "open", "id": id}));
-    assert_eq!((&view["item"]["about"], &view["item"]["time"], &view["map"]["own"]["chosen"]), (&json!("timed"), &json!("1:05"), &id));
+    assert_eq!((&view["item"]["about"], &view["item"]["time"], &view["map"]["items"]["chosen"]), (&json!("timed"), &json!("1:05"), &id));
     assert_eq!(effects[0]["do"], "fit");
     assert_eq!(send(&mut map, json!({"name": "rename"})).1, [json!({"do": "name", "id": id, "name": "Loop"})]);
     assert_eq!(send(&mut map, json!({"name": "renamed", "id": id, "to": " Round "})).0["item"]["name"], "Round");
@@ -310,7 +315,7 @@ fn a_track_is_recorded_named_and_saved() {
     areas.set_phone(phone(Network::None));
     let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
     let begin = || {
-        let mut map = MapScreen::new(areas.clone(), maps.clone());
+        let mut map = MapScreen::new(areas.clone(), maps.clone(), no_layers());
         let (view, effects) = send(&mut map, json!({"name": "begin", "called": "My map"}));
         (map, view, effects)
     };
@@ -376,7 +381,7 @@ fn places_are_found_and_saved() {
     let (_, areas) = open(&dir.join("areas"));
     areas.set_phone(phone(Network::None));
     let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
-    let mut map = MapScreen::new(areas, maps.clone());
+    let mut map = MapScreen::new(areas, maps.clone(), no_layers());
     send(&mut map, json!({"name": "begin", "called": "My map"}));
     send(&mut map, json!({"name": "gps", "allowed": true}));
     send(&mut map, json!({"name": "position", "at": [-121.7, 46.8], "error_m": 5.0}));
@@ -416,7 +421,7 @@ fn routes_and_areas_are_drawn() {
     let (_, areas) = open(&dir.join("areas"));
     areas.set_phone(phone(Network::None));
     let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
-    let mut map = MapScreen::new(areas, maps.clone());
+    let mut map = MapScreen::new(areas, maps.clone(), no_layers());
     send(&mut map, json!({"name": "begin", "called": "My map"}));
     send(&mut map, json!({"name": "held", "at": [0.0, 0.0]}));
     send(&mut map, json!({"name": "save"}));
@@ -465,7 +470,7 @@ fn an_area_goes_to_another_phone() {
     let layers = ["map", "terrain"].map(String::from).to_vec();
     areas.start(&survey, Choice { id: "a1".into(), name: "Gulf: east".into(), level: "standard".into(), layers, saved: "2027-01-01".into() }).unwrap();
     net.deliver(&areas, usize::MAX);
-    let mut mine = Settings::new(areas.clone());
+    let mut mine = Settings::new(areas.clone(), no_layers());
     let share = |mine: &mut Settings| {
         send(mine, json!({"name": "open", "id": "a1"}));
         send(mine, json!({"name": "share"}))
@@ -481,7 +486,7 @@ fn an_area_goes_to_another_phone() {
     };
 
     let (net, theirs) = open(&other);
-    let mut screen = Settings::new(theirs.clone());
+    let mut screen = Settings::new(theirs.clone(), no_layers());
     let take = |screen: &mut Settings, file: &Path| send(screen, json!({"name": "file", "path": file, "called": "x"}));
     let copy = came();
     let (view, effects) = take(&mut screen, &copy);
@@ -537,4 +542,33 @@ fn an_area_goes_to_another_phone() {
     areas.set_phone(Phone { free: 10, ..phone(Network::Wifi) });
     let (view, effects) = share(&mut mine);
     assert_eq!((&view["area"]["share"], effects.len()), (&json!("full"), 0));
+}
+
+#[test]
+fn an_own_layer_shows_on_the_map_and_in_the_settings() {
+    let (_, areas) = open(&temp("own-areas"));
+    let (folder, own) = (temp("own-maps"), |f: &Path| Arc::new(OwnLayers::open(f)));
+    let (maps, layers) = (Arc::new(Maps::open(&folder).unwrap()), own(&folder));
+    let mut map = MapScreen::new(areas.clone(), maps.clone(), layers.clone());
+    send(&mut map, json!({"name": "begin", "called": "My map"}));
+    send(&mut map, json!({"name": "layers"}));
+    send(&mut map, json!({"name": "layer_add"}));
+    send(&mut map, json!({"name": "type", "value": "https://example.org/{z}/{x}/{y}.png"}));
+    let (view, _) = send(&mut map, json!({"name": "position", "at": [1, 2], "error_m": 5}));
+    assert_eq!((&view["sheet"], &view["new"]["ready"]), (&json!("add-layer"), &json!(true)), "the phone goes on meanwhile");
+    let (view, effects) = send(&mut map, json!({"name": "save"}));
+    assert_eq!((&view["sheet"], &effects), (&json!("layers"), &vec![json!({"do": "look"})]));
+    let id = view["layers"]["own"][0]["id"].clone();
+    assert_eq!(view["map"]["added"], json!([{"id": id, "tiles": {"kind": "pictures", "addresses": ["https://example.org/{z}/{x}/{y}.png"], "tms": false}}]));
+    let (view, _) = send(&mut map, json!({"name": "layer", "id": id}));
+    assert_eq!((&view["map"]["added"], &view["layers"]["own"][0]["on"]), (&json!([]), &json!(false)));
+
+    let mut settings = Settings::new(areas.clone(), layers);
+    assert_eq!(send(&mut settings, json!({"name": "look"})).0["own"], json!([{"id": id, "name": "example.org", "state": "online"}]));
+    send(&mut settings, json!({"name": "edit", "id": id}));
+    send(&mut settings, json!({"name": "discard"}));
+    let (view, _) = send(&mut settings, json!({"name": "sure"}));
+    assert_eq!((&view["own"], &view["sheet"]), (&json!([]), &Value::Null));
+    assert_eq!(send(&mut map, json!({"name": "look"})).0["layers"]["own"], json!([]));
+    assert_eq!(Maps::open(&folder).unwrap().shelf().maps.len(), 1, "the file of the layers isn't a map");
 }

@@ -90,6 +90,21 @@ import XCTest
     app.terminate(); app.launch(); app.buttons["b_layers"].tap(); XCTAssert(slope.waitForExistence(timeout: 5))
     XCTAssertEqual(slope.value as? String, "1", "after a restart"); slope.switches.firstMatch.tap(); wait(slope, "value == '0'")
   }
+  /// A layer is added by its address, shown, switched off, and deleted in the settings.
+  func testOwnLayer() {
+    continueAfterFailure = false
+    let app = XCUIApplication(); app.launch(); let layers = app.buttons["b_layers"]; XCTAssert(layers.waitForExistence(timeout: 15)); layers.tap()
+    let add = app.buttons["layer_add"], name = app.textFields["layer_name"], address = app.textFields["address"], save = app.buttons["layer_save"], own = app.switches.matching(NSPredicate(format: "identifier BEGINSWITH 'own_layer_'")).firstMatch
+    XCTAssert(add.waitForExistence(timeout: 5)); app.swipeUp(); add.tap(); XCTAssert(address.waitForExistence(timeout: 5)); sleep(1); XCTAssertFalse(save.isEnabled)
+    name.tap(); name.typeText("Topo"); address.tap(); address.typeText("https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer"); save.tap()
+    let wrong = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'curly brackets'")).firstMatch; XCTAssert(wrong.waitForExistence(timeout: 5)); shot(app, "layer refused")
+    address.tap(); address.typeText("/tile/{z}/{y}/{x}"); save.tap()
+    XCTAssert(own.waitForExistence(timeout: 5)); XCTAssertEqual(own.value as? String, "1"); sleep(1); shot(app, "layer added")
+    app.buttons["Close"].tap(); sleep(8); shot(app, "map own layer")
+    app.tabBars.buttons["Settings"].tap(); let row = app.buttons["own_layer"]; XCTAssert(row.waitForExistence(timeout: 5)); row.tap()
+    let bin = app.buttons["layer_delete"]; XCTAssert(bin.waitForExistence(timeout: 5)); sleep(1); shot(app, "layer changed"); bin.tap()
+    let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); sure.tap(); XCTAssert(row.waitForNonExistence(timeout: 5))
+  }
   /// A walk is recorded, also in the background and over a restart, then named and saved.
   func testRecordATrack() {
     continueAfterFailure = false

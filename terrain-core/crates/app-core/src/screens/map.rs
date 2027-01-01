@@ -1,7 +1,8 @@
 //! The map, and what belongs to the named map it shows. Layout: `app/ui/screens/map.json`.
 
-use super::{Screen, Step, Steps, Work};
+use super::{layers, Screen, Step, Steps, Work};
 use crate::areas::{Area, Areas, Loading, Network, Phone};
+use crate::layers::{OwnLayer, OwnLayers};
 use crate::maps::{distance, read, About, Fix, Format, Item, Kind, Map, Maps, Phase, Recorded, Recording, Shelf, P};
 use crate::names::{self, Names, Spot};
 use crate::Res;
@@ -396,7 +397,7 @@ impl State {
         }
     }
 
-    fn view(&self, shelf: &Shelf, saved: &[Area], loading: &[Loading], phone: &Phone) -> Value {
+    fn view(&self, shelf: &Shelf, saved: &[Area], loading: &[Loading], own: &[OwnLayer], phone: &Phone) -> Value {
         let allowed = self.gps == Gps::Allowed;
         let notice = self.notice(saved, loading, phone);
         // Without signal the map ends there, although terrain goes on a little.
@@ -420,16 +421,18 @@ impl State {
                 }),
                 "mark": place.map(|p| p.spot.at),
                 // The map draws the file itself, again when the stamp changes.
-                "own": {"file": shelf.file, "stamp": shelf.stamp, "tracks": self.on("tracks"), "places": self.on("places"), "chosen": item.map(|i| &i.id)},
+                "items": {"file": shelf.file, "stamp": shelf.stamp, "tracks": self.on("tracks"), "places": self.on("places"), "chosen": item.map(|i| &i.id)},
+                // Over our map, but under what the user made.
+                "added": own.iter().filter(|l| self.on(&l.id)).map(|l| json!({"id": l.id, "tiles": l.tiles})).collect::<Vec<_>>(),
             },
             "notice": notice.map(|(key, tone, action)| json!({"key": key, "tone": tone, "action": action})),
             "sheet": (self.sheet != Sheet::None).then_some(self.sheet),
             "layers": {
                 "terrain": TERRAIN.map(|(id, _)| json!({"id": id, "on": self.on(id)})),
                 "mine": MINE.map(|id| json!({"id": id, "on": self.on(id)})),
-                // Nothing behind these yet, so the layout leaves them out.
+                // Nothing behind this yet, so the layout leaves it out.
                 "pictures": null,
-                "own": null,
+                "own": layers::rows(own, Some(&|id| self.on(id))),
             },
             "name": shelf.shown.as_ref().map(|m| &m.name),
             "item": item.map(panel),
@@ -498,6 +501,7 @@ fn around<'a>(all: impl Iterator<Item = &'a About>) -> Option<[P; 2]> {
 pub struct MapScreen {
     areas: Arc<Areas>,
     maps: Arc<Maps>,
+    own: layers::Editor,
     state: State,
     recording: Option<Recording>,
     /// What is in the file that is being imported, once it is read, and its path.
@@ -509,8 +513,8 @@ pub struct MapScreen {
 }
 
 impl MapScreen {
-    pub fn new(areas: Arc<Areas>, maps: Arc<Maps>) -> Self {
-        Self { areas, maps, state: State::default(), recording: None, incoming: Arc::default(), reading: String::new(), names: Arc::default(), found: Arc::default() }
+    pub fn new(areas: Arc<Areas>, maps: Arc<Maps>, own: Arc<OwnLayers>) -> Self {
+        Self { own: layers::Editor::new(own, Arc::clone(&areas)), areas, maps, state: State::default(), recording: None, incoming: Arc::default(), reading: String::new(), names: Arc::default(), found: Arc::default() }
     }
 
     /// Moves the map to these things.
@@ -857,8 +861,12 @@ impl MapScreen {
 
 impl Screen for MapScreen {
     fn handle(&mut self, event: &Value) -> Step {
-        let (s, mut effects, mut work) = (&mut self.state, Vec::new(), None);
+        let mut effects = Vec::new();
         let (saved, loading, phone) = (self.areas.list(), self.areas.loading(), self.areas.phone());
+        // The form lies over the rest; what comes from the phone meanwhile isn't for it.
+        let mut work = self.own.handle(event, &mut effects);
+        let event = if work.is_some() { &Value::Null } else { event };
+        let s = &mut self.state;
         let before = s.kept.clone();
         match Event::deserialize(event).unwrap_or(Event::Other) {
             Event::Begin { kept, called } => {
@@ -927,7 +935,7 @@ impl Screen for MapScreen {
                     (Ok(_), false) => self.state.unsaved = false,
                     (Ok(_), true) => {}
                 }
-                work = done.unwrap_or(None);
+                work = Some(done.unwrap_or(None));
             }
         }
         let s = &mut self.state;
@@ -935,7 +943,9 @@ impl Screen for MapScreen {
         if s.kept != before {
             effects.push(json!({"do": "keep", "screen": "map", "state": s.kept}));
         }
-        Step { effects, work, ..Step::new(s.view(&self.maps.shelf(), &saved, &loading, &phone)) }
+        let mut view = s.view(&self.maps.shelf(), &saved, &loading, &self.own.layers.list(), &phone);
+        self.own.form.iter().for_each(|f| f.show(&mut view));
+        Step { effects, work: work.flatten(), ..Step::new(view) }
     }
 }
 
@@ -948,6 +958,9 @@ mod tests {
         state: State,
         maps: Shelf,
         saved: Vec<Area>,
+        #[serde(default)]
+        own: Vec<OwnLayer>,
+        form: Option<layers::Form>,
         phone: Phone,
     }
 
@@ -956,9 +969,11 @@ mod tests {
     fn shows_the_recorded_states() {
         let run = |given: Value| {
             let g = Given::deserialize(given).unwrap();
-            g.state.view(&g.maps, &g.saved, &[], &g.phone)
+            let mut view = g.state.view(&g.maps, &g.saved, &[], &g.own, &g.phone);
+            g.form.iter().for_each(|f| f.show(&mut view));
+            view
         };
-        let skip = ["image", "marks", "route", "pictures", "own", "picture", "can"];
-        assert_eq!(super::super::scenarios::check("map", &skip, run), 31);
+        let skip = ["image", "marks", "route", "pictures", "items", "added", "picture", "can"];
+        assert_eq!(super::super::scenarios::check("map", &skip, run), 33);
     }
 }

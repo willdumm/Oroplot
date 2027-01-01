@@ -50,7 +50,7 @@
   "open:rainier": "settings/area",
   "open:adams": "-",
   "area:adams": "settings/downloading",
-  "edit": "-",
+  "edit": "settings/layer",
   "layer_add": "settings/add-layer",
   "units": "-",
   "allow": "-",

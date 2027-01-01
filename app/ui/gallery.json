@@ -36,6 +36,7 @@
     "layers-board",
     "board",
     "add-layer",
+    "layer-wrong",
     "recording",
     "paused",
     "track-done", "track-drop",
@@ -143,7 +144,10 @@
     "delete",
     "unfinished",
     "unfinished-delete",
-    "add-layer"
+    "add-layer",
+    "layer-asking",
+    "layer",
+    "layer-delete"
    ]
   },
   "area": {

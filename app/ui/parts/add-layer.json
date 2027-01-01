@@ -3,11 +3,13 @@
  "updateComponents": {
   "surfaceId": "add-layer",
   "components": [
-   {"id":"add_layer","component":"Sheet","title":{"@call":"t","args":{"group":"layers","key":"add"}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"add-layer"}},"close":{"event":{"name":"close","context":{}}},"children":["layer_name","address","hint","add"]},
+   {"id":"add_layer","component":"Sheet","title":{"@call":"t","args":{"group":"layer_form","key":{"@path":"/view/new/key"}}},"open":{"@call":"eq","args":{"value":{"@path":"/view/sheet"},"to":"add-layer"}},"close":{"event":{"name":"close","context":{}}},"children":["layer_name","address","hint","layer_actions"]},
    {"id":"layer_name","component":"Field","label":{"@call":"t","args":{"group":"common","key":"name"}},"value":{"@path":"/view/new/name"},"action":{"event":{"name":"name","context":{}}}},
-   {"id":"address","component":"Field","label":{"@call":"t","args":{"group":"layers","key":"address"}},"value":{"@path":"/view/new/address"},"action":{"event":{"name":"type","context":{}}}},
-   {"id":"hint","component":"Text","text":{"@call":"t","args":{"group":"layers","key":"hint"}}},
-   {"id":"add","component":"Button","label":{"@call":"t","args":{"group":"common","key":"add"}},"action":{"event":{"name":"save","context":{}}},"variant":"primary"}
+   {"id":"address","component":"Field","label":{"@call":"t","args":{"group":"layers","key":"address"}},"value":{"@path":"/view/new/address"},"kind":"address","action":{"event":{"name":"type","context":{}}}},
+   {"id":"hint","component":"Text","text":{"@call":"t","args":{"group":"layer_hint","key":{"@path":"/view/new/hint"}}}},
+   {"id":"layer_actions","component":"ActionBar","children":["layer_delete","layer_save"]},
+   {"id":"layer_delete","component":"Button","visible":{"@path":"/view/new/old"},"label":{"@call":"t","args":{"group":"common","key":"delete"}},"action":{"event":{"name":"discard","context":{}}},"icon":"trash","iconOnly":true},
+   {"id":"layer_save","component":"Button","label":{"@call":"t","args":{"group":"common","key":"save"}},"action":{"event":{"name":"save","context":{}}},"variant":"primary","enabled":{"@path":"/view/new/ready"}}
   ]
  }
 }

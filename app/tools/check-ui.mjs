@@ -37,7 +37,7 @@ export function check(name, file, scenarios, uiStates, go) {
       for (const [k, v] of Object.entries(c)) {
         calls(v, (x) => { if (x['@path'] && get(x) === undefined && !/\/(n|d)$/.test(x['@path'])) err(id, `${k}: nothing at ${x['@path']} in scenario ${sname}`); });
         const r = typeof v === 'object' && !Array.isArray(v) && (v['@call'] || v['@path']) ? get(v) : null;
-        if (typeof r === 'string' && /^\[|\{|undefined|NaN/.test(r)) err(id, `${k} reads "${r}" in scenario ${sname}`);
+        if (typeof r === 'string' && !(c.component === 'Field' && k === 'value') && /^\[|\{|undefined|NaN/.test(r)) err(id, `${k} reads "${r}" in scenario ${sname}`);
         if (['label', 'title', 'text'].includes(k) && !r) err(id, `${k} is empty in scenario ${sname}`);
       }
       for (const k of ['leading', 'trailing', 'first', 'second']) if (c[k]) walk(c[k], scope, on);

@@ -117,7 +117,7 @@ struct ScreenView: View {
       return AnyView(TextField(text("label"), text: Binding(get: { text("value") }, set: { v in
         guard v != text("value") else { return } // SwiftUI also sets it when nothing changed
         surface.dispatch(event["name"].string ?? "", .obj(event["context"].object.merging(["value": .str(v)]) { _, b in b }))
-      })).autocorrectionDisabled().submitLabel(.done).padding(.horizontal, 12).frame(minHeight: 44)
+      })).autocorrectionDisabled().keyboardType(text("kind") == "address" ? .URL : .default).textInputAutocapitalization(text("kind") == "address" ? .never : .sentences).submitLabel(.done).padding(.horizontal, 12).frame(minHeight: 44)
         .background(Color.token("raised"), in: .rect(cornerRadius: 12)).accessibilityLabel(text("label")).accessibilityIdentifier(id))
     case "Text": return AnyView(Text(text("text")).font(.subheadline).foregroundStyle(Color.token("ink-soft")).fixedSize(horizontal: false, vertical: true).padding(.horizontal, margin(id)).padding(.bottom, margin(id) / 2))
     case "MapView":

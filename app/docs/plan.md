@@ -253,7 +253,7 @@ rather than fitting to a false horizon.
 allow it can be added, and either of the two can be left out. Without elevation the app says what won't work there: contours, shading, orienting photos.
 
 **Custom layers** (user, 2026-12-31): the user can add layers of their own by address. **Only layers that the app itself allows can be downloaded.** The list of
-those is ours, kept with each layer's license, attribution, size per tile and greatest zoom; a custom layer is never on it, and says "online only".
+those is ours, kept with each layer's license, attribution, size per tile and greatest zoom; a custom layer is never on it, and says "online only". Built 2027-01-01: `app_core::layers`.
 
 **Layers made on the device.** MapLibre Native has hillshade and color relief, but no built-in
 contours, and I found no documented custom-protocol hook that works on both platforms. (Android
@@ -480,8 +480,8 @@ component, screen, type or helper, look for one to extend.
 
 Phase 1 was finished on 2026-12-31. `.github/workflows/android.yml` compiles the core for Android on every change to it.
 
-Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (built, to be tried on a phone); named maps with import and export (built, to be tried on a phone); recording a track, saving and
-drawing places and routes, search, sharing areas between phones (built, not yet run on a phone).
+Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (done); named maps with import and export (done); recording a track, saving and
+drawing places and routes, search, sharing areas between phones (in trial 8, to be tried on a phone); own layers (built, not yet run on a phone).
 
 Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase
 1, because published files can't be changed afterwards. Compile the core for Android in CI from phase 1, so that it never

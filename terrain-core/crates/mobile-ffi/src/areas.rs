@@ -86,12 +86,12 @@ impl Areas {
 
     /// The logic of the map.
     pub fn map_screen(&self, maps: Arc<Maps>) -> Arc<Screen> {
-        Screen::of(screens::MapScreen::new(Arc::clone(&self.areas), Arc::clone(&maps.maps)))
+        Screen::of(screens::MapScreen::new(Arc::clone(&self.areas), Arc::clone(&maps.maps), Arc::clone(&maps.layers)))
     }
 
     /// The logic of the settings screen.
-    pub fn settings_screen(&self) -> Arc<Screen> {
-        Screen::of(screens::Settings::new(Arc::clone(&self.areas)))
+    pub fn settings_screen(&self, maps: Arc<Maps>) -> Arc<Screen> {
+        Screen::of(screens::Settings::new(Arc::clone(&self.areas), Arc::clone(&maps.layers)))
     }
 
     /// The logic for choosing a new area, or for changing the one with this `id`.

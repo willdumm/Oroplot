@@ -1,7 +1,8 @@
 //! Saved areas and, later, the rest of the settings. Layout: `app/ui/screens/settings.json`.
 
-use super::{notice, with, Screen, Step, Work};
+use super::{layers, notice, with, Screen, Step, Work};
 use crate::areas::{Area, Areas, Loading, Mode, Network, Phone, Stop, Trouble};
+use crate::layers::{OwnLayer, OwnLayers};
 use crate::Res;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -124,7 +125,7 @@ impl Entry<'_> {
     }
 }
 
-fn view(state: &State, saved: &[Area], loading: &[Loading], phone: &Phone) -> Value {
+fn view(state: &State, saved: &[Area], loading: &[Loading], own: &[OwnLayer], phone: &Phone) -> Value {
     let all = entries(saved, loading);
     let now = |e: &Entry| e.loading.map_or("ready", |l| situation(l, phone, state.renewing.as_deref()));
     let missing = loading.iter().filter(|l| l.mode != Mode::Held).map(|l| l.progress.left().saturating_sub(phone.free)).max();
@@ -141,8 +142,8 @@ fn view(state: &State, saved: &[Area], loading: &[Loading], phone: &Phone) -> Va
         "used": saved.iter().map(Area::bytes).sum::<u64>() + loading.iter().map(|l| l.progress.got).sum::<u64>(),
         "free": phone.free,
         "areas": (!all.is_empty()).then(|| all.iter().map(|e| e.row(now(e))).collect::<Vec<_>>()),
-        // Nothing behind these yet, so the layout leaves them out.
-        "own": null,
+        "own": layers::rows(own, None),
+        // Nothing behind this yet, so the layout leaves it out.
         "units": null,
         "sheet": null,
     });
@@ -173,12 +174,13 @@ fn view(state: &State, saved: &[Area], loading: &[Loading], phone: &Phone) -> Va
 
 pub struct Settings {
     areas: Arc<Areas>,
+    own: layers::Editor,
     state: State,
 }
 
 impl Settings {
-    pub fn new(areas: Arc<Areas>) -> Self {
-        Self { areas, state: State::default() }
+    pub fn new(areas: Arc<Areas>, own: Arc<OwnLayers>) -> Self {
+        Self { own: layers::Editor::new(own, Arc::clone(&areas)), areas, state: State::default() }
     }
 
     /// Pause, go on, or try again.
@@ -282,10 +284,13 @@ impl Settings {
 impl Screen for Settings {
     fn handle(&mut self, event: &Value) -> Step {
         let mut effects = Vec::new();
-        let event = Event::deserialize(event).unwrap_or(Event::Other);
-        // What failed shows in the list: the area is as it was.
-        let work = self.act(event, &mut effects).unwrap_or(None);
-        let view = view(&self.state, &self.areas.list(), &self.areas.loading(), &self.areas.phone());
+        let work = self.own.handle(event, &mut effects).unwrap_or_else(|| {
+            let event = Event::deserialize(event).unwrap_or(Event::Other);
+            // What failed shows in the list: the area is as it was.
+            self.act(event, &mut effects).unwrap_or(None)
+        });
+        let mut view = view(&self.state, &self.areas.list(), &self.areas.loading(), &self.own.layers.list(), &self.areas.phone());
+        self.own.form.iter().for_each(|f| f.show(&mut view));
         Step { effects, work, ..Step::new(view) }
     }
 }
@@ -301,6 +306,9 @@ mod tests {
         saved: Vec<Area>,
         #[serde(default)]
         loading: Vec<Loading>,
+        #[serde(default)]
+        own: Vec<OwnLayer>,
+        form: Option<layers::Form>,
         phone: Phone,
     }
 
@@ -309,8 +317,10 @@ mod tests {
     fn shows_the_recorded_states() {
         let run = |given: Value| {
             let g = Given::deserialize(given).unwrap();
-            view(&g.state, &g.saved, &g.loading, &g.phone)
+            let mut view = view(&g.state, &g.saved, &g.loading, &g.own, &g.phone);
+            g.form.iter().for_each(|f| f.show(&mut view));
+            view
         };
-        assert_eq!(super::super::scenarios::check("settings", &["thumb", "own", "units"], run), 16);
+        assert_eq!(super::super::scenarios::check("settings", &["thumb", "units"], run), 20);
     }
 }

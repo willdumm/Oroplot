@@ -95,7 +95,21 @@
    "network": "wifi",
    "free": 21000000000,
    "today": "2026-12-31"
-  }
+  },
+  "own": [
+   {
+    "id": "county",
+    "name": "County trails",
+    "address": "https://tiles.example.org/trails/{z}/{x}/{y}.png",
+    "tiles": {
+     "kind": "pictures",
+     "addresses": [
+      "https://tiles.example.org/trails/{z}/{x}/{y}.png"
+     ],
+     "tms": false
+    }
+   }
+  ]
  },
  "expect": {
   "notice": null,
@@ -155,7 +169,7 @@
   "new": "area/choose",
   "open:rainier": "settings/area",
   "open:adams": "-",
-  "edit": "-",
+  "edit": "settings/layer",
   "layer_add": "settings/add-layer",
   "units": "-",
   "allow": "-",

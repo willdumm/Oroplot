@@ -2,6 +2,7 @@
 //! layout (`app/ui/screens/`) is filled from. No texts here: the view names them, `app/ui/strings/` has them.
 
 mod area;
+mod layers;
 mod map;
 #[cfg(test)]
 mod scenarios;
@@ -28,6 +29,7 @@ pub struct Step {
     /// | `leave` | go back, or to the tab `to` |
     /// | `fetch` | compare the running requests with [`crate::areas::Areas::due`] |
     /// | `map` | the saved areas changed: draw the map again |
+    /// | `look` | send `look` to all screens: something that several show has changed |
     /// | `keep` | keep `state` over restarts, for the next `begin` of `screen` |
     /// | `ask_position` | ask the user to let the app know the position |
     /// | `phone_settings` | show the app's page in the phone's settings |

@@ -372,7 +372,7 @@ void uniffi_mobile_ffi_fn_method_areas_set_phone(uint64_t ptr, RustBuffer networ
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SETTINGS_SCREEN
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SETTINGS_SCREEN
-uint64_t uniffi_mobile_ffi_fn_method_areas_settings_screen(uint64_t ptr, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_mobile_ffi_fn_method_areas_settings_screen(uint64_t ptr, uint64_t maps, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_TAKE

@@ -114,4 +114,4 @@ This order is a first guess, to be tested on the test photos before it's built. 
 ## Not drawn yet
 
 Units and About, permissions at first start, editing a place, track or area, choosing the map to move something to, typed coordinates for a pair, several maps in one picture,
-opening a received file other than a track, the details of an own layer, a second photo or a Live Photo as help for a match, wide screens. The first few are plain; the others need drawing before they're built.
+opening a received file other than a track, a second photo or a Live Photo as help for a match, wide screens. The first few are plain; the others need drawing before they're built.

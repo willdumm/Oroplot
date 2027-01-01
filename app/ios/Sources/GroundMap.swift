@@ -11,6 +11,8 @@ import SwiftUI
   var shown: [String: Bool] = [:] { didSet { if shown != oldValue { showLayers() } } }
   /// The named map that is shown: its GeoJSON `file`, which changed if `stamp` did, and the ID of the `chosen` thing in it.
   var own = J.null { didSet { if own["file"] != oldValue["file"] || own["stamp"] != oldValue["stamp"] { drawOwn() }; if own["chosen"] != oldValue["chosen"] { highlight() } } }
+  /// The user's own layers that show, as `app_core::layers` has them: `id` and `tiles`.
+  var added = J.null { didSet { if added != oldValue { drawAdded() } } }
   /// Rings where the saved map ends.
   var edge: [[CLLocationCoordinate2D]] = [] { didSet { drawEdge() } }
   /// The track that is being recorded, a part for each stretch without a gap.
@@ -61,6 +63,40 @@ import SwiftUI
   private func drawOwn() {
     guard let source = view.style?.source(withIdentifier: "items") as? MLNShapeSource, let file = own["file"].string, !file.isEmpty else { return }
     do { source.shape = try MLNShape(data: Data(contentsOf: URL(filePath: file)), encoding: String.Encoding.utf8.rawValue) } catch { failed("named map: \(error)") }
+  }
+  /// Own layers lie over our map, the last one on top, but under what the user made. Their servers are asked by the map itself.
+  private func drawAdded() {
+    guard let style = view.style, let above = style.layer(withIdentifier: "items_area") else { return }
+    for l in style.layers where l.identifier.hasPrefix("added:") { style.removeLayer(l) }
+    for s in style.sources where s.identifier.hasPrefix("added:") { style.removeSource(s) }
+    for a in added.array {
+      let id = "added:\(a["id"].string ?? "")", tiles = a["tiles"], file = URL(string: "pmtiles://\(tiles["url"].string ?? "")")
+      switch tiles["kind"].string {
+      case "pictures":
+        let rows: MLNTileCoordinateSystem = tiles["tms"].truthy ? .TMS : .XYZ
+        let source = MLNRasterTileSource(identifier: id, tileURLTemplates: tiles["addresses"].array.compactMap(\.string), options: [.tileSize: 256, .tileCoordinateSystem: NSNumber(value: rows.rawValue)])
+        style.addSource(source); style.insertLayer(MLNRasterStyleLayer(identifier: id, source: source), below: above)
+      case "raster":
+        guard let file else { continue }
+        let source = MLNRasterTileSource(identifier: id, configurationURL: file, tileSize: 256)
+        style.addSource(source); style.insertLayer(MLNRasterStyleLayer(identifier: id, source: source), below: above)
+      case "vector":
+        guard let file else { continue }
+        let source = MLNVectorTileSource(identifier: id, configurationURL: file); style.addSource(source)
+        for name in tiles["names"].array.compactMap(\.string) { for l in Self.plain("\(id):\(name)", source, name) { style.insertLayer(l, below: above) } }
+      default: break
+      }
+    }
+  }
+  /// How shapes look that come without a style: areas, lines and points in one color.
+  private static func plain(_ id: String, _ source: MLNSource, _ name: String) -> [MLNVectorStyleLayer] {
+    let color = NSExpression(forConstantValue: UIColor(red: 0.42, green: 0.18, blue: 0.64, alpha: 1))
+    let area = MLNFillStyleLayer(identifier: id + ":area", source: source), line = MLNLineStyleLayer(identifier: id + ":line", source: source), point = MLNCircleStyleLayer(identifier: id + ":point", source: source)
+    area.fillColor = color; area.fillOpacity = NSExpression(forConstantValue: 0.15); area.predicate = NSPredicate(format: "$geometryType == 'Polygon'")
+    line.lineColor = color; line.lineWidth = NSExpression(forConstantValue: 2); line.predicate = NSPredicate(format: "$geometryType != 'Point'")
+    point.circleColor = color; point.circleRadius = NSExpression(forConstantValue: 4); point.predicate = NSPredicate(format: "$geometryType == 'Point'")
+    for l in [area, line, point] { l.sourceLayerIdentifier = name }
+    return [area, line, point]
   }
   private func highlight() {
     let id = own["chosen"].string ?? ""
@@ -124,7 +160,7 @@ import SwiftUI
   func mapView(_ mapView: MLNMapView, regionIsChangingWith reason: MLNCameraChangeReason) { moved(!reason.isDisjoint(with: Self.gestures), true) }
   func mapView(_ mapView: MLNMapView, regionDidChangeWith reason: MLNCameraChangeReason, animated: Bool) { moved(!reason.isDisjoint(with: Self.gestures), false) }
   func mapViewDidBecomeIdle(_ mapView: MLNMapView) { idle() }
-  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showLayers(); drawOwn(); highlight(); drawEdge(); drawTrail(); drawMark() }
+  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showLayers(); drawAdded(); drawOwn(); highlight(); drawEdge(); drawTrail(); drawMark() }
   func mapView(_ mapView: MLNMapView, didUpdate userLocation: MLNUserLocation?) { if let l = userLocation?.location { located(l) } }
   func mapView(_ mapView: MLNMapView, didChange mode: MLNUserTrackingMode, animated: Bool) { if mode == .none { letGo() } }
   func mapView(_ mapView: MLNMapView, tileDidTriggerAction operation: MLNTileOperation, x: Int, y: Int, z: Int, wrap: Int, overscaledZ: Int, sourceID: String) {

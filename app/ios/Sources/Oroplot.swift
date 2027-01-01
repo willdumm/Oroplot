@@ -50,10 +50,10 @@ import SwiftUI
       }
       path.start(queue: .main)
     }
-    settings = screen("settings", areas.settingsScreen())
     if map == nil { map = newMap(at: lastPlace) } else { redrawMaps() }
     let named = try self.named ?? Maps(folder: URL.applicationSupportDirectory.appending(path: "maps").path)
     self.named = named
+    settings = screen("settings", areas.settingsScreen(maps: named))
     if let map { mapScreen = screen(for: map, areas, named) }
     lookAround()
     downloads?.sync()
@@ -135,6 +135,7 @@ import SwiftUI
       lookAround()
     case "fetch": downloads?.sync()
     case "map": server?.forgetAbsent(); redrawMaps()
+    case "look": lookAround()
     case "keep": UserDefaults.standard.set(e["state"].text, forKey: "kept-\(e["screen"].string ?? "")")
     case "ask_position": (s.canvas("MapView") as? MapCanvas)?.askForPosition()
     case "record": recorder.on = e["on"].truthy
