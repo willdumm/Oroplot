@@ -11,6 +11,7 @@ mod store;
 mod time;
 mod xml;
 
+pub(crate) use exchange::file_name;
 pub use exchange::{read, Format};
 pub use record::{Fix, Phase, Recorded, Recording};
 pub use store::{Brief, Maps, Shelf};
@@ -193,7 +194,7 @@ fn climb(part: &[Point]) -> Option<f64> {
     Some(up)
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     // The standard library's keys for hash maps are random.
     engine::oriented_photo::id_text(RandomState::new().build_hasher().finish())
 }

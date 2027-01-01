@@ -4,10 +4,12 @@ use app_core::areas::*;
 use app_core::maps::{Format, Maps};
 use app_core::screens::*;
 use common::*;
+use engine::folder::{pack, unpack, write_json};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
+use terrain::TileId;
 
 /// Sends an event and does the slow work it asks for. Returns the last view and all effects.
 fn send(screen: &mut dyn Screen, event: Value) -> (Value, Vec<Value>) {
@@ -282,7 +284,7 @@ fn a_file_is_imported_sorted_and_given_away() {
     let (_, effects) = send(&mut map, json!({"name": "export", "id": Format::Gpx}));
     assert_eq!(effects[0]["do"], "give");
     assert!(effects[0]["path"].as_str().unwrap().ends_with("Round.gpx"), "{effects:?}");
-    assert_eq!(send(&mut map, json!({"name": "given"})).0["sheet"], Value::Null);
+    assert_eq!(send(&mut map, json!({"name": "given", "went": true})).0["sheet"], Value::Null);
 
     // Deleting the track, then the whole map.
     send(&mut map, json!({"name": "discard"}));
@@ -453,4 +455,86 @@ fn routes_and_areas_are_drawn() {
     send(&mut map, json!({"name": "close"}));
     let (view, _) = send(&mut map, json!({"name": "sure"}));
     assert_eq!((&view["sheet"], &view["drawing"], maps.shelf().items.len()), (&json!(null), &json!(null), 3), "only the drawing goes");
+}
+
+#[test]
+fn an_area_goes_to_another_phone() {
+    let (dir, other) = (temp("send"), temp("receive"));
+    let (net, areas) = open(&dir);
+    let survey = areas.planner().survey(&shape()).unwrap();
+    let layers = ["map", "terrain"].map(String::from).to_vec();
+    areas.start(&survey, Choice { id: "a1".into(), name: "Gulf: east".into(), level: "standard".into(), layers, saved: "2027-01-01".into() }).unwrap();
+    net.deliver(&areas, usize::MAX);
+    let mut mine = Settings::new(areas.clone());
+    let share = |mine: &mut Settings| {
+        send(mine, json!({"name": "open", "id": "a1"}));
+        send(mine, json!({"name": "share"}))
+    };
+    let (_, effects) = share(&mut mine);
+    let file = PathBuf::from(effects[0]["path"].as_str().unwrap());
+    assert_eq!((&effects[0]["do"], file.file_name().unwrap().to_str()), (&json!("give"), Some("Gulf- east.oroplotarea")));
+    // As iOS does, each time it is opened there.
+    let came = || {
+        let copy = temp("came").join("x.oroplotarea");
+        std::fs::copy(&file, &copy).unwrap();
+        copy
+    };
+
+    let (net, theirs) = open(&other);
+    let mut screen = Settings::new(theirs.clone());
+    let take = |screen: &mut Settings, file: &Path| send(screen, json!({"name": "file", "path": file, "called": "x"}));
+    let copy = came();
+    let (view, effects) = take(&mut screen, &copy);
+    assert_eq!((&view["sheet"], &view["area"]["name"], &view["receiving"]), (&json!("area"), &json!("Gulf: east"), &Value::Null));
+    assert_eq!(effects, [json!({"do": "map"})]);
+    assert!(!copy.exists(), "it isn't kept twice");
+    let id = theirs.list()[0].id.clone();
+    assert_ne!(id, "a1");
+    theirs.set_phone(phone(Network::None));
+    let asked = net.asked.load(Relaxed);
+    assert_eq!(theirs.tile("map", TileId::new(9, 256, 256)).unwrap().unwrap().to_vec(), tile("map", 9, 256, 256));
+    assert_eq!(net.asked.load(Relaxed), asked, "without the network");
+
+    // Again, also under another name: nothing is added.
+    theirs.rename(&id, "East").unwrap();
+    assert_eq!(take(&mut screen, &came()).0["area"]["name"], "East");
+    assert_eq!(open(&other).1.list().len(), 1);
+
+    // What can't be taken leaves nothing behind, and the word about it goes with the next touch.
+    let trouble = |screen: &mut Settings, file: &Path, key: &str| {
+        let (view, effects) = take(screen, file);
+        assert_eq!((&view["receiving"]["key"], view["areas"].as_array().unwrap().len(), effects.len()), (&json!(key), 1, 0));
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1, "{key}");
+    };
+    let half = came();
+    let bytes = std::fs::read(&half).unwrap();
+    std::fs::write(&half, &bytes[..bytes.len() / 2]).unwrap();
+    trouble(&mut screen, &half, "failed");
+    assert_eq!(send(&mut screen, json!({"name": "look"})).0["receiving"]["key"], "failed");
+    assert_eq!(send(&mut screen, json!({"name": "open", "id": id})).0["receiving"], Value::Null);
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let (folder, out) = (temp("changed").join("a"), temp("came").join("y.oroplotarea"));
+        unpack(&came(), &folder, Area::FILE, |_| Ok(())).unwrap();
+        let mut area: Value = serde_json::from_slice(&std::fs::read(folder.join(Area::FILE)).unwrap()).unwrap();
+        change(&mut area);
+        write_json(&folder.join(Area::FILE), &area).unwrap();
+        pack(&folder, Area::FILE, &out).unwrap();
+        out
+    };
+    trouble(&mut screen, &changed(&|a| *a = json!({"version": 2})), "newer");
+    trouble(&mut screen, &changed(&|a| a["layers"][0]["file"] = "../a1/basemap.pmtiles".into()), "failed");
+    trouble(&mut screen, &changed(&|a| a["layers"][0]["bytes"] = 5.into()), "failed");
+    trouble(&mut screen, &changed(&|a| a["shape"]["corners"] = json!([])), "failed");
+    theirs.set_phone(Phone { free: 10, ..phone(Network::None) });
+    trouble(&mut screen, &came(), "full");
+
+    // The file goes when the phone is done with it, and with a restart.
+    send(&mut mine, json!({"name": "given", "went": false}));
+    assert!(!file.exists() && !dir.join(".out").exists());
+    share(&mut mine);
+    assert!(file.exists());
+    assert_eq!((open(&dir).1.list().len(), file.exists()), (1, false));
+    areas.set_phone(Phone { free: 10, ..phone(Network::Wifi) });
+    let (view, effects) = share(&mut mine);
+    assert_eq!((&view["area"]["share"], effects.len()), (&json!("full"), 0));
 }

@@ -25,16 +25,16 @@ import UniformTypeIdentifiers
   private static let picked = Picked()
   /// A copy of a file that the user chooses.
   static func pick(done: @escaping (URL) -> Void) {
-    let types = ["oroplotmap", "gpx", "kml", "kmz", "geojson"].compactMap { UTType(filenameExtension: $0) } + [.json, .xml]
+    let types = ["oroplotmap", "oroplotarea", "gpx", "kml", "kmz", "geojson"].compactMap { UTType(filenameExtension: $0) } + [.json, .xml]
     let p = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
     picked.done = done; p.delegate = picked
     top?.present(p, animated: true)
   }
 
-  /// The share sheet; `done` if the file went somewhere.
-  static func give(_ file: URL, done: @escaping () -> Void) {
+  /// The share sheet; `done` says at its end whether the file went somewhere.
+  static func give(_ file: URL, done: @escaping (Bool) -> Void) {
     let a = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-    a.completionWithItemsHandler = { _, went, _, _ in if went { done() } }
+    a.completionWithItemsHandler = { _, went, _, _ in done(went) }
     top?.present(a, animated: true)
   }
 }

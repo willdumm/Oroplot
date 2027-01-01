@@ -33,7 +33,7 @@ pub struct Step {
     /// | `phone_settings` | show the app's page in the phone's settings |
     /// | `name` | ask for a name, at first `name`, and send it as `renamed`; an empty `id` is for something new |
     /// | `pick` | let the user choose a file to import, and send its `path` and name (`called`) as `file` |
-    /// | `give` | offer the file `path` to other apps and phones, and send `given` when it went |
+    /// | `give` | offer the file `path` to other apps and phones, and send `given` at the end, with `went` if it did |
     /// | `fit` | move the map so that it shows what is between the two `corners` |
     /// | `record` | send every position as `fix`, also in the background, or stop that if `on` is false |
     /// | `trail` | draw the recorded line: `all` its parts, or `add` a point to the last one |

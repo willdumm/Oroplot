@@ -285,7 +285,7 @@ asking on import whether it becomes a new map or goes into the selected one. Bui
 |---|---|
 | A named map | `.oroplotmap`, one file with everything in it, names and colors included ([map-format.md](map-format.md)); opening it on the other phone adds the map |
 | A track, route, point or area | GPX, KML or GeoJSON |
-| A saved area | Its folder as one file, with the manifest, so the other phone checks and uses it without downloading |
+| A saved area | `.oroplotarea`: its folder as a zip, with `area.json` and the PMTiles files as they are. The other phone checks that all of it came, gives it an ID of its own, and uses it without downloading. Built 2027-01-01: `app_core::areas`, `exchange.rs` |
 | An oriented photo | `.orientedphoto` ([oriented-photo-format.md](oriented-photo-format.md)) |
 | A georeferenced map | The original image with its pairs, in one file; format to be chosen, after the oriented photo's example |
 
@@ -481,7 +481,7 @@ component, screen, type or helper, look for one to extend.
 Phase 1 was finished on 2026-12-31. `.github/workflows/android.yml` compiles the core for Android on every change to it.
 
 Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (built, to be tried on a phone); named maps with import and export (built, to be tried on a phone); recording a track, saving and
-drawing places and routes, search (built, not yet run on a phone); sharing areas between phones.
+drawing places and routes, search, sharing areas between phones (built, not yet run on a phone).
 
 Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase
 1, because published files can't be changed afterwards. Compile the core for Android in CI from phase 1, so that it never

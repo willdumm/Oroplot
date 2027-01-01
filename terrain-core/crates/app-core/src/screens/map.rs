@@ -114,7 +114,7 @@ enum Event {
     Export { id: Format },
     /// The file to give away is written, if that worked.
     Exported { path: Option<String> },
-    Given,
+    Given { went: bool },
     Rename,
     Renamed { id: String, to: String },
     Delete,
@@ -800,7 +800,7 @@ impl MapScreen {
                 })));
             }
             Event::Exported { path } => effects.push(json!({"do": "give", "path": path.ok_or("the file couldn't be written")?})),
-            Event::Given if s.sheet == Sheet::Share => s.sheet = Sheet::None,
+            Event::Given { went: true } if s.sheet == Sheet::Share => s.sheet = Sheet::None,
             Event::Rename => {
                 let item = s.item.as_ref().and_then(|id| self.maps.shelf().items.into_iter().find(|i| i.id == *id));
                 let (id, name) = item.map_or((shown.id, shown.name), |i| (i.id, i.name));

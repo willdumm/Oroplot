@@ -2,6 +2,7 @@
  "title": "Adding your own layer",
  "expect": {
   "notice": null,
+  "receiving": null,
   "used": 131000000,
   "free": 21000000000,
   "areas": [

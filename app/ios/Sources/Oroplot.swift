@@ -145,17 +145,20 @@ import SwiftUI
       let id = e["id"].string ?? ""
       Dialogs.name(s.text(id.isEmpty ? "maps.new" : "common.rename"), e["name"].string ?? "", save: s.word("save"), cancel: s.word("cancel")) { s.dispatch("renamed", .obj(["id": .str(id), "to": .str($0)])) }
     case "pick": Dialogs.pick { [weak self] in self?.bring($0) }
-    case "give": Dialogs.give(URL(filePath: e["path"].string ?? "")) { s.dispatch("given") }
+    case "give": Dialogs.give(URL(filePath: e["path"].string ?? "")) { s.dispatch("given", .obj(["went": .bool($0)])) }
     default: break
     }
   }
-  /// Takes a file to import, chosen here or sent by another app. It is ours: a copy that iOS made.
+  /// Takes a file to import, chosen here or sent by another app or phone: an area for the settings, all else for the map.
+  /// It is ours: a copy that iOS made.
   func bring(_ file: URL) {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), mine = folder.appending(path: file.lastPathComponent)
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try? FileManager.default.moveItem(at: file, to: mine)
-    tab = .map
-    mapScreen?.dispatch("file", .obj(["path": .str(mine.path), "called": .str(file.lastPathComponent)]))
+    lookAround() // the space that is free now
+    let area = file.pathExtension.lowercased() == "oroplotarea"
+    tab = area ? .settings : .map
+    (area ? settings : mapScreen)?.dispatch("file", .obj(["path": .str(mine.path), "called": .str(file.lastPathComponent)]))
   }
   private func choose(_ id: String?) {
     guard let areas, let start = map?.centre else { return }

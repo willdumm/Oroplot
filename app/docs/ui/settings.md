@@ -21,5 +21,9 @@ Logic: `app_core::screens::Settings`. Layout: `ui/screens/settings.json`. The st
 | `failed` | less space than is still to come | Try again |
 
 - An area that is still downloading for the first time can be changed or deleted, not renamed or shared.
-- **Not built yet, and so not shown in the app:** own layers, units, permissions, about; "a newer map is available"; sharing an area; how many photos
+- **Sharing** writes the area into one file, `.oroplotarea`, and opens the phone's share sheet. The line below the button says when there isn't room for the file, which
+  is as large as the area. It is deleted when the share sheet closes.
+- **Receiving:** opening such a file, also one that came by AirDrop, adds the area at once, without a question, and then shows its sheet. A notice stands at the top
+  while it's read, and if it can't be taken: no room, a newer Oroplot, damaged. The same area isn't kept twice.
+- **Not built yet, and so not shown in the app:** own layers, units, permissions, about; "a newer map is available"; how many photos
   depend on an area; the small map beside each area.

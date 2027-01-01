@@ -63,6 +63,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: false # iOS gives us a copy
         UTExportedTypeDeclarations:
           - { UTTypeIdentifier: dev.dummthings.oroplot.map, UTTypeDescription: Oroplot map, UTTypeConformsTo: [public.data, public.content], UTTypeTagSpecification: { public.filename-extension: [oroplotmap] } }
+          - { UTTypeIdentifier: dev.dummthings.oroplot.area, UTTypeDescription: Oroplot area, UTTypeConformsTo: [public.data, public.content], UTTypeTagSpecification: { public.filename-extension: [oroplotarea] } }
         UTImportedTypeDeclarations:
           - { UTTypeIdentifier: com.topografix.gpx, UTTypeDescription: GPX, UTTypeConformsTo: [public.xml], UTTypeTagSpecification: { public.filename-extension: [gpx] } }
           - { UTTypeIdentifier: com.google.earth.kml, UTTypeDescription: KML, UTTypeConformsTo: [public.xml], UTTypeTagSpecification: { public.filename-extension: [kml] } }
@@ -70,6 +71,7 @@ targets:
           - { UTTypeIdentifier: public.geojson, UTTypeDescription: GeoJSON, UTTypeConformsTo: [public.json], UTTypeTagSpecification: { public.filename-extension: [geojson] } }
         CFBundleDocumentTypes:
           - { CFBundleTypeName: Oroplot map, CFBundleTypeRole: Editor, LSHandlerRank: Owner, LSItemContentTypes: [dev.dummthings.oroplot.map] }
+          - { CFBundleTypeName: Oroplot area, CFBundleTypeRole: Viewer, LSHandlerRank: Owner, LSItemContentTypes: [dev.dummthings.oroplot.area] }
           - { CFBundleTypeName: Tracks and places, CFBundleTypeRole: Viewer, LSHandlerRank: Alternate, LSItemContentTypes: [com.topografix.gpx, com.google.earth.kml, com.google.earth.kmz, public.geojson] }
   TerrapicUITests:
     type: bundle.ui-testing

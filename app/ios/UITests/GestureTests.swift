@@ -175,7 +175,7 @@ import XCTest
 
     more.tap(); let share = app.buttons["m_share"]; XCTAssert(share.waitForExistence(timeout: 5)); share.tap()
     let gpx = app.buttons.matching(identifier: "format").element(boundBy: 1); XCTAssert(gpx.waitForExistence(timeout: 5)); sleep(1); shot(app, "share map"); gpx.tap()
-    let sheet = app.otherElements["ActivityListView"]; _ = sheet.waitForExistence(timeout: 10); sleep(2); shot(app, "share sheet"); XCTAssert(sheet.exists, "no share sheet")
+    shared(app, "share sheet")
 
     app.launchEnvironment["TERRAPIC_GPX"] = nil
     for title in ["Winter ideas", "North loop"] {
@@ -232,9 +232,13 @@ import XCTest
     let row = app.buttons.matching(NSPredicate(format: "identifier == 'area' AND NOT label BEGINSWITH 'Kodiak'")).firstMatch; XCTAssert(row.waitForExistence(timeout: 15)); shot(app, "downloading")
     let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in row.label.contains("saved") }, object: nil)
     XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 180), .completed, row.label); shot(app, "saved")
-    row.tap(); shot(app, "area sheet"); app.buttons["a_delete"].tap()
+    row.tap(); let give = app.buttons["a_share"]; XCTAssert(give.waitForExistence(timeout: 5)); sleep(1); shot(app, "area sheet"); give.tap()
+    shared(app, "share area"); app.buttons["Close"].firstMatch.tap(); wait(app.buttons["a_delete"], "isHittable == true"); app.buttons["a_delete"].tap()
     let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); shot(app, "delete"); XCTAssert(sure.exists, "the question closed by itself"); sure.tap()
     XCTAssert(row.waitForNonExistence(timeout: 10)); shot(app, "empty")
+  }
+  private func shared(_ app: XCUIApplication, _ name: String) {
+    let sheet = app.otherElements["ActivityListView"]; _ = sheet.waitForExistence(timeout: 10); sleep(2); shot(app, name); XCTAssert(sheet.exists, "no share sheet")
   }
   private func trials() -> XCUIApplication { let app = XCUIApplication(); app.launch(); app.tabBars.buttons["Pictures"].tap(); return app }
   private func shot(_ app: XCUIApplication, _ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }

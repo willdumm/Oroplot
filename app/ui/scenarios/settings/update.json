@@ -3,6 +3,7 @@
  "note": "Not built yet.",
  "expect": {
   "notice": null,
+  "receiving": null,
   "used": 131000000,
   "free": 21000000000,
   "areas": [

@@ -29,16 +29,21 @@ impl Format {
 
     /// The map's name as a file name.
     pub fn file_name(self, name: &str) -> String {
-        let safe: String = name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).take(80).collect();
-        let safe = safe.trim_matches(['.', ' ']);
         let end = match self {
             Self::Map => "oroplotmap",
             Self::Gpx => "gpx",
             Self::Kml => "kml",
             Self::Geojson => "geojson",
         };
-        format!("{}.{end}", if safe.is_empty() { "map" } else { safe })
+        file_name(name, end)
     }
+}
+
+/// A name that the user gave, as a file name that every system takes.
+pub(crate) fn file_name(name: &str, end: &str) -> String {
+    let safe: String = name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).take(80).collect();
+    let safe = safe.trim_matches(['.', ' ']);
+    format!("{}.{end}", if safe.is_empty() { "map" } else { safe })
 }
 
 /// Reads GPX, KML, KMZ, GeoJSON or a map of ours, by what is in the file. `name` is the file's, for what has none.

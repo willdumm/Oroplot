@@ -1,8 +1,105 @@
 {
  "title": "One saved area",
- "note": "Sharing comes later in the app.",
+ "given": {
+  "state": {
+   "sheet": "area",
+   "chosen": "rainier"
+  },
+  "saved": [
+   {
+    "version": 1,
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "shape": {
+     "corners": [
+      [
+       -122,
+       46.6
+      ],
+      [
+       -121.5,
+       46.6
+      ],
+      [
+       -121.5,
+       47
+      ],
+      [
+       -122,
+       47
+      ]
+     ],
+     "rect": true
+    },
+    "level": "standard",
+    "saved": "2026-12-28",
+    "layers": [
+     {
+      "id": "map",
+      "file": "m",
+      "bytes": 21000000,
+      "attribution": ""
+     },
+     {
+      "id": "terrain",
+      "file": "t",
+      "bytes": 37000000,
+      "attribution": ""
+     }
+    ]
+   },
+   {
+    "version": 1,
+    "id": "adams",
+    "name": "Mount Adams",
+    "shape": {
+     "corners": [
+      [
+       -122,
+       46.6
+      ],
+      [
+       -121.5,
+       46.6
+      ],
+      [
+       -121.5,
+       47
+      ],
+      [
+       -122,
+       47
+      ]
+     ],
+     "rect": true
+    },
+    "level": "standard",
+    "saved": "2026-12-31",
+    "layers": [
+     {
+      "id": "map",
+      "file": "m",
+      "bytes": 21000000,
+      "attribution": ""
+     },
+     {
+      "id": "terrain",
+      "file": "t",
+      "bytes": 52000000,
+      "attribution": ""
+     }
+    ]
+   }
+  ],
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "notice": null,
+  "receiving": null,
   "used": 131000000,
   "free": 21000000000,
   "areas": [
@@ -47,7 +144,8 @@
    "level": "standard",
    "with": "basic",
    "can_rename": true,
-   "can_share": true
+   "can_share": true,
+   "share": "ready"
   }
  },
  "go": {

@@ -1,6 +1,7 @@
 //! All saved areas and downloads of the phone, and the tiles the map asks for.
 
 use super::download::stamp;
+use super::exchange::passing;
 use super::{Area, ByteRange, Choice, Download, Fetch, Mode, Planner, Progress, Stop, Survey};
 use crate::Res;
 use engine::folder::{at, write_json};
@@ -92,7 +93,7 @@ impl Recent {
 
 /// Each area is a folder in `folder`, named by its ID.
 pub struct Areas {
-    folder: PathBuf,
+    pub(super) folder: PathBuf,
     planner: Planner,
     phone: RwLock<Phone>,
     saved: RwLock<Vec<Saved>>,
@@ -107,6 +108,11 @@ impl Areas {
         let mut ids = Vec::new();
         for e in fs::read_dir(folder).map_err(at(folder))? {
             let name = e.map_err(at(folder))?.file_name().to_string_lossy().into_owned();
+            if passing(&name) {
+                // The app was closed while an area went or came.
+                let _ = fs::remove_dir_all(folder.join(&name));
+                continue;
+            }
             ids.push([".part", ".old"].iter().find_map(|end| name.strip_suffix(end)).unwrap_or(&name).to_string());
         }
         ids.sort();
@@ -269,7 +275,7 @@ impl Areas {
         fs::remove_dir_all(&folder).map_err(at(&folder))
     }
 
-    fn reopen(&self, id: &str) {
+    pub(super) fn reopen(&self, id: &str) {
         let now = Saved::open(&self.folder.join(id));
         let mut saved = self.saved.write().unwrap();
         saved.retain(|s| s.area.id != id);

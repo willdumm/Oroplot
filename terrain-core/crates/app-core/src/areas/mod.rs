@@ -11,6 +11,7 @@
 
 mod cover;
 mod download;
+mod exchange;
 mod fetch;
 mod plan;
 mod store;
@@ -18,6 +19,7 @@ mod store;
 pub use cover::{cover, Shape};
 pub(crate) use cover::TOO_LARGE;
 pub use download::{Download, Mode, Progress, Stop};
+pub use exchange::Trouble;
 pub use fetch::{side_by_side, Fetch, Fetched};
 pub use plan::{Choice, Planner, Survey};
 pub use store::{Areas, Due, Ground, Loading, Network, Phone};
@@ -96,4 +98,8 @@ pub struct SavedLayer {
 impl Area {
     pub const FILE: &'static str = "area.json";
     pub const VERSION: u32 = 1;
+
+    pub fn bytes(&self) -> u64 {
+        self.layers.iter().map(|l| l.bytes).sum()
+    }
 }

@@ -10,6 +10,7 @@
  },
  "expect": {
   "notice": null,
+  "receiving": null,
   "used": 0,
   "free": 21000000000,
   "areas": null,

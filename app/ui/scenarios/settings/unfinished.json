@@ -113,6 +113,7 @@
    "tone": "plain",
    "bytes": null
   },
+  "receiving": null,
   "used": 89000000,
   "free": 21000000000,
   "areas": [
@@ -157,7 +158,8 @@
    "level": "standard",
    "with": "basic",
    "can_rename": false,
-   "can_share": false
+   "can_share": false,
+   "share": "ready"
   }
  },
  "go": {
