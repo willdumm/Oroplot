@@ -1,0 +1,25 @@
+{
+ "layers": [
+  {
+   "id": "map",
+   "file": "basemap.pmtiles",
+   "attribution": "Protomaps © OpenStreetMap",
+   "zooms": [{"from": 0, "to": 8, "beyond_km": 150}, {"from": 9, "to": 14}],
+   "sources": [{"url": "https://tiledata.dummthings.dev/pmtiles/north-america-basemap.pmtiles", "from": 0, "to": 14}]
+  },
+  {
+   "id": "terrain",
+   "file": "dem.pmtiles",
+   "attribution": "Mapterhorn",
+   "levels": {"light": 12, "standard": 13, "fine": 14},
+   "zooms": [
+    {"from": 5, "to": 8, "beyond_km": 150}, {"from": 9, "to": 9, "beyond_km": 83}, {"from": 10, "to": 10, "beyond_km": 42},
+    {"from": 11, "to": 11, "beyond_km": 21}, {"from": 12, "to": 12, "beyond_km": 10}, {"from": 13, "to": 14}
+   ],
+   "sources": [
+    {"url": "https://download.mapterhorn.com/planet.pmtiles", "from": 0, "to": 12},
+    {"url": "https://download.mapterhorn.com/6-{x}-{y}.pmtiles", "from": 13, "to": 14, "per": 6}
+   ]
+  }
+ ]
+}

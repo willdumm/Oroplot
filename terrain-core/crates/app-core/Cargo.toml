@@ -1,0 +1,13 @@
+[package]
+name = "app-core"
+description = "What the phone apps share beyond the engine: saved areas, named maps, screen logic"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+engine = { workspace = true, features = ["files"] }
+pmtiles-sync.workspace = true
+terrain.workspace = true
+serde.workspace = true
+serde_json.workspace = true

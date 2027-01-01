@@ -1,6 +1,7 @@
 //! Thread-safe PMTiles reader.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -90,13 +91,8 @@ impl<R: ReadAt> Reader<R> {
         Ok(dir)
     }
 
-    /// Returns the tile bytes, decompressed if the tile compression is gzip,
-    /// or `Ok(None)` if the tile is absent.
-    pub fn get_tile(&self, z: u8, x: u32, y: u32) -> Result<Option<Vec<u8>>, Error> {
-        if z > 31 || u64::from(x) >= 1 << z || u64::from(y) >= 1 << z {
-            return Ok(None);
-        }
-        let id = zxy_to_tile_id(z, x, y);
+    /// Where the stored bytes of the tile `id` are in the archive, or `None` if it is absent.
+    pub fn locate(&self, id: u64) -> Result<Option<Range<u64>>, Error> {
         let mut dir = None::<Arc<Directory>>;
         for _ in 0..=MAX_DEPTH {
             let current = dir.as_deref().unwrap_or(&self.root);
@@ -105,19 +101,31 @@ impl<R: ReadAt> Reader<R> {
             };
             if e.run_length == 0 {
                 dir = Some(self.leaf(e.offset, e.length.into())?);
-            } else if id < e.tile_id + u64::from(e.run_length) {
-                let offset = self
-                    .header
-                    .tile_data_offset
-                    .checked_add(e.offset)
-                    .ok_or_else(|| corrupt("tile offset overflow"))?;
-                let data = Self::read_bytes(&self.source, offset, e.length.into())?;
-                return self.header.tile_compression.decompress(data).map(Some);
+            } else if id - e.tile_id < u64::from(e.run_length) {
+                let start = self.header.tile_data_offset.checked_add(e.offset);
+                let end = start.and_then(|s| s.checked_add(e.length.into()));
+                return match (start, end) {
+                    (Some(start), Some(end)) => Ok(Some(start..end)),
+                    _ => Err(corrupt("tile offset overflow")),
+                };
             } else {
                 return Ok(None);
             }
         }
         Err(corrupt("leaf directories nested too deeply"))
+    }
+
+    /// Returns the tile bytes, decompressed if the tile compression is gzip,
+    /// or `Ok(None)` if the tile is absent.
+    pub fn get_tile(&self, z: u8, x: u32, y: u32) -> Result<Option<Vec<u8>>, Error> {
+        if z > 31 || u64::from(x) >= 1 << z || u64::from(y) >= 1 << z {
+            return Ok(None);
+        }
+        let Some(at) = self.locate(zxy_to_tile_id(z, x, y))? else {
+            return Ok(None);
+        };
+        let data = Self::read_bytes(&self.source, at.start, at.end - at.start)?;
+        self.header.tile_compression.decompress(data).map(Some)
     }
 
     /// Returns the JSON metadata, decompressed.

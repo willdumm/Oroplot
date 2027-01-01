@@ -1,6 +1,8 @@
 //! The engine for native apps. The same operations and JSON as the web worker, plus a recorded
 //! benchmark that gives the same job to a laptop, a simulator and a phone.
 
+mod areas;
+
 use engine::oriented_photo::{id_text, OrientedPhoto};
 use engine::{photo_file, Core, SourceConfig};
 use serde::{Deserialize, Serialize};

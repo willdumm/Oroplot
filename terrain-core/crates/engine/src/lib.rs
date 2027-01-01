@@ -7,6 +7,8 @@
 //! The operations and their JSON are described in `web/PROTOCOL.md`.
 
 mod clip;
+#[cfg(feature = "files")]
+pub mod folder;
 mod lens;
 mod ops;
 pub mod oriented_photo;

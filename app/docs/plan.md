@@ -48,7 +48,7 @@ points on the ground. The user's own data is organized in named maps (section 5b
  -------+-----------------------------------+-----------------------------+------------
    ffi (UniFFI)                                                      monoplot-wasm
  --------------------------------------------------------------------------------------
-   app-core    screen logic, projects, regions, outbox            (new)
+   app-core    saved areas (done); screen logic, named maps, outbox
    engine      ops: solve, render, project, unproject, clip, pair (done 2026-12-31)
    georef      transforms, residuals, warping, format import      (new)
    tiles       contours, slope shading, warped overlays, server   (new)
@@ -230,11 +230,17 @@ rather than fitting to a false horizon.
 - The app cuts any shape itself with range requests, as `pmtiles extract` does. That
   avoids a server job and a fixed list of regions. By default the shape is a rectangle, north up, that the user can resize; it can
   also be a polygon the user draws (asked for 2026-12-31). [`pmtiles extract`](https://docs.protomaps.com/pmtiles/cli) takes such a polygon as GeoJSON with `--region`;
-  our own cutter in `pmtiles-sync` has to be given the same. Tiles are whole, so the saved part reaches a little beyond the shape.
+  our own takes the corners (below). Tiles are whole, so the saved part reaches a little beyond the shape.
   The horizon tiles in the table above are added around either shape.
 - Decided 2026-12-31 (user): PMTiles files, not MapLibre's built-in offline database. That asks for every tile
   separately; ranges need about 100 requests instead of 2,921 for 50 km of Kodiak ([trials.md](trials.md), A). MapLibre's
   offline packs don't work with PMTiles sources anyway, and the engine reads the same terrain file.
+- **Built 2026-12-31:** `app-core::areas`. It finds the tiles of a shape in the archives' indexes, gives the size of every choice, plans the ranges, and writes
+  the files in any order, also after the app was closed. The phone only fetches ranges. What may be downloaded and from where is in `app/map/layers.json`.
+  `cargo run --release -p app-core --example save_area` does the same on a computer. From the real servers, at standard detail: a 50 km square of Kodiak, 17 requests
+  for the sizes and 72 for 69 MB; a five-sided shape at Rainier, 18 and 66 for 39 MB.
+- **The map comes from our copy of Protomaps for North America** (18 GB, zooms 0-14), the one Wingbeat uses. Elsewhere there is terrain and no map until a
+  planet copy is hosted.
 - Satellite and topo layers in the web demo (Esri, OpenTopoMap) aren't assumed to allow
   offline copies, so they can't be downloaded. Aerial imagery that may be copied is a later extra; the user plans to add it.
 
@@ -467,7 +473,10 @@ component, screen, type or helper, look for one to extend.
 | **5. Publishing** | Accounts, outbox, public pages, Explore, moderation | First public TestFlight, then the App Store |
 | **6. Android** | Compose shell on the same contract | All scenarios render and the same flows pass |
 
-Phase 1's work is done as of 2026-12-31: engine split, file format, screens. Left from it: compiling the core for Android in CI.
+Phase 1 was finished on 2026-12-31. `.github/workflows/android.yml` compiles the core for Android on every change to it.
+
+Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them; named maps with import and export; the map screen's
+other sheets, recording a track; sharing between phones.
 
 Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase
 1, because published files can't be changed afterwards. Compile the core for Android in CI from phase 1, so that it never

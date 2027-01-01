@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fetches what the map needs and git doesn't hold:
-#   Region/     the trial region's files, made by app/tools/make-region.mjs and kept in the release region-kodiak-1
+#   Region/     the trial region's files, kept in the release region-kodiak-1
 #   Frameworks/ MapLibre, without Xcode's package manager, whose download of it hung on the cloud Mac
 set -eu
 cd "$(dirname "$0")"

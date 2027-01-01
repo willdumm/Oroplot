@@ -19,7 +19,7 @@ Terrain is nearly all of it, so the detail choice on the download screen is real
 basemap file used (Protomaps, North America) stops at z14.
 
 The trial app's "Offline map" screen (`trial-4`) shows 50 km of Kodiak: 67.2 MB of terrain and 1.7 MB of basemap,
-made by `app/tools/make-region.mjs`. MapLibre 7.2.0 reads both files, the fonts and the icons straight from the app.
+made by a script that `save_area` has since replaced (`plan.md`, section 5). MapLibre 7.2.0 reads both files, the fonts and the icons straight from the app.
 The `tiles` crate makes contours and slope shading from the same terrain and serves them on localhost.
 
 Its Check button visits eight places, on the iPhone 17 simulator (2026-12-31):

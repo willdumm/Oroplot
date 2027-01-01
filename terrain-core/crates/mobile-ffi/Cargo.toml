@@ -1,6 +1,6 @@
 [package]
 name = "mobile-ffi"
-description = "The monoplotting engine for Swift and Kotlin, through UniFFI (phase 0 trial)"
+description = "The monoplotting engine for Swift and Kotlin, through UniFFI"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -9,6 +9,7 @@ version.workspace = true
 crate-type = ["staticlib", "cdylib", "lib"]
 
 [dependencies]
+app-core.workspace = true
 engine = { workspace = true, features = ["geoid", "files"] }
 terrain.workspace = true
 tiles.workspace = true

@@ -3,6 +3,7 @@
 //! Supports `none` and `gzip` compression; other codecs yield
 //! [`Error::UnsupportedCompression`].
 
+mod cut;
 mod dir;
 mod reader;
 mod source;
@@ -11,8 +12,9 @@ mod writer;
 
 use std::io::Read;
 
+pub use cut::{cut, Cut, Fetch, Piece, Stored};
 pub use reader::Reader;
-pub use source::{MemSource, ReadAt};
+pub use source::{MemSource, ReadAt, Sparse};
 pub use tileid::{tile_id_to_zxy, zxy_to_tile_id};
 pub use writer::{write_archive, WriterOptions};
 
@@ -108,6 +110,13 @@ pub enum TileType {
     Jpeg,
     Webp,
     Avif,
+}
+
+impl Error {
+    /// A [`Sparse`] source lacks the bytes; it knows which.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
 }
 
 impl TileType {
