@@ -68,9 +68,9 @@ import UIKit
   }
   /// Moves the map so that it shows what is between these two corners.
   func fit(_ corners: J) {
-    let side = bounds.width * 0.12, end = bounds.height * 0.1
-    // below the buttons, with room for a name under the lowest place
-    ground.show(corners.array.map(\.coordinate), around: UIEdgeInsets(top: max(end, 72), left: side, bottom: max(end, 36), right: side), animated: true)
+    let side = bounds.width * 0.12, most = bounds.height * 0.3 // for a low map, above a panel
+    // Below the buttons, with room for a name under the lowest place. The map may still lose some height to a notice, half of it at each end.
+    ground.show(corners.array.map(\.coordinate), around: UIEdgeInsets(top: min(most, 100), left: side, bottom: min(most, 64), right: side), animated: true)
   }
   /// The recorded line: all of it, or one more point.
   func trail(_ e: J) {
