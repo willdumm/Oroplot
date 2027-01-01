@@ -460,7 +460,13 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
-
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -474,6 +480,22 @@ fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
     }
 
     public static func write(_ value: UInt8, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt16: FfiConverterPrimitive {
+    typealias FfiType = UInt16
+    typealias SwiftType = UInt16
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt16 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
         writeInt(&buf, lower(value))
     }
 }
@@ -618,31 +640,40 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 
 
 /**
- * See [`areas::Download`]. Nothing can be done with it after `finish` or `cancel`.
+ * All saved areas and downloads: [`areas::Areas`]. Opening and taking parts may take a while.
  */
-public protocol AreaDownloadProtocol: AnyObject, Sendable {
-    
-    func cancel() throws 
+public protocol AreasProtocol: AnyObject, Sendable {
     
     /**
-     * `area.json` of the finished area.
+     * The logic for choosing a new area, or for changing the one with this `id`.
      */
-    func finish() throws  -> String
+    func areaScreen(id: String?)  -> Screen
     
     /**
-     * Writes the fetched part `id` from `file`, which the system's background download made.
+     * What should be on its way now: start what is missing, cancel the rest.
      */
-    func giveFile(id: UInt32, file: String) throws 
+    func due()  -> [DuePart]
     
-    func progress() throws  -> AreaProgress
+    /**
+     * Call at the start and when one of these changes; `today` is `2027-01-01`.
+     */
+    func setPhone(network: Signal, free: UInt64, today: String) 
     
-    func wants() throws  -> [WantedRange]
+    /**
+     * The logic of the settings screen.
+     */
+    func settingsScreen()  -> Screen
+    
+    /**
+     * Takes the answer to a part. True when its area is finished, so that the map must be drawn again.
+     */
+    func take(key: String, status: UInt16, etag: String?, file: String)  -> Bool
     
 }
 /**
- * See [`areas::Download`]. Nothing can be done with it after `finish` or `cancel`.
+ * All saved areas and downloads: [`areas::Areas`]. Opening and taking parts may take a while.
  */
-open class AreaDownload: AreaDownloadProtocol, @unchecked Sendable {
+open class Areas: AreasProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
 
     /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
@@ -679,192 +710,19 @@ open class AreaDownload: AreaDownloadProtocol, @unchecked Sendable {
     @_documentation(visibility: private)
 #endif
     public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_mobile_ffi_fn_clone_areadownload(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_mobile_ffi_fn_free_areadownload(handle, $0) }
-    }
-
-    
-
-    
-open func cancel()throws   {try rustCallWithError(FfiConverterTypeEngineError_lift) {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areadownload_cancel(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * `area.json` of the finished area.
-     */
-open func finish()throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areadownload_finish(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Writes the fetched part `id` from `file`, which the system's background download made.
-     */
-open func giveFile(id: UInt32, file: String)throws   {try rustCallWithError(FfiConverterTypeEngineError_lift) {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areadownload_give_file(
-            self.uniffiCloneHandle(),
-        FfiConverterUInt32.lower(id),
-        FfiConverterString.lower(file),uniffiCallStatus
-    )
-}
-}
-    
-open func progress()throws  -> AreaProgress  {
-    return try  FfiConverterTypeAreaProgress_lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areadownload_progress(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func wants()throws  -> [WantedRange]  {
-    return try  FfiConverterSequenceTypeWantedRange.lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areadownload_wants(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-
-    
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAreaDownload: FfiConverter {
-    typealias FfiType = UInt64
-    typealias SwiftType = AreaDownload
-
-    public static func lift(_ handle: UInt64) throws -> AreaDownload {
-        return AreaDownload(unsafeFromHandle: handle)
-    }
-
-    public static func lower(_ value: AreaDownload) -> UInt64 {
-        return value.uniffiCloneHandle()
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AreaDownload {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: AreaDownload, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaDownload_lift(_ handle: UInt64) throws -> AreaDownload {
-    return try FfiConverterTypeAreaDownload.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaDownload_lower(_ value: AreaDownload) -> UInt64 {
-    return FfiConverterTypeAreaDownload.lower(value)
-}
-
-
-
-
-
-
-/**
- * See [`areas::Planner`]. Calls may take a while; keep them off the main thread.
- */
-public protocol AreaPlannerProtocol: AnyObject, Sendable {
-    
-    /**
-     * The server has no such file (404).
-     */
-    func absent(url: String) 
-    
-    /**
-     * The answer to a part of `need`, with the version the server named.
-     */
-    func give(to: WantedRange, bytes: Data, etag: String?) throws 
-    
-    func survey(shapeJson: String) throws  -> AreaAnswer
-    
-}
-/**
- * See [`areas::Planner`]. Calls may take a while; keep them off the main thread.
- */
-open class AreaPlanner: AreaPlannerProtocol, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_mobile_ffi_fn_clone_areaplanner(self.handle, $0) }
+        return try! rustCall { uniffi_mobile_ffi_fn_clone_areas(self.handle, $0) }
     }
     /**
      * `layers` is the text of `app/map/layers.json`.
      */
-public convenience init(layers: String)throws  {
+public convenience init(folder: String, layers: String, fetcher: Fetcher)throws  {
     let handle =
         try rustCallWithError(FfiConverterTypeEngineError_lift) {
         uniffiCallStatus in
-    uniffi_mobile_ffi_fn_constructor_areaplanner_new(
-        FfiConverterString.lower(layers),uniffiCallStatus
+    uniffi_mobile_ffi_fn_constructor_areas_new(
+        FfiConverterString.lower(folder),
+        FfiConverterString.lower(layers),
+        FfiConverterTypeFetcher_lower(fetcher),uniffiCallStatus
     )
 }
     self.init(unsafeFromHandle: handle)
@@ -876,44 +734,75 @@ public convenience init(layers: String)throws  {
             return
         }
 
-        try! rustCall { uniffi_mobile_ffi_fn_free_areaplanner(handle, $0) }
+        try! rustCall { uniffi_mobile_ffi_fn_free_areas(handle, $0) }
     }
 
     
 
     
     /**
-     * The server has no such file (404).
+     * The logic for choosing a new area, or for changing the one with this `id`.
      */
-open func absent(url: String)  {try! rustCall() {
+open func areaScreen(id: String?) -> Screen  {
+    return try!  FfiConverterTypeScreen_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areaplanner_absent(
+    uniffi_mobile_ffi_fn_method_areas_area_screen(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(url),uniffiCallStatus
+        FfiConverterOptionString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What should be on its way now: start what is missing, cancel the rest.
+     */
+open func due() -> [DuePart]  {
+    return try!  FfiConverterSequenceTypeDuePart.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_areas_due(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Call at the start and when one of these changes; `today` is `2027-01-01`.
+     */
+open func setPhone(network: Signal, free: UInt64, today: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_areas_set_phone(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSignal_lower(network),
+        FfiConverterUInt64.lower(free),
+        FfiConverterString.lower(today),uniffiCallStatus
     )
 }
 }
     
     /**
-     * The answer to a part of `need`, with the version the server named.
+     * The logic of the settings screen.
      */
-open func give(to: WantedRange, bytes: Data, etag: String?)throws   {try rustCallWithError(FfiConverterTypeEngineError_lift) {
+open func settingsScreen() -> Screen  {
+    return try!  FfiConverterTypeScreen_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areaplanner_give(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeWantedRange_lower(to),
-        FfiConverterData.lower(bytes),
-        FfiConverterOptionString.lower(etag),uniffiCallStatus
+    uniffi_mobile_ffi_fn_method_areas_settings_screen(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
-}
+})
 }
     
-open func survey(shapeJson: String)throws  -> AreaAnswer  {
-    return try  FfiConverterTypeAreaAnswer_lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    /**
+     * Takes the answer to a part. True when its area is finished, so that the map must be drawn again.
+     */
+open func take(key: String, status: UInt16, etag: String?, file: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areaplanner_survey(
+    uniffi_mobile_ffi_fn_method_areas_take(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(shapeJson),uniffiCallStatus
+        FfiConverterString.lower(key),
+        FfiConverterUInt16.lower(status),
+        FfiConverterOptionString.lower(etag),
+        FfiConverterString.lower(file),uniffiCallStatus
     )
 })
 }
@@ -926,24 +815,24 @@ open func survey(shapeJson: String)throws  -> AreaAnswer  {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeAreaPlanner: FfiConverter {
+public struct FfiConverterTypeAreas: FfiConverter {
     typealias FfiType = UInt64
-    typealias SwiftType = AreaPlanner
+    typealias SwiftType = Areas
 
-    public static func lift(_ handle: UInt64) throws -> AreaPlanner {
-        return AreaPlanner(unsafeFromHandle: handle)
+    public static func lift(_ handle: UInt64) throws -> Areas {
+        return Areas(unsafeFromHandle: handle)
     }
 
-    public static func lower(_ value: AreaPlanner) -> UInt64 {
+    public static func lower(_ value: Areas) -> UInt64 {
         return value.uniffiCloneHandle()
     }
 
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AreaPlanner {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Areas {
         let handle: UInt64 = try readInt(&buf)
         return try lift(handle)
     }
 
-    public static func write(_ value: AreaPlanner, into buf: inout [UInt8]) {
+    public static func write(_ value: Areas, into buf: inout [UInt8]) {
         writeInt(&buf, lower(value))
     }
 }
@@ -952,165 +841,15 @@ public struct FfiConverterTypeAreaPlanner: FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAreaPlanner_lift(_ handle: UInt64) throws -> AreaPlanner {
-    return try FfiConverterTypeAreaPlanner.lift(handle)
+public func FfiConverterTypeAreas_lift(_ handle: UInt64) throws -> Areas {
+    return try FfiConverterTypeAreas.lift(handle)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAreaPlanner_lower(_ value: AreaPlanner) -> UInt64 {
-    return FfiConverterTypeAreaPlanner.lower(value)
-}
-
-
-
-
-
-
-/**
- * See [`areas::Survey`].
- */
-public protocol AreaSurveyProtocol: AnyObject, Sendable {
-    
-    /**
-     * Size of one layer at a level of detail.
-     */
-    func bytes(layer: String, level: String)  -> UInt64
-    
-    /**
-     * Starts the download into `folder`, in place of an unfinished one.
-     */
-    func download(folder: String, choice: AreaChoice) throws  -> AreaDownload
-    
-}
-/**
- * See [`areas::Survey`].
- */
-open class AreaSurvey: AreaSurveyProtocol, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_mobile_ffi_fn_clone_areasurvey(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_mobile_ffi_fn_free_areasurvey(handle, $0) }
-    }
-
-    
-
-    
-    /**
-     * Size of one layer at a level of detail.
-     */
-open func bytes(layer: String, level: String) -> UInt64  {
-    return try!  FfiConverterUInt64.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areasurvey_bytes(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(layer),
-        FfiConverterString.lower(level),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Starts the download into `folder`, in place of an unfinished one.
-     */
-open func download(folder: String, choice: AreaChoice)throws  -> AreaDownload  {
-    return try  FfiConverterTypeAreaDownload_lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_method_areasurvey_download(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(folder),
-        FfiConverterTypeAreaChoice_lower(choice),uniffiCallStatus
-    )
-})
-}
-    
-
-    
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAreaSurvey: FfiConverter {
-    typealias FfiType = UInt64
-    typealias SwiftType = AreaSurvey
-
-    public static func lift(_ handle: UInt64) throws -> AreaSurvey {
-        return AreaSurvey(unsafeFromHandle: handle)
-    }
-
-    public static func lower(_ value: AreaSurvey) -> UInt64 {
-        return value.uniffiCloneHandle()
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AreaSurvey {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: AreaSurvey, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaSurvey_lift(_ handle: UInt64) throws -> AreaSurvey {
-    return try FfiConverterTypeAreaSurvey.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaSurvey_lower(_ value: AreaSurvey) -> UInt64 {
-    return FfiConverterTypeAreaSurvey.lower(value)
+public func FfiConverterTypeAreas_lower(_ value: Areas) -> UInt64 {
+    return FfiConverterTypeAreas.lower(value)
 }
 
 
@@ -1307,11 +1046,357 @@ public func FfiConverterTypeEngine_lower(_ value: Engine) -> UInt64 {
 
 
 /**
- * Contours and slope shading for the map, on an address only this app knows. See `tiles::server`.
+ * Fetches a small part of an online file, and waits for it. Called from several threads at once, never the main one.
+ */
+public protocol Fetcher: AnyObject, Sendable {
+    
+    func fetch(url: String, offset: UInt64, length: UInt64)  -> Reply
+    
+}
+/**
+ * Fetches a small part of an online file, and waits for it. Called from several threads at once, never the main one.
+ */
+open class FetcherImpl: Fetcher, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mobile_ffi_fn_clone_fetcher(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mobile_ffi_fn_free_fetcher(handle, $0) }
+    }
+
+    
+
+    
+open func fetch(url: String, offset: UInt64, length: UInt64) -> Reply  {
+    return try!  FfiConverterTypeReply_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_fetcher_fetch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(url),
+        FfiConverterUInt64.lower(offset),
+        FfiConverterUInt64.lower(length),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceFetcher {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceFetcher = UniffiVTableCallbackInterfaceFetcher(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeFetcher.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface Fetcher: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeFetcher.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface Fetcher: handle missing in uniffiClone")
+            }
+        },
+        fetch: { (
+            uniffiHandle: UInt64,
+            url: RustBuffer,
+            offset: UInt64,
+            length: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Reply in
+                guard let uniffiObj = try? FfiConverterTypeFetcher.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.fetch(
+                     url: try FfiConverterString.lift(url),
+                     offset: try FfiConverterUInt64.lift(offset),
+                     length: try FfiConverterUInt64.lift(length)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeReply_lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceFetcher> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceFetcher>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitFetcher() {
+    uniffi_mobile_ffi_fn_init_callback_vtable_fetcher(UniffiCallbackInterfaceFetcher.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFetcher: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<Fetcher>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = Fetcher
+
+    public static func lift(_ handle: UInt64) throws -> Fetcher {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return FetcherImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: Fetcher) -> UInt64 {
+         if let rustImpl = value as? FetcherImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Fetcher {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: Fetcher, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFetcher_lift(_ handle: UInt64) throws -> Fetcher {
+    return try FfiConverterTypeFetcher.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFetcher_lower(_ value: Fetcher) -> UInt64 {
+    return FfiConverterTypeFetcher.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The logic of one screen: events in, what it shows out.
+ */
+public protocol ScreenProtocol: AnyObject, Sendable {
+    
+    /**
+     * `event` is JSON with a `name`. What the screen doesn't know changes nothing.
+     */
+    func handle(event: String)  -> Step
+    
+}
+/**
+ * The logic of one screen: events in, what it shows out.
+ */
+open class Screen: ScreenProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mobile_ffi_fn_clone_screen(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mobile_ffi_fn_free_screen(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * `event` is JSON with a `name`. What the screen doesn't know changes nothing.
+     */
+open func handle(event: String) -> Step  {
+    return try!  FfiConverterTypeStep_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_screen_handle(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(event),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScreen: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = Screen
+
+    public static func lift(_ handle: UInt64) throws -> Screen {
+        return Screen(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: Screen) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Screen {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: Screen, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScreen_lift(_ handle: UInt64) throws -> Screen {
+    return try FfiConverterTypeScreen.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScreen_lower(_ value: Screen) -> UInt64 {
+    return FfiConverterTypeScreen.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Everything the map shows, on an address only this app knows. See `tiles::server`.
  */
 public protocol TileServerProtocol: AnyObject, Sendable {
     
     func address()  -> String
+    
+    /**
+     * Call when there is a network again or an area was saved: what was absent may be there now.
+     */
+    func forgetAbsent() 
     
     /**
      * Call when the app goes to the background.
@@ -1327,7 +1412,7 @@ public protocol TileServerProtocol: AnyObject, Sendable {
     
 }
 /**
- * Contours and slope shading for the map, on an address only this app knows. See `tiles::server`.
+ * Everything the map shows, on an address only this app knows. See `tiles::server`.
  */
 open class TileServer: TileServerProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -1369,14 +1454,14 @@ open class TileServer: TileServerProtocol, @unchecked Sendable {
         return try! rustCall { uniffi_mobile_ffi_fn_clone_tileserver(self.handle, $0) }
     }
     /**
-     * Starts serving from the elevation file `dem` (PMTiles).
+     * Starts serving the tiles of the saved areas and, where there are none, those of the online maps.
      */
-public convenience init(dem: String)throws  {
+public convenience init(areas: Areas)throws  {
     let handle =
         try rustCallWithError(FfiConverterTypeEngineError_lift) {
         uniffiCallStatus in
     uniffi_mobile_ffi_fn_constructor_tileserver_new(
-        FfiConverterString.lower(dem),uniffiCallStatus
+        FfiConverterTypeAreas_lower(areas),uniffiCallStatus
     )
 }
     self.init(unsafeFromHandle: handle)
@@ -1401,6 +1486,17 @@ open func address() -> String  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Call when there is a network again or an area was saved: what was absent may be there now.
+     */
+open func forgetAbsent()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_tileserver_forget_absent(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -1483,173 +1579,108 @@ public func FfiConverterTypeTileServer_lower(_ value: TileServer) -> UInt64 {
 
 
 
-/**
- * Either the survey, or what to fetch for it before asking again.
- */
-public struct AreaAnswer {
-    public var survey: AreaSurvey?
-    public var need: [WantedRange]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(survey: AreaSurvey?, need: [WantedRange]) {
-        self.survey = survey
-        self.need = need
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AreaAnswer: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAreaAnswer: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AreaAnswer {
-        return
-            try AreaAnswer(
-                survey: FfiConverterOptionTypeAreaSurvey.read(from: &buf), 
-                need: FfiConverterSequenceTypeWantedRange.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AreaAnswer, into buf: inout [UInt8]) {
-        FfiConverterOptionTypeAreaSurvey.write(value.survey, into: &buf)
-        FfiConverterSequenceTypeWantedRange.write(value.need, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaAnswer_lift(_ buf: RustBuffer) throws -> AreaAnswer {
-    return try FfiConverterTypeAreaAnswer.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaAnswer_lower(_ value: AreaAnswer) -> RustBuffer {
-    return FfiConverterTypeAreaAnswer.lower(value)
-}
 
 
 /**
- * What the user wants to have.
+ * Slow work of a screen, to run once and off the main thread. Gives the event to send to the screen afterwards.
  */
-public struct AreaChoice: Equatable, Hashable {
-    public var id: String
-    public var name: String
-    public var level: String
-    public var layers: [String]
-    /**
-     * Today, `2027-01-01`.
-     */
-    public var saved: String
+public protocol WorkProtocol: AnyObject, Sendable {
+    
+    func run()  -> String
+    
+}
+/**
+ * Slow work of a screen, to run once and off the main thread. Gives the event to send to the screen afterwards.
+ */
+open class Work: WorkProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
 
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: String, name: String, level: String, layers: [String], 
-        /**
-         * Today, `2027-01-01`.
-         */saved: String) {
-        self.id = id
-        self.name = name
-        self.level = level
-        self.layers = layers
-        self.saved = saved
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mobile_ffi_fn_clone_work(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mobile_ffi_fn_free_work(handle, $0) }
     }
 
     
 
     
+open func run() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_work_run(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
-
-#if compiler(>=6)
-extension AreaChoice: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAreaChoice: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AreaChoice {
-        return
-            try AreaChoice(
-                id: FfiConverterString.read(from: &buf), 
-                name: FfiConverterString.read(from: &buf), 
-                level: FfiConverterString.read(from: &buf), 
-                layers: FfiConverterSequenceString.read(from: &buf), 
-                saved: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AreaChoice, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterString.write(value.name, into: &buf)
-        FfiConverterString.write(value.level, into: &buf)
-        FfiConverterSequenceString.write(value.layers, into: &buf)
-        FfiConverterString.write(value.saved, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaChoice_lift(_ buf: RustBuffer) throws -> AreaChoice {
-    return try FfiConverterTypeAreaChoice.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAreaChoice_lower(_ value: AreaChoice) -> RustBuffer {
-    return FfiConverterTypeAreaChoice.lower(value)
-}
-
-
-public struct AreaProgress: Equatable, Hashable {
-    public var got: UInt64
-    public var of: UInt64
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(got: UInt64, of: UInt64) {
-        self.got = got
-        self.of = of
-    }
-
     
 
     
 }
 
-#if compiler(>=6)
-extension AreaProgress: Sendable {}
-#endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeAreaProgress: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AreaProgress {
-        return
-            try AreaProgress(
-                got: FfiConverterUInt64.read(from: &buf), 
-                of: FfiConverterUInt64.read(from: &buf)
-        )
+public struct FfiConverterTypeWork: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = Work
+
+    public static func lift(_ handle: UInt64) throws -> Work {
+        return Work(unsafeFromHandle: handle)
     }
 
-    public static func write(_ value: AreaProgress, into buf: inout [UInt8]) {
-        FfiConverterUInt64.write(value.got, into: &buf)
-        FfiConverterUInt64.write(value.of, into: &buf)
+    public static func lower(_ value: Work) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Work {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: Work, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
     }
 }
 
@@ -1657,16 +1688,18 @@ public struct FfiConverterTypeAreaProgress: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAreaProgress_lift(_ buf: RustBuffer) throws -> AreaProgress {
-    return try FfiConverterTypeAreaProgress.lift(buf)
+public func FfiConverterTypeWork_lift(_ handle: UInt64) throws -> Work {
+    return try FfiConverterTypeWork.lift(handle)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAreaProgress_lower(_ value: AreaProgress) -> RustBuffer {
-    return FfiConverterTypeAreaProgress.lower(value)
+public func FfiConverterTypeWork_lower(_ value: Work) -> UInt64 {
+    return FfiConverterTypeWork.lower(value)
 }
+
+
 
 
 /**
@@ -1776,6 +1809,203 @@ public func FfiConverterTypeBenchRow_lower(_ value: BenchRow) -> RustBuffer {
 }
 
 
+/**
+ * A part of a download to fetch into a file, for [`Areas::take`].
+ */
+public struct DuePart: Equatable, Hashable {
+    public var key: String
+    public var url: String
+    public var offset: UInt64
+    public var length: UInt64
+    public var mobile: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, url: String, offset: UInt64, length: UInt64, mobile: Bool) {
+        self.key = key
+        self.url = url
+        self.offset = offset
+        self.length = length
+        self.mobile = mobile
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DuePart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDuePart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DuePart {
+        return
+            try DuePart(
+                key: FfiConverterString.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                offset: FfiConverterUInt64.read(from: &buf), 
+                length: FfiConverterUInt64.read(from: &buf), 
+                mobile: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DuePart, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterUInt64.write(value.offset, into: &buf)
+        FfiConverterUInt64.write(value.length, into: &buf)
+        FfiConverterBool.write(value.mobile, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDuePart_lift(_ buf: RustBuffer) throws -> DuePart {
+    return try FfiConverterTypeDuePart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDuePart_lower(_ value: DuePart) -> RustBuffer {
+    return FfiConverterTypeDuePart.lower(value)
+}
+
+
+/**
+ * The host's answer to a request for a part of a file.
+ */
+public struct Reply: Equatable, Hashable {
+    /**
+     * HTTP status, 0 if there was no answer.
+     */
+    public var status: UInt16
+    public var etag: String?
+    public var bytes: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * HTTP status, 0 if there was no answer.
+         */status: UInt16, etag: String?, bytes: Data) {
+        self.status = status
+        self.etag = etag
+        self.bytes = bytes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Reply: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReply: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Reply {
+        return
+            try Reply(
+                status: FfiConverterUInt16.read(from: &buf), 
+                etag: FfiConverterOptionString.read(from: &buf), 
+                bytes: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Reply, into buf: inout [UInt8]) {
+        FfiConverterUInt16.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.etag, into: &buf)
+        FfiConverterData.write(value.bytes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReply_lift(_ buf: RustBuffer) throws -> Reply {
+    return try FfiConverterTypeReply.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReply_lower(_ value: Reply) -> RustBuffer {
+    return FfiConverterTypeReply.lower(value)
+}
+
+
+/**
+ * See [`screens::Step`]; `view` and `effects` are JSON.
+ */
+public struct Step {
+    public var view: String
+    public var effects: String
+    public var work: Work?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(view: String, effects: String, work: Work?) {
+        self.view = view
+        self.effects = effects
+        self.work = work
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Step: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStep: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Step {
+        return
+            try Step(
+                view: FfiConverterString.read(from: &buf), 
+                effects: FfiConverterString.read(from: &buf), 
+                work: FfiConverterOptionTypeWork.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Step, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.view, into: &buf)
+        FfiConverterString.write(value.effects, into: &buf)
+        FfiConverterOptionTypeWork.write(value.work, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStep_lift(_ buf: RustBuffer) throws -> Step {
+    return try FfiConverterTypeStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStep_lower(_ value: Step) -> RustBuffer {
+    return FfiConverterTypeStep.lower(value)
+}
+
+
 public struct TileStats: Equatable, Hashable {
     public var tiles: UInt64
     public var refused: UInt64
@@ -1839,75 +2069,6 @@ public func FfiConverterTypeTileStats_lift(_ buf: RustBuffer) throws -> TileStat
 #endif
 public func FfiConverterTypeTileStats_lower(_ value: TileStats) -> RustBuffer {
     return FfiConverterTypeTileStats.lower(value)
-}
-
-
-/**
- * A part of an online file to fetch. Answers must have the version `etag`, if it is set.
- */
-public struct WantedRange: Equatable, Hashable {
-    public var id: UInt32
-    public var url: String
-    public var etag: String?
-    public var offset: UInt64
-    public var length: UInt64
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: UInt32, url: String, etag: String?, offset: UInt64, length: UInt64) {
-        self.id = id
-        self.url = url
-        self.etag = etag
-        self.offset = offset
-        self.length = length
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension WantedRange: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeWantedRange: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WantedRange {
-        return
-            try WantedRange(
-                id: FfiConverterUInt32.read(from: &buf), 
-                url: FfiConverterString.read(from: &buf), 
-                etag: FfiConverterOptionString.read(from: &buf), 
-                offset: FfiConverterUInt64.read(from: &buf), 
-                length: FfiConverterUInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: WantedRange, into buf: inout [UInt8]) {
-        FfiConverterUInt32.write(value.id, into: &buf)
-        FfiConverterString.write(value.url, into: &buf)
-        FfiConverterOptionString.write(value.etag, into: &buf)
-        FfiConverterUInt64.write(value.offset, into: &buf)
-        FfiConverterUInt64.write(value.length, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeWantedRange_lift(_ buf: RustBuffer) throws -> WantedRange {
-    return try FfiConverterTypeWantedRange.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeWantedRange_lower(_ value: WantedRange) -> RustBuffer {
-    return FfiConverterTypeWantedRange.lower(value)
 }
 
 
@@ -2047,6 +2208,79 @@ public func FfiConverterTypeEngineError_lower(_ value: EngineError) -> RustBuffe
     return FfiConverterTypeEngineError.lower(value)
 }
 
+
+
+public enum Signal: Equatable, Hashable {
+    
+    case wifi
+    case mobile
+    case none
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Signal: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignal: FfiConverterRustBuffer {
+    typealias SwiftType = Signal
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Signal {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .wifi
+        
+        case 2: return .mobile
+        
+        case 3: return .none
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Signal, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .wifi:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .mobile:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .none:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignal_lift(_ buf: RustBuffer) throws -> Signal {
+    return try FfiConverterTypeSignal.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignal_lower(_ value: Signal) -> RustBuffer {
+    return FfiConverterTypeSignal.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -2074,8 +2308,8 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeAreaDownload: FfiConverterRustBuffer {
-    typealias SwiftType = AreaDownload?
+fileprivate struct FfiConverterOptionTypeWork: FfiConverterRustBuffer {
+    typealias SwiftType = Work?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
         guard let value = value else {
@@ -2083,37 +2317,13 @@ fileprivate struct FfiConverterOptionTypeAreaDownload: FfiConverterRustBuffer {
             return
         }
         writeInt(&buf, Int8(1))
-        FfiConverterTypeAreaDownload.write(value, into: &buf)
+        FfiConverterTypeWork.write(value, into: &buf)
     }
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
-        case 1: return try FfiConverterTypeAreaDownload.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterOptionTypeAreaSurvey: FfiConverterRustBuffer {
-    typealias SwiftType = AreaSurvey?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeAreaSurvey.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeAreaSurvey.read(from: &buf)
+        case 1: return try FfiConverterTypeWork.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -2147,31 +2357,6 @@ fileprivate struct FfiConverterSequenceDouble: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
-    typealias SwiftType = [String]
-
-    public static func write(_ value: [String], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterString.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [String]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterString.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeBenchRow: FfiConverterRustBuffer {
     typealias SwiftType = [BenchRow]
 
@@ -2197,23 +2382,23 @@ fileprivate struct FfiConverterSequenceTypeBenchRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeWantedRange: FfiConverterRustBuffer {
-    typealias SwiftType = [WantedRange]
+fileprivate struct FfiConverterSequenceTypeDuePart: FfiConverterRustBuffer {
+    typealias SwiftType = [DuePart]
 
-    public static func write(_ value: [WantedRange], into buf: inout [UInt8]) {
+    public static func write(_ value: [DuePart], into buf: inout [UInt8]) {
         let len = Int32(value.count)
         writeInt(&buf, len)
         for item in value {
-            FfiConverterTypeWantedRange.write(item, into: &buf)
+            FfiConverterTypeDuePart.write(item, into: &buf)
         }
     }
 
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WantedRange] {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DuePart] {
         let len: Int32 = try readInt(&buf)
-        var seq = [WantedRange]()
+        var seq = [DuePart]()
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeWantedRange.read(from: &buf))
+            seq.append(try FfiConverterTypeDuePart.read(from: &buf))
         }
         return seq
     }
@@ -2312,17 +2497,6 @@ public func unpackPhoto(file: String, folder: String)throws  -> String  {
     )
 })
 }
-/**
- * The unfinished download for `folder`, if there is one. Call it for every area at the start of the app.
- */
-public func resumeArea(folder: String)throws  -> AreaDownload?  {
-    return try  FfiConverterOptionTypeAreaDownload.lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
-        uniffiCallStatus in
-    uniffi_mobile_ffi_fn_func_resume_area(
-        FfiConverterString.lower(folder),uniffiCallStatus
-    )
-})
-}
 
 private enum InitializationResult {
     case ok
@@ -2357,9 +2531,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_ffi_checksum_func_unpack_photo() != 54094) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_func_resume_area() != 62891) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_mobile_ffi_checksum_method_engine_add_tile() != 55049) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -2375,6 +2546,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_ffi_checksum_method_tileserver_address() != 23244) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mobile_ffi_checksum_method_tileserver_forget_absent() != 34282) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mobile_ffi_checksum_method_tileserver_pause() != 8896) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -2384,46 +2558,41 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_ffi_checksum_method_tileserver_stats() != 6605) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areadownload_cancel() != 50370) {
+    if (uniffi_mobile_ffi_checksum_method_areas_area_screen() != 49982) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areadownload_finish() != 25900) {
+    if (uniffi_mobile_ffi_checksum_method_areas_due() != 33512) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areadownload_give_file() != 49490) {
+    if (uniffi_mobile_ffi_checksum_method_areas_set_phone() != 26337) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areadownload_progress() != 1143) {
+    if (uniffi_mobile_ffi_checksum_method_areas_settings_screen() != 27977) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areadownload_wants() != 65505) {
+    if (uniffi_mobile_ffi_checksum_method_areas_take() != 27547) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areaplanner_absent() != 63774) {
+    if (uniffi_mobile_ffi_checksum_method_fetcher_fetch() != 53965) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areaplanner_give() != 26600) {
+    if (uniffi_mobile_ffi_checksum_method_screen_handle() != 32444) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areaplanner_survey() != 18142) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mobile_ffi_checksum_method_areasurvey_bytes() != 44051) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_mobile_ffi_checksum_method_areasurvey_download() != 22766) {
+    if (uniffi_mobile_ffi_checksum_method_work_run() != 32945) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_constructor_engine_new() != 49138) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_constructor_tileserver_new() != 38613) {
+    if (uniffi_mobile_ffi_checksum_constructor_tileserver_new() != 5302) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_constructor_areaplanner_new() != 28989) {
+    if (uniffi_mobile_ffi_checksum_constructor_areas_new() != 28654) {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitFetcher()
     return InitializationResult.ok
 }()
 

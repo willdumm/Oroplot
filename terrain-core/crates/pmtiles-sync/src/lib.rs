@@ -71,7 +71,7 @@ impl Compression {
     }
 
     /// Decompresses `data`; only `None` and `Gzip` are supported.
-    pub(crate) fn decompress(self, data: Vec<u8>) -> Result<Vec<u8>, Error> {
+    pub fn decompress(self, data: Vec<u8>) -> Result<Vec<u8>, Error> {
         match self {
             Self::None => Ok(data),
             Self::Gzip => {

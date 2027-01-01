@@ -1,5 +1,37 @@
 {
  "title": "The rectangle resized",
+ "given": {
+  "state": {
+   "drawn": false,
+   "rings": [],
+   "level": "standard",
+   "left_out": [],
+   "include": false,
+   "sizes": [
+    [
+     "map",
+     {
+      "light": 21000000,
+      "standard": 21000000,
+      "fine": 21000000
+     }
+    ],
+    [
+     "terrain",
+     {
+      "light": 26000000,
+      "standard": 26000000,
+      "fine": 26000000
+     }
+    ]
+   ]
+  },
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "shape": "rect",
   "map": {
@@ -17,17 +49,14 @@
   "levels": [
    {
     "id": "light",
-    "bytes": 30793103,
     "on": false
    },
    {
     "id": "standard",
-    "bytes": 47000000,
     "on": true
    },
    {
     "id": "fine",
-    "bytes": 91568966,
     "on": false
    }
   ],
@@ -41,11 +70,6 @@
     "id": "terrain",
     "bytes": 26000000,
     "on": true
-   },
-   {
-    "id": "aerial",
-    "bytes": 370000000,
-    "on": false
    }
   ],
   "notice": null,
@@ -53,7 +77,8 @@
    "key": "save",
    "bytes": 47000000,
    "enabled": true
-  }
+  },
+  "can_undo": false
  },
  "go": {
   "back": "back",

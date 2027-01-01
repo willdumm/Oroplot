@@ -6,12 +6,22 @@
  "sources": {
   "basemap": {
    "type": "vector",
-   "url": "pmtiles://{region}/basemap.pmtiles",
+   "tiles": [
+    "{server}/file/map/{z}/{x}/{y}"
+   ],
+   "minzoom": 0,
+   "maxzoom": 14,
+   "volatile": true,
    "attribution": "Protomaps © OpenStreetMap"
   },
   "dem": {
    "type": "raster-dem",
-   "url": "pmtiles://{region}/dem.pmtiles",
+   "tiles": [
+    "{server}/file/terrain/{z}/{x}/{y}"
+   ],
+   "minzoom": 0,
+   "maxzoom": 14,
+   "volatile": true,
    "encoding": "terrarium",
    "tileSize": 512,
    "attribution": "Mapterhorn"

@@ -1,6 +1,56 @@
 {
  "title": "Drawing a shape",
  "auto": "area/drawn",
+ "given": {
+  "state": {
+   "drawn": true,
+   "rings": [
+    {
+     "corners": [
+      [
+       0,
+       0
+      ],
+      [
+       1,
+       0
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "closed": false
+    }
+   ],
+   "level": "standard",
+   "left_out": [],
+   "include": false,
+   "sizes": [
+    [
+     "map",
+     {
+      "light": 21000000,
+      "standard": 21000000,
+      "fine": 21000000
+     }
+    ],
+    [
+     "terrain",
+     {
+      "light": 37000000,
+      "standard": 37000000,
+      "fine": 37000000
+     }
+    ]
+   ]
+  },
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "shape": "draw",
   "map": {
@@ -36,17 +86,14 @@
   "levels": [
    {
     "id": "light",
-    "bytes": 38000000,
     "on": false
    },
    {
     "id": "standard",
-    "bytes": 58000000,
     "on": true
    },
    {
     "id": "fine",
-    "bytes": 113000000,
     "on": false
    }
   ],
@@ -60,22 +107,19 @@
     "id": "terrain",
     "bytes": 37000000,
     "on": true
-   },
-   {
-    "id": "aerial",
-    "bytes": 370000000,
-    "on": false
    }
   ],
   "notice": {
    "key": "drawing",
-   "tone": "plain"
+   "tone": "plain",
+   "bytes": null
   },
   "primary": {
    "key": "finish",
    "bytes": 58000000,
    "enabled": false
-  }
+  },
+  "can_undo": true
  },
  "go": {
   "back": "back",

@@ -9,11 +9,15 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 const JOB: &str = "job.json";
 /// The ranges that are written, one number on each line.
 const DONE: &str = "done.txt";
+const MODE: &str = "mode.json";
+/// Parts that may fail in a row before a download stops and the user is told.
+const MISSES: u32 = 8;
 
 /// What one download consists of.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,10 +44,46 @@ pub(super) struct RangeJob {
     pub pieces: Vec<[u64; 3]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Progress {
     pub got: u64,
     pub of: u64,
+}
+
+impl Progress {
+    pub fn left(&self) -> u64 {
+        self.of - self.got
+    }
+}
+
+/// When a download may use the network. Kept when the app is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Wifi,
+    Mobile,
+    /// Paused by the user.
+    Held,
+}
+
+/// Why a download stopped by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    /// The server has another version of the file, so the area has to be planned again.
+    Changed,
+    /// The server failed again and again.
+    Server,
+    /// The phone couldn't keep what came.
+    Write,
+}
+
+#[derive(Default)]
+struct Course {
+    mode: Mode,
+    stop: Option<Stop>,
+    misses: u32,
 }
 
 pub struct Download {
@@ -51,6 +91,7 @@ pub struct Download {
     folder: PathBuf,
     job: Job,
     done: Mutex<Vec<bool>>,
+    course: Mutex<Course>,
 }
 
 /// `areas/rainier` -> `areas/rainier.part`
@@ -67,6 +108,13 @@ fn remove(folder: &Path) -> Res<()> {
     Ok(())
 }
 
+/// Tells this range from others: a part that was fetched for an older plan of the same area must not count.
+pub(super) fn stamp(r: &ByteRange) -> u64 {
+    let mut h = DefaultHasher::new();
+    (&r.url, &r.etag, r.offset, r.length).hash(&mut h);
+    h.finish()
+}
+
 impl Download {
     /// Starts a download into `folder`, in place of an unfinished one.
     pub fn start(folder: &Path, job: Job) -> Res<Self> {
@@ -81,7 +129,7 @@ impl Download {
         // Last, because a folder without it doesn't count.
         write_json(&part.join(JOB), &job)?;
         let done = Mutex::new(vec![false; job.ranges.len()]);
-        Ok(Self { folder: folder.into(), job, done })
+        Ok(Self { folder: folder.into(), job, done, course: Mutex::default() })
     }
 
     /// Goes on with the unfinished download of `folder`, if there is one. Also cleans up after a stop
@@ -105,11 +153,44 @@ impl Download {
                 *d = true;
             }
         }
-        Ok(Some(Self { folder: folder.into(), job, done: Mutex::new(done) }))
+        let mode = fs::read(part.join(MODE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Ok(Some(Self { folder: folder.into(), job, done: Mutex::new(done), course: Mutex::new(Course { mode, ..Course::default() }) }))
     }
 
     pub fn area(&self) -> &Area {
         &self.job.area
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.course.lock().unwrap().mode
+    }
+
+    pub fn stopped(&self) -> Option<Stop> {
+        self.course.lock().unwrap().stop
+    }
+
+    /// The user's word on how to go on, which also ends a stop.
+    pub fn set_mode(&self, mode: Mode) -> Res<()> {
+        write_json(&beside(&self.folder, ".part").join(MODE), &mode)?;
+        *self.course.lock().unwrap() = Course { mode, ..Course::default() };
+        Ok(())
+    }
+
+    pub(super) fn stop(&self, why: Stop) {
+        self.course.lock().unwrap().stop = Some(why);
+    }
+
+    /// A part came, or failed.
+    pub(super) fn came(&self, well: bool) {
+        let mut c = self.course.lock().unwrap();
+        c.misses = if well { 0 } else { c.misses + 1 };
+        if c.misses >= MISSES {
+            c.stop = Some(Stop::Server);
+        }
+    }
+
+    pub(super) fn range(&self, id: usize) -> Option<&ByteRange> {
+        self.job.ranges.get(id).map(|r| &r.at)
     }
 
     /// What is still to be fetched, each with its number for [`Self::give`].
@@ -150,7 +231,7 @@ impl Download {
     }
 
     /// Puts the whole area in its place, over an older one.
-    pub fn finish(self) -> Res<Area> {
+    pub fn finish(&self) -> Res<Area> {
         if self.done.lock().unwrap().contains(&false) {
             return Err("the download isn't complete".into());
         }
@@ -169,15 +250,16 @@ impl Download {
             fs::rename(&self.folder, &old).map_err(at(&self.folder))?;
         }
         fs::rename(&part, &self.folder).map_err(at(&part))?;
-        for name in [JOB, DONE] {
+        for name in [JOB, DONE, MODE] {
             let _ = fs::remove_file(self.folder.join(name));
         }
         remove(&old)?;
-        Ok(self.job.area)
+        Ok(self.job.area.clone())
     }
 
     /// Gives up, and leaves an older area as it is.
-    pub fn cancel(self) -> Res<()> {
+    pub fn cancel(&self) -> Res<()> {
+        let _nobody_writes = self.done.lock().unwrap();
         remove(&beside(&self.folder, ".part"))
     }
 }

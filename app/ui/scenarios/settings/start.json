@@ -1,5 +1,98 @@
 {
  "title": "Settings: saved areas first",
+ "given": {
+  "saved": [
+   {
+    "version": 1,
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "shape": {
+     "corners": [
+      [
+       -122,
+       46.6
+      ],
+      [
+       -121.5,
+       46.6
+      ],
+      [
+       -121.5,
+       47
+      ],
+      [
+       -122,
+       47
+      ]
+     ],
+     "rect": true
+    },
+    "level": "standard",
+    "saved": "2026-12-28",
+    "layers": [
+     {
+      "id": "map",
+      "file": "m",
+      "bytes": 21000000,
+      "attribution": ""
+     },
+     {
+      "id": "terrain",
+      "file": "t",
+      "bytes": 37000000,
+      "attribution": ""
+     }
+    ]
+   },
+   {
+    "version": 1,
+    "id": "adams",
+    "name": "Mount Adams",
+    "shape": {
+     "corners": [
+      [
+       -122,
+       46.6
+      ],
+      [
+       -121.5,
+       46.6
+      ],
+      [
+       -121.5,
+       47
+      ],
+      [
+       -122,
+       47
+      ]
+     ],
+     "rect": true
+    },
+    "level": "standard",
+    "saved": "2026-12-31",
+    "layers": [
+     {
+      "id": "map",
+      "file": "m",
+      "bytes": 21000000,
+      "attribution": ""
+     },
+     {
+      "id": "terrain",
+      "file": "t",
+      "bytes": 52000000,
+      "attribution": ""
+     }
+    ]
+   }
+  ],
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "notice": null,
   "used": 131000000,
@@ -11,7 +104,7 @@
     "state": "ready",
     "bytes": 58000000,
     "got": 58000000,
-    "note": "saved Dec 28",
+    "day": "2026-12-28",
     "thumb": "map-region",
     "progress": null,
     "tone": "plain",
@@ -20,14 +113,14 @@
    {
     "id": "adams",
     "name": "Mount Adams",
-    "state": "update",
+    "state": "ready",
     "bytes": 73000000,
     "got": 73000000,
-    "note": "",
+    "day": "2026-12-31",
     "thumb": "map-edge",
     "progress": null,
     "tone": "plain",
-    "action": true
+    "action": false
    }
   ],
   "own": [
@@ -47,7 +140,6 @@
   "new": "area/choose",
   "open:rainier": "settings/area",
   "open:adams": "-",
-  "area:adams": "settings/downloading",
   "edit": "-",
   "layer_add": "settings/add-layer",
   "units": "-",

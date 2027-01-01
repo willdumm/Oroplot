@@ -3,14 +3,9 @@ import Observation
 import UIKit
 
 /// The pair picker: joins the screen logic (core.js for now, Rust later), the layout file and the two picture views.
-@MainActor @Observable final class Picker {
-  struct Files: Sendable { var screen, strings, tokens: J; var core: String }
+@MainActor @Observable final class Picker: Surface {
+  struct Source: Sendable { var screen, strings, tokens: J; var core: String }
 
-  private(set) var components: [String: J] = [:]
-  private(set) var resolve = Resolver(model: .null, strings: [:])
-  /// A word every screen uses: back, close, cancel.
-  func word(_ k: String) -> String { resolve.strings["common.\(k)"]?.string ?? k }
-  private(set) var note: String? // a problem in a reloaded file
   var done: String? // what was accepted, in words, until the user answers
   private var ui: [String: J] = ["show": .str("both"), "sheet": .bool(false), "linked": .bool(true), "overlay": .num(0.7)]
   @ObservationIgnored private var js = JSContext()!
@@ -25,13 +20,14 @@ import UIKit
   @ObservationIgnored var leave: () -> Void = {}
   private static let here = CGPoint(x: -330, y: -880)
 
-  init(files: Files = .bundled()) {
+  init(source: Source = .bundled()) {
     photo = Pane(image: UIImage(named: "board.jpg")!, origin: .zero, unit: 1, flip: 1, home: Look(x: 1200, y: 880), span: CGSize(width: 2150, height: 1350),
                  zoom: 0.08...6, limits: CGRect(x: 0, y: 0, width: 2400, height: 1800))
     ground = Pane(image: UIImage(named: "map.jpg")!, origin: CGPoint(x: -2600, y: 2200), unit: 1 / 0.7, flip: -1, home: Look(x: 0, y: 120), span: CGSize(width: 3400, height: 2600),
                   zoom: 0.06...4, limits: CGRect(x: -2600, y: -2200, width: 5200, height: 4400))
+    super.init()
     ground.canvas.here = Self.here
-    load(files)
+    load(source)
     for (pane, event) in [(photo, "pickImage"), (ground, "pickGround")] {
       pane.moved = { [weak self, unowned pane] in self?.follow(pane) }
       pane.tappedPin = { [weak self] id in self?.dispatch("select", .obj(["id": .num(Double(id))])) }
@@ -45,18 +41,15 @@ import UIKit
   }
 
   /// Takes new files while running; the pairs stay.
-  func load(_ f: Files) {
+  func load(_ f: Source) {
     let next = JSContext()!; var problem: String?
     next.exceptionHandler = { _, e in problem = e?.toString() }
     next.evaluateScript(f.core.replacingOccurrences(of: "(?m)^export ", with: "", options: .regularExpression))
     next.evaluateScript((try? String(contentsOf: Bundle.main.url(forResource: "glue", withExtension: "js")!, encoding: .utf8)) ?? "")
     if problem == nil, state != .null { next.objectForKeyedSubscript("restore").call(withArguments: [state.text]) }
-    let list = f.screen["updateComponents"]["components"].array
-    if list.isEmpty { problem = "the screen file has no components" }
     if let problem { note = problem; return }
+    guard lay(f.screen, f.strings) else { return }
     note = nil; js = next; Tokens.load(f.tokens)
-    components = Dictionary(list.map { ($0["id"].string ?? "?", $0) }, uniquingKeysWith: { a, _ in a })
-    resolve.strings = f.strings.object
     take(js.evaluateScript("out()"))
   }
   func replay(_ events: J) {
@@ -66,7 +59,8 @@ import UIKit
   }
 
   // MARK: events
-  func dispatch(_ name: String, _ context: J = .null) {
+  override func canvas(_ component: String) -> UIView? { component == "PicturePane" ? photo : ground }
+  override func dispatch(_ name: String, _ context: J = .null) {
     switch name {
     case "set":
       ui[context["key"].string ?? ""] = context["value"]
@@ -177,10 +171,8 @@ extension J {
   var cgPoint: CGPoint { CGPoint(x: self[0].number ?? 0, y: self[1].number ?? 0) }
 }
 
-extension Picker.Files {
+extension Picker.Source {
   static func bundled() -> Self {
-    func data(_ n: String, _ e: String) -> Data { (try? Data(contentsOf: Bundle.main.url(forResource: n, withExtension: e)!)) ?? Data() }
-    func json(_ n: String) -> J { (try? J.parse(data(n, "json"))) ?? .null }
-    return Self(screen: json("pair-picker"), strings: json("en"), tokens: json("tokens"), core: String(decoding: data("core", "js"), as: UTF8.self))
+    Self(screen: Files.json("pair-picker", in: "Screens"), strings: Files.json("en"), tokens: Files.json("tokens"), core: String(decoding: Files.data("core", "js"), as: UTF8.self))
   }
 }

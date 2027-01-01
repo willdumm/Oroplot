@@ -1176,7 +1176,7 @@
     },
     "size": {
       "type": "object",
-      "description": "Bytes as text.",
+      "description": "Bytes as text, … while they aren’t known.",
       "returnType": "string",
       "allowedCallers": "rendererOrAgent",
       "properties": {
@@ -1192,6 +1192,33 @@
           },
           "required": [
             "bytes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "date": {
+      "type": "object",
+      "description": "A day, 2027-01-31, as text in the user’s language.",
+      "returnType": "string",
+      "allowedCallers": "rendererOrAgent",
+      "properties": {
+        "@call": {
+          "const": "date"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "day": {
+              "$ref": "common_types.json#/$defs/DynamicString"
+            }
+          },
+          "required": [
+            "day"
           ],
           "additionalProperties": false
         }

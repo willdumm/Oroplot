@@ -6,6 +6,7 @@ use terrain::tile::{mercator_x, mercator_y, pixel_size};
 
 /// More tiles than this at one zoom is no area for a phone.
 const MAX_TILES: f64 = 100_000.0;
+pub(crate) const TOO_LARGE: &str = "the area is too large";
 
 /// Corners as `[longitude, latitude]`, without the first one again at the end. Longitudes go on past
 /// 180 where the shape crosses that line.
@@ -85,7 +86,7 @@ pub fn cover(shape: &Shape, z: u8, beyond_km: f64) -> Res<Vec<(u32, u32)>> {
     let columns = (mercator_x(west) * n).floor() as i64..=(mercator_x(east) * n).floor() as i64;
     let rows = (mercator_y(north) * n).floor() as i64..=(mercator_y(south) * n).floor() as i64;
     if (columns.end() - columns.start() + 1) as f64 * (rows.end() - rows.start() + 1) as f64 > MAX_TILES {
-        return Err("too large".into());
+        return Err(TOO_LARGE.into());
     }
     let near = |x: f64, y: f64| {
         let mut sides = ring.iter().zip(ring.iter().cycle().skip(1));
@@ -162,7 +163,7 @@ mod tests {
 
     #[test]
     fn refuses_the_impossible() {
-        assert_eq!(cover(&Shape::rect(-120.0, 30.0, -80.0, 50.0), 14, 0.0).unwrap_err(), "too large");
+        assert_eq!(cover(&Shape::rect(-120.0, 30.0, -80.0, 50.0), 14, 0.0).unwrap_err(), TOO_LARGE);
         assert!(cover(&Shape { corners: vec![[0.0, 0.0], [1.0, 1.0]], rect: false }, 5, 0.0).is_err());
         assert!(cover(&Shape::rect(0.0, 0.0, f64::NAN, 1.0), 5, 0.0).is_err());
     }

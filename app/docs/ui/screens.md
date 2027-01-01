@@ -1,13 +1,13 @@
 # The screens of phases 2-4
 
 Draft 3, 2026-12-31. The user approved draft 2 and asked for simpler flows, shorter wording and fewer nested pages; this is that pass. Eight screens
-besides the pair picker instead of sixteen, 93 states. The gallery shows all of them and can be tapped through:
+besides the pair picker instead of sixteen, 103 states. The gallery shows all of them and can be tapped through:
 `node app/proto/build.mjs gallery`, then serve `app/proto/dist/gallery/`.
 
 Each screen is `ui/screens/<screen>.json`, each state `ui/scenarios/<screen>/<state>.json`: the title says what the state is, `expect` is what the
 screen logic must give, `go` is where each control leads. What several screens use is in `ui/parts/` (drawing bar, sharing, asking before deleting, adding a layer);
 a screen names its parts, and `tools/screen-file.mjs` puts them together, so the renderers see one plain A2UI file. So this file has no table of states; it holds what those files can't show.
-When a screen is built, its section moves to its own file, like [pair-picker.md](pair-picker.md).
+When a screen is built, its section moves to its own file, like [pair-picker.md](pair-picker.md). Built so far: pair picker, [settings.md](settings.md), [area.md](area.md).
 
 ## Rules for all of them
 
@@ -68,28 +68,6 @@ buttons for each direction. Drawing without a finger isn't solved.
 - A whole map is shared as an Oroplot map (everything, for another phone, also by AirDrop) or as GPX, KML or GeoJSON.
 - Before deleting, the app says what goes with it and what stays.
 - Search: by name or coordinates, nearest first. Without signal only in the saved areas.
-
-## Settings
-
-**Purpose:** what isn't needed every day. Saved areas first, then the user's own layers, then the rest, all on one page.
-
-- Tapping a saved area opens a sheet: change its shape, detail or layers (opens "Save an area" with it), share it to another phone, rename, delete.
-- The user can add layers by address, here or in the layers on the map. They work online only; only layers on the app's own list can be downloaded.
-- On mobile data a download waits for Wi-Fi. The list can override it for one download. An interrupted one goes on by itself.
-  An update replaces the old files only when complete.
-- Before deleting an area, the app says what stops working: photos in the area can't be matched again.
-
-## Save an area
-
-**Purpose:** get what a trip needs onto the phone, and see what it costs.
-
-- **Rectangle,** north up, with handles on corners and sides; or **Draw it,** any polygon, corner by corner, closed by tapping the first one. A corner can be dragged
-  afterwards. The app adds terrain beyond the shape by itself (`plan.md`, section 5), and the size includes it.
-- **Detail** is chosen in place: terrain zooms 12, 13 and 14. Standard is chosen beforehand. For the 40 km square shown, standard was measured (58 MB);
-  light and fine are scaled from the measured 50 km Rainier square.
-- **Layers** says what is downloaded: map and terrain at first, others if chosen, and either of the two can be left out. Without terrain the screen says what won't work.
-  Aerial imagery in the gallery stands for a layer to come.
-- On mobile data the button changes to waiting for Wi-Fi.
 
 ## Pictures
 

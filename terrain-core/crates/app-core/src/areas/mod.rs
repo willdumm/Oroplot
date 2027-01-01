@@ -1,18 +1,26 @@
 //! Saved areas: parts of the map and terrain on the phone (`app/docs/plan.md`, section 5).
 //!
+//! [`Areas`] keeps the saved ones and the downloads, and answers the map, from the phone or else from the network.
+//!
 //! 1. [`Planner::survey`] finds the tiles of a shape in the big online archives, and so the size of every choice.
 //! 2. [`Survey::job`] fixes what to fetch for one choice.
 //! 3. [`Download`] writes it, in any order and over several runs of the app.
 //!
-//! The first and the last ask the host for byte ranges and never touch the network themselves.
+//! Nothing here touches the network: the host is asked for byte ranges, through [`Fetch`] for the small ones, and
+//! with [`Areas::due`] for a download, which the system may go on with while the app is closed.
 
 mod cover;
 mod download;
+mod fetch;
 mod plan;
+mod store;
 
 pub use cover::{cover, Shape};
-pub use download::{Download, Progress};
-pub use plan::{Answer, Choice, Planner, Survey};
+pub(crate) use cover::TOO_LARGE;
+pub use download::{Download, Mode, Progress, Stop};
+pub use fetch::{side_by_side, Fetch, Fetched};
+pub use plan::{Choice, Planner, Survey};
+pub use store::{Areas, Due, Ground, Loading, Network, Phone};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

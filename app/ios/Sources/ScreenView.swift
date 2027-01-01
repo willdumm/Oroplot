@@ -2,25 +2,21 @@ import SwiftUI
 
 /// Draws an A2UI screen file with SwiftUI controls. Covers what ui/catalog.json has, no more.
 struct ScreenView: View {
-  @Bindable var picker: Picker
+  let surface: Surface
 
   var body: some View {
     node("root", .null)
       .overlay(alignment: .top) {
-        if let note = picker.note { Text(note).font(.footnote).padding(8).background(.yellow).foregroundStyle(.black).padding(.top, 60) }
+        if let note = surface.note { Text(note).font(.footnote).padding(8).background(.yellow).foregroundStyle(.black).padding(.top, 60) }
       }
-      .alert("Match accepted", isPresented: Binding(get: { picker.done != nil }, set: { if !$0 { picker.done = nil } }), presenting: picker.done) { _ in
-        Button("See it on the map") { picker.dispatch("set", .obj(["key": .str("show"), "value": .str("second")])) }
-        Button("Back to start") { picker.leave() }
-      } message: { Text("\($0) The finished app will add the photo to your map here.") }
   }
 
   private func node(_ id: String, _ scope: J) -> AnyView {
-    guard let c = picker.components[id] else { return AnyView(Text("[\(id)]")) }
-    let get = { (k: String) in picker.resolve(c[k], scope: scope) }
+    guard let c = surface.components[id] else { return AnyView(Text("[\(id)]")) }
+    let get = { (k: String) in surface.resolve(c[k], scope: scope) }
     if c.has("visible"), !get("visible").truthy { return AnyView(EmptyView()) }
     let text = { (k: String) in get(k).string ?? "" }
-    let send = { (k: String) in picker.dispatch(c[k]["event"]["name"].string ?? "", picker.resolve(c[k]["event"]["context"], scope: scope)) }, act = { send("action") }
+    let send = { (k: String) in surface.dispatch(c[k]["event"]["name"].string ?? "", surface.resolve(c[k]["event"]["context"], scope: scope)) }, act = { send("action") }
     let enabled = !c.has("enabled") || get("enabled").truthy
 
     switch c["component"].string {
@@ -32,8 +28,8 @@ struct ScreenView: View {
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {
               if c.has("back") {
-                Button { send("back") } label: { if c["cancels"].truthy { Text(picker.word("cancel")) } else { Image(systemName: "chevron.left") } }
-                  .accessibilityLabel(picker.word(c["cancels"].truthy ? "cancel" : "back"))
+                Button { send("back") } label: { if c["cancels"].truthy { Text(surface.word("cancel")) } else { Image(systemName: "chevron.left") } }
+                  .accessibilityLabel(surface.word(c["cancels"].truthy ? "cancel" : "back"))
               } else { one(c, "leading", scope).fixedSize() }
             }
             ToolbarItem(placement: .confirmationAction) { one(c, "trailing", scope).fixedSize() }
@@ -42,8 +38,8 @@ struct ScreenView: View {
     case "PanePair":
       return AnyView(PanePair(only: text("only"), first: one(c, "first", scope), second: one(c, "second", scope)))
     case "PicturePane", "GroundPane":
-      let pane = c["component"].string == "PicturePane" ? picker.photo : picker.ground
-      return AnyView(PaneHolder(pane: pane, label: text("label"))
+      guard let pane = surface.canvas(c["component"].string ?? "") else { break }
+      return AnyView(Holder(view: pane, label: text("label"))
         .overlay(alignment: .topLeading) {
           Text(text("label")).font(.footnote.weight(.semibold)).foregroundStyle(.white)
             .padding(.horizontal, 9).padding(.vertical, 4).background(.black.opacity(0.7), in: .rect(cornerRadius: 7)).padding(8)
@@ -95,7 +91,7 @@ struct ScreenView: View {
         get: { get("open").truthy }, set: { if !$0 { send("close") } })) {
         ScrollView {
           VStack(alignment: .leading, spacing: 8) {
-            HStack { Text(text("title")).font(.headline); Spacer(); Button { send("close") } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel(picker.word("close")) }
+            HStack { Text(text("title")).font(.headline); Spacer(); Button { send("close") } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel(surface.word("close")) }
             children(c, scope)
           }.padding(16)
         }
@@ -117,12 +113,79 @@ struct ScreenView: View {
       return AnyView(HStack {
         Text(text("label")).font(.subheadline)
         Slider(value: Binding(get: { get("value").number ?? 0 }, set: { v in
-          picker.dispatch(event["name"].string ?? "", .obj(event["context"].object.merging(["value": .num(v)]) { _, b in b }))
+          surface.dispatch(event["name"].string ?? "", .obj(event["context"].object.merging(["value": .num(v)]) { _, b in b }))
         })).accessibilityLabel(text("label"))
       })
-    case "Text": return AnyView(Text(text("text")).font(.subheadline).foregroundStyle(Color.token("ink-soft")).fixedSize(horizontal: false, vertical: true))
-    default: return AnyView(Text("[no view for \(c["component"].string ?? "?")]"))
+    case "Text": return AnyView(Text(text("text")).font(.subheadline).foregroundStyle(Color.token("ink-soft")).fixedSize(horizontal: false, vertical: true).padding(.horizontal, margin(id)))
+    case "MapView":
+      guard let map = surface.canvas("MapView") else { break }
+      return AnyView(Holder(view: map, label: text("label"), show: get("show")).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) { HStack(spacing: 8) { children(c, scope) }.padding(8) })
+    case "Page": return AnyView(ScrollView { VStack(alignment: .leading, spacing: 12) { children(c, scope) }.padding(16) }.frame(maxHeight: .infinity))
+    case "Section":
+      return AnyView(VStack(alignment: .leading, spacing: 0) {
+        Text(text("title")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.token("ink-soft")).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+        children(c, scope)
+      })
+    case "Row": return AnyView(row(c, id, get, act, leads: c.has("action")))
+    case "AreaRow": return AnyView(HStack(spacing: 4) { row(c, id, get, act, leads: false); one(c, "trailing", scope).fixedSize() })
+    case "Switch":
+      return AnyView(Toggle(isOn: Binding(get: { get("on").truthy }, set: { _ in act() })) { lines(text("label"), text("detail")) }
+        .tint(Color.token("accent")).padding(.vertical, 8).frame(minHeight: 56).accessibilityIdentifier("\(id)_\(scope["id"].string ?? "")"))
+    case "Segments":
+      let parts = list(c, scope).map { (c: surface.components[$0.id] ?? .null, scope: $0.scope) }
+      let chosen = parts.firstIndex { surface.resolve($0.c["selected"], scope: $0.scope).truthy } ?? 0
+      return AnyView(SwiftUI.Picker(text("label"), selection: Binding(get: { chosen }, set: { i in
+        let e = parts[i].c["action"]["event"]
+        surface.dispatch(e["name"].string ?? "", surface.resolve(e["context"], scope: parts[i].scope))
+      })) { ForEach(parts.indices, id: \.self) { Text(surface.resolve(parts[$0].c["label"], scope: parts[$0].scope).string ?? "").tag($0) } }
+        .pickerStyle(.segmented).padding(.horizontal, 12).padding(.vertical, 6))
+    case "Notice":
+      return AnyView(HStack(spacing: 10) {
+        Text(text("text")).font(.subheadline).foregroundStyle(Color.token(text("tone") == "warn" ? "warn" : "ink")).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier(id)
+          .onChange(of: text("text"), initial: true) { _, now in AccessibilityNotification.Announcement(now).post() }
+        one(c, "trailing", scope)
+      }.padding(12).background(Color.token("raised"), in: .rect(cornerRadius: 12)).padding(.horizontal, margin(id)).padding(.vertical, 4))
+    case "Empty":
+      return AnyView(VStack(spacing: 8) {
+        Image(systemName: Self.icons[text("icon")] ?? "map").font(.largeTitle).foregroundStyle(Color.token("ink-soft"))
+        Text(text("title")).font(.headline)
+        Text(text("text")).font(.subheadline).foregroundStyle(Color.token("ink-soft")).multilineTextAlignment(.center)
+        children(c, scope)
+      }.frame(maxWidth: .infinity).padding(.vertical, 24))
+    default: break
     }
+    return AnyView(Text("[no view for \(c["component"].string ?? "?")]"))
+  }
+
+  /// What stands directly on the screen needs the margin that pages and sheets give to their parts.
+  private func margin(_ id: String) -> CGFloat { (surface.components["root"] ?? J.null)["children"].array.contains(J.str(id)) ? 12 : 0 }
+
+  private func lines(_ title: String, _ detail: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title).fontWeight(.semibold)
+      if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(Color.token("ink-soft")) }
+    }
+  }
+  /// A line in a list, with what there is of icon, second line, progress and value.
+  private func row(_ c: J, _ id: String, _ get: @escaping (String) -> J, _ act: @escaping () -> Void, leads: Bool) -> some View {
+    let text = { (k: String) in get(k).string ?? "" }, warn = text("tone") == "warn"
+    return Button(action: act) {
+      HStack(spacing: 12) {
+        if let icon = get("icon").string { Image(systemName: Self.icons[icon] ?? "questionmark").frame(width: 26) }
+        VStack(alignment: .leading, spacing: 4) {
+          lines(text("title"), text("detail"))
+          if let done = get("progress").number { ProgressView(value: min(max(done, 0), 1)).tint(Color.token(warn ? "warn" : "accent")) }
+        }
+        Spacer(minLength: 8)
+        if !text("value").isEmpty { Text(text("value")).font(.subheadline).foregroundStyle(Color.token("ink-soft")) }
+        if leads { Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Color.token("ink-soft")) }
+      }
+      .foregroundStyle(Color.token(warn ? "warn" : "ink")).padding(.vertical, 8).frame(minHeight: 52).contentShape(.rect)
+    }
+    .buttonStyle(.plain).disabled(!c.has("action")).accessibilityIdentifier(id)
+    .overlay(alignment: .top) { Divider() }
+    .padding(.horizontal, margin(id))
   }
 
   private func button(_ c: J, _ id: String, _ label: String, pressed: Bool, _ act: @escaping () -> Void) -> some View {
@@ -149,11 +212,12 @@ struct ScreenView: View {
         .contentShape(.rect).opacity(enabled ? 1 : 0.38)
     }
   }
-  private static let icons = ["undo": "arrow.uturn.backward", "redo": "arrow.uturn.forward", "layers": "square.3.layers.3d", "locate": "location", "link": "link", "trash": "trash", "eye": "eye"]
+  private static let icons = ["undo": "arrow.uturn.backward", "redo": "arrow.uturn.forward", "layers": "square.3.layers.3d", "locate": "location", "link": "link", "trash": "trash", "eye": "eye",
+    "map": "map", "plus": "plus", "rect": "rectangle.dashed", "share": "square.and.arrow.up", "draw": "pencil"]
 
   private func one(_ c: J, _ key: String, _ scope: J) -> AnyView { c[key].string.map { node($0, scope) } ?? AnyView(EmptyView()) }
   private func list(_ c: J, _ scope: J) -> [(id: String, scope: J)] {
-    if let row = c["children"]["componentId"].string { return picker.resolve(.obj(["@path": c["children"]["path"]]), scope: scope).array.map { (id: row, scope: $0) } }
+    if let row = c["children"]["componentId"].string { return surface.resolve(.obj(["@path": c["children"]["path"]]), scope: scope).array.map { (id: row, scope: $0) } }
     return c["children"].array.compactMap { $0.string.map { (id: $0, scope: scope) } }
   }
   private func children(_ c: J, _ scope: J) -> some View {
@@ -185,10 +249,4 @@ private struct PanePair: View {
       .coordinateSpace(.named("panes"))
     }
   }
-}
-
-private struct PaneHolder: UIViewRepresentable {
-  let pane: Pane, label: String
-  func makeUIView(context: Context) -> Pane { pane }
-  func updateUIView(_ v: Pane, context: Context) { v.accessibilityLabel = label }
 }

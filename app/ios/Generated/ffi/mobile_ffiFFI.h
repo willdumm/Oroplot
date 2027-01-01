@@ -243,6 +243,22 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_FETCHER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_FETCHER_METHOD0
+typedef void (*UniffiCallbackInterfaceFetcherMethod0)(uint64_t, RustBuffer, uint64_t, uint64_t, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_FETCHER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_FETCHER
+typedef struct UniffiVTableCallbackInterfaceFetcher {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceFetcherMethod0 _Nonnull fetch;
+} UniffiVTableCallbackInterfaceFetcher;
+
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_ENGINE
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_ENGINE
 uint64_t uniffi_mobile_ffi_fn_clone_engine(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -291,12 +307,17 @@ void uniffi_mobile_ffi_fn_free_tileserver(uint64_t handle, RustCallStatus *_Nonn
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_TILESERVER_NEW
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_TILESERVER_NEW
-uint64_t uniffi_mobile_ffi_fn_constructor_tileserver_new(RustBuffer dem, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_mobile_ffi_fn_constructor_tileserver_new(uint64_t areas, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_ADDRESS
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_ADDRESS
 RustBuffer uniffi_mobile_ffi_fn_method_tileserver_address(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_FORGET_ABSENT
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_FORGET_ABSENT
+void uniffi_mobile_ffi_fn_method_tileserver_forget_absent(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_TILESERVER_PAUSE
@@ -314,89 +335,94 @@ int8_t uniffi_mobile_ffi_fn_method_tileserver_resume(uint64_t ptr, RustCallStatu
 RustBuffer uniffi_mobile_ffi_fn_method_tileserver_stats(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREADOWNLOAD
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREADOWNLOAD
-uint64_t uniffi_mobile_ffi_fn_clone_areadownload(uint64_t handle, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREAS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREAS
+uint64_t uniffi_mobile_ffi_fn_clone_areas(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREADOWNLOAD
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREADOWNLOAD
-void uniffi_mobile_ffi_fn_free_areadownload(uint64_t handle, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREAS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREAS
+void uniffi_mobile_ffi_fn_free_areas(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_CANCEL
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_CANCEL
-void uniffi_mobile_ffi_fn_method_areadownload_cancel(uint64_t ptr, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_AREAS_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_AREAS_NEW
+uint64_t uniffi_mobile_ffi_fn_constructor_areas_new(RustBuffer folder, RustBuffer layers, uint64_t fetcher, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_FINISH
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_FINISH
-RustBuffer uniffi_mobile_ffi_fn_method_areadownload_finish(uint64_t ptr, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_AREA_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_AREA_SCREEN
+uint64_t uniffi_mobile_ffi_fn_method_areas_area_screen(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_GIVE_FILE
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_GIVE_FILE
-void uniffi_mobile_ffi_fn_method_areadownload_give_file(uint64_t ptr, uint32_t id, RustBuffer file, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_DUE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_DUE
+RustBuffer uniffi_mobile_ffi_fn_method_areas_due(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_PROGRESS
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_PROGRESS
-RustBuffer uniffi_mobile_ffi_fn_method_areadownload_progress(uint64_t ptr, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SET_PHONE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SET_PHONE
+void uniffi_mobile_ffi_fn_method_areas_set_phone(uint64_t ptr, RustBuffer network, uint64_t free, RustBuffer today, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_WANTS
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREADOWNLOAD_WANTS
-RustBuffer uniffi_mobile_ffi_fn_method_areadownload_wants(uint64_t ptr, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SETTINGS_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SETTINGS_SCREEN
+uint64_t uniffi_mobile_ffi_fn_method_areas_settings_screen(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREAPLANNER
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREAPLANNER
-uint64_t uniffi_mobile_ffi_fn_clone_areaplanner(uint64_t handle, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_TAKE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_TAKE
+int8_t uniffi_mobile_ffi_fn_method_areas_take(uint64_t ptr, RustBuffer key, uint16_t status, RustBuffer etag, RustBuffer file, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREAPLANNER
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREAPLANNER
-void uniffi_mobile_ffi_fn_free_areaplanner(uint64_t handle, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_FETCHER
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_FETCHER
+uint64_t uniffi_mobile_ffi_fn_clone_fetcher(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_AREAPLANNER_NEW
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_AREAPLANNER_NEW
-uint64_t uniffi_mobile_ffi_fn_constructor_areaplanner_new(RustBuffer layers, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_FETCHER
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_FETCHER
+void uniffi_mobile_ffi_fn_free_fetcher(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAPLANNER_ABSENT
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAPLANNER_ABSENT
-void uniffi_mobile_ffi_fn_method_areaplanner_absent(uint64_t ptr, RustBuffer url, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_INIT_CALLBACK_VTABLE_FETCHER
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_INIT_CALLBACK_VTABLE_FETCHER
+void uniffi_mobile_ffi_fn_init_callback_vtable_fetcher(const UniffiVTableCallbackInterfaceFetcher* _Nonnull vtable
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAPLANNER_GIVE
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAPLANNER_GIVE
-void uniffi_mobile_ffi_fn_method_areaplanner_give(uint64_t ptr, RustBuffer to, RustBuffer bytes, RustBuffer etag, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_FETCHER_FETCH
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_FETCHER_FETCH
+RustBuffer uniffi_mobile_ffi_fn_method_fetcher_fetch(uint64_t ptr, RustBuffer url, uint64_t offset, uint64_t length, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAPLANNER_SURVEY
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAPLANNER_SURVEY
-RustBuffer uniffi_mobile_ffi_fn_method_areaplanner_survey(uint64_t ptr, RustBuffer shape_json, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_SCREEN
+uint64_t uniffi_mobile_ffi_fn_clone_screen(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREASURVEY
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_AREASURVEY
-uint64_t uniffi_mobile_ffi_fn_clone_areasurvey(uint64_t handle, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_SCREEN
+void uniffi_mobile_ffi_fn_free_screen(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREASURVEY
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_AREASURVEY
-void uniffi_mobile_ffi_fn_free_areasurvey(uint64_t handle, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_SCREEN_HANDLE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_SCREEN_HANDLE
+RustBuffer uniffi_mobile_ffi_fn_method_screen_handle(uint64_t ptr, RustBuffer event, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREASURVEY_BYTES
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREASURVEY_BYTES
-uint64_t uniffi_mobile_ffi_fn_method_areasurvey_bytes(uint64_t ptr, RustBuffer layer, RustBuffer level, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_WORK
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_WORK
+uint64_t uniffi_mobile_ffi_fn_clone_work(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREASURVEY_DOWNLOAD
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREASURVEY_DOWNLOAD
-uint64_t uniffi_mobile_ffi_fn_method_areasurvey_download(uint64_t ptr, RustBuffer folder, RustBuffer choice, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_WORK
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_WORK
+void uniffi_mobile_ffi_fn_free_work(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_WORK_RUN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_WORK_RUN
+RustBuffer uniffi_mobile_ffi_fn_method_work_run(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_BENCH
@@ -427,11 +453,6 @@ void uniffi_mobile_ffi_fn_func_save_photo(RustBuffer folder, RustBuffer json, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_UNPACK_PHOTO
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_UNPACK_PHOTO
 RustBuffer uniffi_mobile_ffi_fn_func_unpack_photo(RustBuffer file, RustBuffer folder, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_RESUME_AREA
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_RESUME_AREA
-RustBuffer uniffi_mobile_ffi_fn_func_resume_area(RustBuffer folder, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_MOBILE_FFI_RUSTBUFFER_ALLOC
@@ -730,12 +751,6 @@ uint16_t uniffi_mobile_ffi_checksum_func_unpack_photo(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_FUNC_RESUME_AREA
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_FUNC_RESUME_AREA
-uint16_t uniffi_mobile_ffi_checksum_func_resume_area(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_ENGINE_ADD_TILE
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_ENGINE_ADD_TILE
 uint16_t uniffi_mobile_ffi_checksum_method_engine_add_tile(void
@@ -766,6 +781,12 @@ uint16_t uniffi_mobile_ffi_checksum_method_tileserver_address(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_FORGET_ABSENT
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_FORGET_ABSENT
+uint16_t uniffi_mobile_ffi_checksum_method_tileserver_forget_absent(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_PAUSE
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_TILESERVER_PAUSE
 uint16_t uniffi_mobile_ffi_checksum_method_tileserver_pause(void
@@ -784,63 +805,51 @@ uint16_t uniffi_mobile_ffi_checksum_method_tileserver_stats(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_CANCEL
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_CANCEL
-uint16_t uniffi_mobile_ffi_checksum_method_areadownload_cancel(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_AREA_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_AREA_SCREEN
+uint16_t uniffi_mobile_ffi_checksum_method_areas_area_screen(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_FINISH
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_FINISH
-uint16_t uniffi_mobile_ffi_checksum_method_areadownload_finish(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_DUE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_DUE
+uint16_t uniffi_mobile_ffi_checksum_method_areas_due(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_GIVE_FILE
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_GIVE_FILE
-uint16_t uniffi_mobile_ffi_checksum_method_areadownload_give_file(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_SET_PHONE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_SET_PHONE
+uint16_t uniffi_mobile_ffi_checksum_method_areas_set_phone(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_PROGRESS
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_PROGRESS
-uint16_t uniffi_mobile_ffi_checksum_method_areadownload_progress(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_SETTINGS_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_SETTINGS_SCREEN
+uint16_t uniffi_mobile_ffi_checksum_method_areas_settings_screen(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_WANTS
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREADOWNLOAD_WANTS
-uint16_t uniffi_mobile_ffi_checksum_method_areadownload_wants(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_TAKE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_TAKE
+uint16_t uniffi_mobile_ffi_checksum_method_areas_take(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAPLANNER_ABSENT
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAPLANNER_ABSENT
-uint16_t uniffi_mobile_ffi_checksum_method_areaplanner_absent(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_FETCHER_FETCH
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_FETCHER_FETCH
+uint16_t uniffi_mobile_ffi_checksum_method_fetcher_fetch(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAPLANNER_GIVE
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAPLANNER_GIVE
-uint16_t uniffi_mobile_ffi_checksum_method_areaplanner_give(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_SCREEN_HANDLE
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_SCREEN_HANDLE
+uint16_t uniffi_mobile_ffi_checksum_method_screen_handle(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAPLANNER_SURVEY
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAPLANNER_SURVEY
-uint16_t uniffi_mobile_ffi_checksum_method_areaplanner_survey(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREASURVEY_BYTES
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREASURVEY_BYTES
-uint16_t uniffi_mobile_ffi_checksum_method_areasurvey_bytes(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREASURVEY_DOWNLOAD
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREASURVEY_DOWNLOAD
-uint16_t uniffi_mobile_ffi_checksum_method_areasurvey_download(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_WORK_RUN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_WORK_RUN
+uint16_t uniffi_mobile_ffi_checksum_method_work_run(void
     
 );
 #endif
@@ -856,9 +865,9 @@ uint16_t uniffi_mobile_ffi_checksum_constructor_tileserver_new(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_AREAPLANNER_NEW
-#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_AREAPLANNER_NEW
-uint16_t uniffi_mobile_ffi_checksum_constructor_areaplanner_new(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_AREAS_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_AREAS_NEW
+uint16_t uniffi_mobile_ffi_checksum_constructor_areas_new(void
     
 );
 #endif

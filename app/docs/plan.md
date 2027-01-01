@@ -239,6 +239,10 @@ rather than fitting to a false horizon.
   the files in any order, also after the app was closed. The phone only fetches ranges. What may be downloaded and from where is in `app/map/layers.json`.
   `cargo run --release -p app-core --example save_area` does the same on a computer. From the real servers, at standard detail: a 50 km square of Kodiak, 17 requests
   for the sizes and 72 for 69 MB; a five-sided shape at Rainier, 18 and 66 for 39 MB.
+- **One tile source for the map** (2026-12-31): the map asks only the app's own server. It answers from a saved area, or else from the online archives
+  by range requests. So several areas need no extra map sources, and the map works online too. Without signal, what isn't saved counts as absent.
+- **Downloads:** the core says which parts should be on their way (`Areas::due`); the phone compares that with its running transfers. Pausing, mobile data,
+  a full phone and a restart are all changes of that list. iOS goes on with them while the app is closed.
 - **The map comes from our copy of Protomaps for North America** (18 GB, zooms 0-14), the one Wingbeat uses. Elsewhere there is terrain and no map until a
   planet copy is hosted.
 - Satellite and topo layers in the web demo (Esri, OpenTopoMap) aren't assumed to allow
@@ -475,7 +479,7 @@ component, screen, type or helper, look for one to extend.
 
 Phase 1 was finished on 2026-12-31. `.github/workflows/android.yml` compiles the core for Android on every change to it.
 
-Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them; named maps with import and export; the map screen's
+Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (built, to be tried on a phone); named maps with import and export; the map screen's
 other sheets, recording a track; sharing between phones.
 
 Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase

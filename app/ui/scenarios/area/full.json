@@ -1,0 +1,102 @@
+{
+ "title": "Too big for this phone",
+ "given": {
+  "state": {
+   "drawn": false,
+   "rings": [],
+   "level": "standard",
+   "left_out": [],
+   "include": false,
+   "sizes": [
+    [
+     "map",
+     {
+      "light": 21000000,
+      "standard": 21000000,
+      "fine": 21000000
+     }
+    ],
+    [
+     "terrain",
+     {
+      "light": 37000000,
+      "standard": 37000000,
+      "fine": 37000000
+     }
+    ]
+   ]
+  },
+  "phone": {
+   "network": "wifi",
+   "free": 9000000,
+   "today": "2026-12-31"
+  }
+ },
+ "expect": {
+  "shape": "rect",
+  "map": {
+   "image": "region",
+   "me": null,
+   "frame": [
+    40,
+    40
+   ],
+   "grips": true
+  },
+  "level": "standard",
+  "with": "basic",
+  "sheet": null,
+  "levels": [
+   {
+    "id": "light",
+    "on": false
+   },
+   {
+    "id": "standard",
+    "on": true
+   },
+   {
+    "id": "fine",
+    "on": false
+   }
+  ],
+  "parts": [
+   {
+    "id": "map",
+    "bytes": 21000000,
+    "on": true
+   },
+   {
+    "id": "terrain",
+    "bytes": 37000000,
+    "on": true
+   }
+  ],
+  "notice": {
+   "key": "full",
+   "tone": "warn",
+   "bytes": 9000000
+  },
+  "primary": {
+   "key": "save",
+   "bytes": 58000000,
+   "enabled": false
+  },
+  "can_undo": false
+ },
+ "go": {
+  "back": "back",
+  "save": "settings/downloading",
+  "shape:rect": "area/choose",
+  "shape:draw": "area/drawing",
+  "level:standard": "area/choose",
+  "level:light": "area/light",
+  "level:fine": "area/fine",
+  "include:open": "area/include",
+  "include:map": "-",
+  "include:terrain": "area/no-terrain",
+  "include:aerial": "area/aerial",
+  "close": "area/choose",
+  "undo": "-"
+ }
+}

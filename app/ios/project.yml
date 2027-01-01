@@ -22,7 +22,8 @@ targets:
       - path: Generated/mobile_ffi.swift
       - path: Resources
         buildPhase: resources
-      - path: ../ui/screens/pair-picker.json
+      - path: Screens # the layouts with their shared parts put in, by get-map.sh
+        type: folder
         buildPhase: resources
       - path: ../ui/strings/en.json
         buildPhase: resources
@@ -40,7 +41,7 @@ targets:
       - path: ../map # style, fonts and icons, made by app/tools/make-style.mjs
         type: folder
         buildPhase: resources
-      - path: Region # one offline region, fetched by app/ios/get-map.sh; without it the app has no map screen
+      - path: Region # a saved area for the offline check, fetched by app/ios/get-map.sh; the app works without it
         type: folder
         buildPhase: resources
         optional: true

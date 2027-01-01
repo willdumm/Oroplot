@@ -1,0 +1,25 @@
+# Settings
+
+**Purpose:** what isn't needed every day. Saved areas first, then the user's own layers, then the rest, all on one page.
+
+- Tapping a saved area opens a sheet: change its shape, detail or layers (opens "Save an area" with it), share it to another phone, rename, delete.
+- The user can add layers by address, here or in the layers on the map. They work online only; only layers on the app's own list can be downloaded.
+- On mobile data a download waits for Wi-Fi. The list can override it for one download. An interrupted one goes on by itself.
+  An update replaces the old files only when complete.
+- Before deleting an area, the app says what stops working: photos in the area can't be matched again.
+
+Logic: `app_core::screens::Settings`. Layout: `ui/screens/settings.json`. The states are in `ui/scenarios/settings/`; those with `given` are tested against the logic.
+
+| State of an area | When | Its button |
+|---|---|---|
+| `ready` | saved | none |
+| `loading` | parts are coming | Pause |
+| `held` | paused by the user; also after the app was closed | Go on |
+| `wifi` | on mobile data, which isn't allowed for it yet | Use mobile data |
+| `paused` | no signal | none, it goes on by itself |
+| `stopped` | eight parts failed in a row, a part couldn't be written, or the server has a new version of the file | Try again. For a new version the area is planned again and starts from the beginning |
+| `failed` | less space than is still to come | Try again |
+
+- An area that is still downloading for the first time can be changed or deleted, not renamed or shared.
+- **Not built yet, and so not shown in the app:** own layers, units, permissions, about; "a newer map is available"; sharing an area; how many photos
+  depend on an area; the small map beside each area.

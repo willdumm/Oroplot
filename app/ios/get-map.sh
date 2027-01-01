@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fetches what the map needs and git doesn't hold:
 #   Region/     the trial region's files, kept in the release region-kodiak-1
+#   Screens/    the layouts of ui/screens with their shared parts
 #   Frameworks/ MapLibre, without Xcode's package manager, whose download of it hung on the cloud Mac
 set -eu
 cd "$(dirname "$0")"
@@ -12,5 +13,12 @@ get Frameworks/m.zip "https://github.com/maplibre/maplibre-native/releases/downl
 echo "$sum  Frameworks/m.zip" | shasum -a 256 -c -
 unzip -q Frameworks/m.zip -d Frameworks && rm Frameworks/m.zip
 
-for f in dem.pmtiles basemap.pmtiles region.json; do get "Region/$f" "https://github.com/willdumm/Oroplot/releases/download/region-kodiak-1/$f"; done
+for f in dem.pmtiles basemap.pmtiles; do get "Region/$f" "https://github.com/willdumm/Oroplot/releases/download/region-kodiak-1/$f"; done
+cat > Region/area.json <<'END'
+{"version": 1, "id": "trial-kodiak", "name": "Kodiak (trial)", "level": "fine", "saved": "2026-12-30",
+ "shape": {"rect": true, "corners": [[-153.6196, 57.3752], [-152.7804, 57.3752], [-152.7804, 57.8248], [-153.6196, 57.8248]]},
+ "layers": [{"id": "map", "file": "basemap.pmtiles", "bytes": 1676936, "attribution": "Protomaps © OpenStreetMap"},
+  {"id": "terrain", "file": "dem.pmtiles", "bytes": 67229336, "attribution": "Mapterhorn"}]}
+END
+node ../tools/screen-file.mjs Screens
 ls -l Region Frameworks

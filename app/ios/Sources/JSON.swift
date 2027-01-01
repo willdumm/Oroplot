@@ -74,6 +74,11 @@ struct Resolver {
       }
       return .str(s)
     case "distance": return .str(metres(a["metres"].number))
+    case "height": return .str(a["metres"].number.map { "\(Int($0.rounded()).formatted()) m" } ?? "")
+    case "size":
+      guard let b = a["bytes"].number else { return .str("…") }
+      return .str(b < 1e9 ? "\(Int((b / 1e6).rounded())) MB" : "\(Int((b / 1e9).rounded())) GB")
+    case "date": return .str(a["day"].string.flatMap { try? Date($0, strategy: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) }?.formatted(date: .abbreviated, time: .omitted) ?? "")
     case "eq": return .bool(a["value"] == a["to"])
     case "has": return .bool(a["value"] != .null)
     case "not": return .bool(!a["value"].truthy)

@@ -1,6 +1,6 @@
 // Writes app/map/: the offline map's style, its fonts and its icons.
 //   BASEMAPS=<@protomaps/basemaps index.js, if not installed here> node app/tools/make-style.mjs
-// In the style, {region} is the folder with the region's files, {map} is app/map, {server} is the tile server's address.
+// In the style, {map} is app/map, {server} is the tile server's address.
 import { mkdir, writeFile } from 'node:fs/promises';
 const { layers, namedFlavor } = await import(process.env.BASEMAPS ?? '@protomaps/basemaps');
 const out = new URL('../map/', import.meta.url), assets = 'https://raw.githubusercontent.com/protomaps/basemaps-assets/main/';
@@ -18,12 +18,14 @@ before('roads_tunnels_other_casing',
 before('address_label',
   { id: 'contours_label', type: 'symbol', ...contour, filter: ['==', ['get', 'index'], 1], layout: { 'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['get', 'ft']], ' ft'], 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'symbol-spacing': 300 }, paint: { 'text-color': brown, 'text-halo-color': '#f6f3ec', 'text-halo-width': 1.5 } });
 const made = (kind, end, type, minzoom) => ({ type, tiles: [`{server}/${kind}/{z}/{x}/{y}.${end}`], minzoom, maxzoom: 14, volatile: true });
+// Saved and online tiles alike come through the tile server.
+const file = (layer) => ({ tiles: [`{server}/file/${layer}/{z}/{x}/{y}`], minzoom: 0, maxzoom: 14, volatile: true });
 await mkdir(out, { recursive: true });
 await writeFile(new URL('style.json', out), JSON.stringify({
   version: 8, name: 'Oroplot offline map', glyphs: '{map}/fonts/{fontstack}/{range}.pbf', sprite: '{map}/sprites/light',
   sources: {
-    basemap: { type: 'vector', url: 'pmtiles://{region}/basemap.pmtiles', attribution: 'Protomaps © OpenStreetMap' },
-    dem: { type: 'raster-dem', url: 'pmtiles://{region}/dem.pmtiles', encoding: 'terrarium', tileSize: 512, attribution: 'Mapterhorn' },
+    basemap: { type: 'vector', ...file('map'), attribution: 'Protomaps © OpenStreetMap' },
+    dem: { type: 'raster-dem', ...file('terrain'), encoding: 'terrarium', tileSize: 512, attribution: 'Mapterhorn' },
     contours: made('contours', 'pbf', 'vector', 10), slope: { ...made('slope', 'png', 'raster', 10), tileSize: 256 },
   },
   layers: list,

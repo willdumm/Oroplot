@@ -22,8 +22,14 @@ pub struct Stats {
     pub starts: u64,
 }
 
+/// Tiles made elsewhere, by layer: `None` if there is no such tile, an error if it may be there on another try.
+pub type Files = dyn Fn(&str, TileId) -> Result<Option<Vec<u8>>, String> + Send + Sync;
+
 struct Shared {
     terrain: Terrain,
+    files: Box<Files>,
+    /// Failed elevation loads that were dealt with, of `Terrain::fetch_errors`.
+    failures: AtomicU64,
     /// Part of every address, so that other apps on the device can't read tiles.
     token: String,
     port: AtomicU16,
@@ -47,17 +53,23 @@ pub struct Server {
 const MOST_OPEN: u64 = 64;
 
 impl Server {
-    pub fn start(terrain: Terrain) -> io::Result<Self> {
+    pub fn start(terrain: Terrain, files: Box<Files>) -> io::Result<Self> {
         let mut seed = [0u8; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
         let token = seed.iter().map(|b| format!("{b:02x}")).collect();
-        let shared = Shared { terrain, token, port: AtomicU16::new(0), stats: Mutex::default() };
+        let shared = Shared { terrain, files, failures: AtomicU64::new(0), token, port: AtomicU16::new(0), stats: Mutex::default() };
         let server = Self { shared: Arc::new(shared), listening: Mutex::new(None), open: Arc::default() };
         server.resume()?;
         Ok(server)
     }
 
-    /// Start of every address: `<address>/contours/{z}/{x}/{y}.pbf`, `<address>/slope/{z}/{x}/{y}.png`, `<address>/ping`.
+    /// Elevation that was absent may be there now: an area was saved, or the network is back.
+    pub fn forget_absent(&self) {
+        self.shared.terrain.forget_absent();
+    }
+
+    /// Start of every address: `<address>/contours/{z}/{x}/{y}.pbf`, `<address>/slope/{z}/{x}/{y}.png`,
+    /// `<address>/file/<layer>/{z}/{x}/{y}`, `<address>/ping`.
     pub fn address(&self) -> String {
         format!("http://127.0.0.1:{}/{}", self.shared.port.load(Relaxed), self.shared.token)
     }
@@ -175,10 +187,12 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     }
     let path = line.strip_prefix("GET ").and_then(|l| l.split(' ').next());
     let t = Instant::now();
-    let reply = path.and_then(|p| p.strip_prefix('/')?.strip_prefix(shared.token.as_str())?.strip_prefix('/')).and_then(|p| respond(p, &shared.terrain));
+    let reply = path.and_then(|p| p.strip_prefix('/')?.strip_prefix(shared.token.as_str())?.strip_prefix('/')).map_or(Ok(None), |p| respond(p, shared));
     let (status, kind, body) = match reply {
-        Some((kind, body)) => ("200 OK", kind, body),
-        None => ("404 Not Found", "text/plain", Vec::new()),
+        Ok(Some((kind, body))) => ("200 OK", kind, body),
+        Ok(None) => ("404 Not Found", "text/plain", Vec::new()),
+        // The map tries again after a while.
+        Err(e) => ("503 Service Unavailable", "text/plain", e.into_bytes()),
     };
     if kind != "text/plain" {
         let (ms, mut s) = (t.elapsed().as_secs_f64() * 1e3, shared.stats.lock().unwrap());
@@ -190,24 +204,38 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     stream.write_all(&body)
 }
 
-fn respond(path: &str, terrain: &Terrain) -> Option<(&'static str, Vec<u8>)> {
+type Reply = Option<(&'static str, Vec<u8>)>;
+
+fn respond(path: &str, shared: &Shared) -> Result<Reply, String> {
     if path == "ping" {
-        return Some(("text/plain", b"ok".to_vec()));
+        return Ok(Some(("text/plain", b"ok".to_vec())));
     }
+    if let Some((layer, id)) = path.strip_prefix("file/").and_then(|p| p.split_once('/')) {
+        let Some(id) = tile_id(id) else { return Ok(None) };
+        return Ok((shared.files)(layer, id)?.map(|bytes| ("application/octet-stream", bytes)));
+    }
+    let (Some((kind, rest)), Some((_, suffix))) = (path.split_once('/'), path.rsplit_once('.')) else { return Ok(None) };
+    let Some(id) = rest.strip_suffix(suffix).and_then(|r| tile_id(r.strip_suffix('.')?)) else { return Ok(None) };
+    let tile = match (kind, suffix) {
+        ("contours", "pbf") => ("application/x-protobuf", contours::tile(&shared.terrain, id)),
+        ("slope", "png") => ("image/png", slope::tile(&shared.terrain, id)),
+        _ => return Ok(None),
+    };
+    // Made with elevation that couldn't be loaded: another try may give the whole tile.
+    let failures = shared.terrain.fetch_errors() as u64;
+    if failures > shared.failures.load(Relaxed) {
+        shared.terrain.forget_absent();
+        shared.failures.fetch_max(failures, Relaxed);
+        return Err("elevation is missing".into());
+    }
+    Ok(Some(tile))
+}
+
+/// `z/x/y`
+fn tile_id(path: &str) -> Option<TileId> {
     let mut parts = path.split('/');
-    let kind = parts.next()?;
-    let (z, x, y) = (parts.next()?.parse::<u8>().ok()?, parts.next()?.parse::<u32>().ok()?, parts.next()?);
-    let (y, suffix) = y.split_once('.')?;
-    let y = y.parse::<u32>().ok()?;
-    if parts.next().is_some() || z > 20 || x >> z != 0 || y >> z != 0 {
-        return None;
-    }
-    let id = TileId::new(z, x, y);
-    match (kind, suffix) {
-        ("contours", "pbf") => Some(("application/x-protobuf", contours::tile(terrain, id))),
-        ("slope", "png") => Some(("image/png", slope::tile(terrain, id))),
-        _ => None,
-    }
+    let (z, x, y) = (parts.next()?.parse::<u8>().ok()?, parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+    (parts.next().is_none() && z <= 20 && x >> z == 0 && y >> z == 0).then(|| TileId::new(z, x, y))
 }
 
 #[cfg(test)]
@@ -216,7 +244,7 @@ mod tests {
     use terrain::synthetic::{peaks_fn, terrain_from_fn, test_range};
 
     fn server() -> Server {
-        Server::start(terrain_from_fn(peaks_fn(300.0, test_range(-121.7, 46.8)), 12)).unwrap()
+        Server::start(terrain_from_fn(peaks_fn(300.0, test_range(-121.7, 46.8)), 12), Box::new(|_, _| Ok(None))).unwrap()
     }
 
     fn get(address: &str, path: &str) -> io::Result<(String, Vec<u8>)> {
@@ -249,6 +277,38 @@ mod tests {
         let other = format!("http://127.0.0.1:{}/wrong", s.shared.port.load(Relaxed));
         assert!(get(&other, "ping").unwrap().0.starts_with("HTTP/1.1 404"));
         assert_eq!(s.stats().tiles, 2);
+    }
+
+    #[test]
+    fn passes_files_on_and_says_when_to_try_again() {
+        struct Lost;
+        impl terrain::TileSource for Lost {
+            fn min_zoom(&self) -> u8 {
+                0
+            }
+            fn max_zoom(&self) -> u8 {
+                12
+            }
+            fn tile_size(&self) -> u32 {
+                512
+            }
+            fn fetch(&self, _: TileId) -> Result<Option<terrain::ElevationTile>, terrain::TerrainError> {
+                Err(terrain::TerrainError::Config("no signal".into()))
+            }
+        }
+        let files = |layer: &str, id: TileId| match id.z {
+            1 => Ok(Some(format!("{layer} {}", id.x).into_bytes())),
+            2 => Ok(None),
+            _ => Err("no signal".to_string()),
+        };
+        let s = Server::start(Terrain::new(vec![Box::new(Lost)], 1 << 20).unwrap(), Box::new(files)).unwrap();
+        let ask = |path: &str| get(&s.address(), path).unwrap();
+        assert_eq!(ask("file/map/1/1/0").1, b"map 1");
+        assert!(ask("file/map/2/1/0").0.starts_with("HTTP/1.1 404"));
+        assert!(ask("file/map/3/1/0").0.starts_with("HTTP/1.1 503"));
+        for _ in 0..2 {
+            assert!(ask("contours/12/1/1.pbf").0.starts_with("HTTP/1.1 503"), "each time, as the gap isn't kept");
+        }
     }
 
     #[test]

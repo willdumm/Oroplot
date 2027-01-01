@@ -11,7 +11,7 @@
     "state": "ready",
     "bytes": 58000000,
     "got": 58000000,
-    "note": "saved Dec 28",
+    "day": "2026-12-28",
     "thumb": "map-region",
     "progress": null,
     "tone": "plain",
@@ -20,14 +20,14 @@
    {
     "id": "adams",
     "name": "Mount Adams",
-    "state": "update",
+    "state": "ready",
     "bytes": 73000000,
     "got": 73000000,
-    "note": "",
+    "day": "2026-12-31",
     "thumb": "map-edge",
     "progress": null,
     "tone": "plain",
-    "action": true
+    "action": false
    }
   ],
   "own": [
@@ -52,7 +52,6 @@
   "new": "area/choose",
   "open:rainier": "settings/area",
   "open:adams": "-",
-  "area:adams": "settings/downloading",
   "edit": "-",
   "layer_add": "settings/add-layer",
   "units": "-",

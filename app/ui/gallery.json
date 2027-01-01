@@ -123,10 +123,17 @@
     "start",
     "empty",
     "downloading",
+    "wifi",
     "paused",
+    "held",
+    "stopped",
     "full",
+    "update",
     "area",
+    "delete-alone",
     "delete",
+    "unfinished",
+    "unfinished-delete",
     "add-layer"
    ]
   },
@@ -144,7 +151,10 @@
     "aerial",
     "no-terrain",
     "mobile-data",
-    "large"
+    "large",
+    "sizing",
+    "offline",
+    "full"
    ]
   }
  },

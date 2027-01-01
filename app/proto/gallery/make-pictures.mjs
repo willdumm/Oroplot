@@ -30,7 +30,7 @@ const info = JSON.parse(await readFile(out + 'pictures.json', 'utf8').catch(() =
 const MAPS = { paradise: [[-121.724, 46.8005], 12.75], slope: [[-121.724, 46.8005], 12.75, 1], region: [[-121.74, 46.8], 8.75, 0, [620, 760]], edge: [[-121.62, 46.632], 11.2], view: [[-121.737, 46.812], 10.9] };
 if (!only || only === 'maps') {
   await p.evaluate(async () => {
-    const o = location.origin, t = (await (await fetch('/map/style.json')).text()).replaceAll('{region}', o + '/region').replaceAll('{map}', o + '/map').replaceAll('{server}', o + '/t');
+    const o = location.origin, t = (await (await fetch('/map/style.json')).text()).replaceAll('{server}/file/map/', `pmtiles://${o}/region/basemap.pmtiles/`).replaceAll('{server}/file/terrain/', `pmtiles://${o}/region/dem.pmtiles/`).replaceAll('{map}', o + '/map').replaceAll('{server}', o + '/t');
     maplibregl.addProtocol('pmtiles', new pmtiles.Protocol().tile); window.map = new maplibregl.Map({ container: 'm', style: JSON.parse(t), center: [-121.7, 46.8], zoom: 9, preserveDrawingBuffer: true, attributionControl: false, fadeDuration: 0 });
     await new Promise((r) => map.once('load', r));
   });

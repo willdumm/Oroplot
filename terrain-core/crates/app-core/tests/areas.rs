@@ -1,100 +1,16 @@
-//! An area from the first question to the finished folder, with made-up archives in place of the network.
+//! An area from the first question to the finished folder.
+mod common;
 use app_core::areas::*;
-use pmtiles_sync::*;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-
-const CATALOG: &str = r#"{"layers": [
- {"id": "map", "file": "basemap.pmtiles", "attribution": "M", "zooms": [{"from": 0, "to": 5, "beyond_km": 150}, {"from": 6, "to": 9}],
-  "sources": [{"url": "map", "from": 0, "to": 9}]},
- {"id": "terrain", "file": "dem.pmtiles", "attribution": "T", "levels": {"light": 8, "standard": 9, "fine": 10},
-  "zooms": [{"from": 5, "to": 7, "beyond_km": 150}, {"from": 8, "to": 8, "beyond_km": 10}, {"from": 9, "to": 10}],
-  "sources": [{"url": "world", "from": 0, "to": 8}, {"url": "fine-{x}-{y}", "from": 9, "to": 10, "per": 6}]}
-]}"#;
-
-/// Around the corner of four z6 tiles, one of which has no archive of its own.
-fn shape() -> Shape {
-    Shape { corners: vec![[-0.8, 0.5], [0.9, 0.6], [0.7, -0.9], [-0.6, -0.7]], rect: false }
-}
-
-fn tile(name: &str, z: u8, x: u32, y: u32) -> Vec<u8> {
-    format!("{name} {z}/{x}/{y} ").repeat(3 + (x + y) as usize % 50).into_bytes()
-}
-
-/// All tiles of `zooms` near the middle of the world that `has` allows.
-fn archive(name: &str, zooms: std::ops::RangeInclusive<u8>, kind: TileType, has: impl Fn(u8, u32, u32) -> bool) -> Vec<u8> {
-    let mut tiles = Vec::new();
-    for z in zooms {
-        let (n, half) = (1u32 << z, 1u32 << z >> 1);
-        for x in half.saturating_sub(12)..(half + 12).min(n) {
-            tiles.extend((half.saturating_sub(12)..(half + 12).min(n)).filter(|&y| has(z, x, y)).map(|y| ((z, x, y), tile(name, z, x, y))));
-        }
-    }
-    let gzip = if kind == TileType::Mvt { Compression::Gzip } else { Compression::None };
-    let opts = WriterOptions { tile_type: kind, tile_compression: gzip, max_root_entries: 50, metadata: format!("{{\"of\":\"{name}\"}}"), ..Default::default() };
-    let mut out = Vec::new();
-    write_archive(&mut out, tiles, &opts).unwrap();
-    out
-}
-
-struct Net(HashMap<String, Vec<u8>>);
-
-impl Net {
-    fn new() -> Self {
-        let mut all = HashMap::from([
-            ("map".to_string(), archive("map", 0..=9, TileType::Mvt, |_, _, _| true)),
-            ("world".to_string(), archive("world", 0..=8, TileType::Webp, |_, _, _| true)),
-        ]);
-        for (px, py) in [(31, 31), (32, 31), (31, 32)] {
-            let name = format!("fine-{px}-{py}");
-            all.insert(name.clone(), archive(&name, 9..=10, TileType::Webp, |z, x, y| (x >> (z - 6), y >> (z - 6)) == (px, py)));
-        }
-        Self(all)
-    }
-
-    fn get(&self, r: &ByteRange) -> Option<Vec<u8>> {
-        let all = self.0.get(&r.url)?;
-        Some(all[r.offset as usize..all.len().min((r.offset + r.length) as usize)].to_vec())
-    }
-
-    /// Answers until the survey is ready; also returns the number of requests.
-    fn survey(&self, planner: &Planner, shape: &Shape) -> (Survey, usize) {
-        let mut asked = 0;
-        for _ in 0..8 {
-            let need = match planner.survey(shape).unwrap() {
-                Answer::Ready(s) => return (s, asked),
-                Answer::Need(need) => need,
-            };
-            asked += need.len();
-            for q in need {
-                match self.get(&q) {
-                    Some(b) => planner.give(&q, b, Some("v1".into())).unwrap(),
-                    None => planner.absent(&q.url),
-                }
-            }
-        }
-        panic!("it keeps asking")
-    }
-
-    fn fetch(&self, d: &Download, count: usize) {
-        for (id, w) in d.wants().into_iter().rev().take(count) {
-            assert_eq!(w.etag.as_deref(), Some("v1"));
-            d.give(id, &self.get(&w).unwrap()).unwrap();
-        }
-    }
-}
+use common::*;
+use pmtiles_sync::Reader;
+use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+use terrain::TileId;
 
 fn choice(level: &str, layers: &[&str]) -> Choice {
     let layers = layers.iter().map(|s| s.to_string()).collect();
     Choice { id: "a1".into(), name: "Null Island".into(), level: level.into(), layers, saved: "2027-01-01".into() }
-}
-
-/// A new empty folder for one test.
-fn temp(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("areas-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -105,8 +21,8 @@ fn names(dir: &Path) -> Vec<String> {
 
 #[test]
 fn saves_exactly_the_tiles_of_the_shape() {
-    let (net, planner, folder) = (Net::new(), Planner::new(CATALOG).unwrap(), temp("exact").join("a1"));
-    let (survey, _) = net.survey(&planner, &shape());
+    let ((net, planner), folder) = (Net::new(), temp("exact").join("a1"));
+    let survey = planner.survey(&shape()).unwrap();
     let job = survey.job(choice("fine", &["map", "terrain"])).unwrap();
     let d = Download::start(&folder, job).unwrap();
     net.fetch(&d, usize::MAX);
@@ -135,14 +51,15 @@ fn saves_exactly_the_tiles_of_the_shape() {
 
 #[test]
 fn sizes_follow_the_choice_and_resizing_asks_for_less() {
-    let (net, planner) = (Net::new(), Planner::new(CATALOG).unwrap());
-    let (s, first) = net.survey(&planner, &shape());
+    let (net, planner) = Net::new();
+    let s = planner.survey(&shape()).unwrap();
+    let first = net.asked.swap(0, Relaxed);
     let size = |level| s.bytes("terrain", level);
     assert!(0 < size("light") && size("light") < size("standard") && size("standard") < size("fine"));
     assert_eq!(s.bytes("map", "light"), s.bytes("map", "fine"));
     let small = Shape::rect(-0.3, -0.2, 0.3, 0.2);
-    let (_, again) = net.survey(&planner, &small);
-    assert_eq!((first, again), (6, 0), "each archive once, then nothing new");
+    planner.survey(&small).unwrap();
+    assert_eq!((first, net.asked.load(Relaxed)), (6, 0), "each archive once, then nothing new");
     let job = s.job(choice("light", &["terrain"])).unwrap();
     assert_eq!(job.area.layers.iter().map(|l| &*l.id).collect::<Vec<_>>(), ["terrain"]);
     assert!(s.job(choice("light", &[])).is_err());
@@ -150,10 +67,10 @@ fn sizes_follow_the_choice_and_resizing_asks_for_less() {
 
 #[test]
 fn goes_on_after_the_app_was_closed() {
-    let (net, planner, dir) = (Net::new(), Planner::new(CATALOG).unwrap(), temp("resume"));
+    let ((net, planner), dir) = (Net::new(), temp("resume"));
     let folder = dir.join("a1");
     assert!(Download::resume(&folder).unwrap().is_none());
-    let job = net.survey(&planner, &shape()).0.job(choice("fine", &["map", "terrain"])).unwrap();
+    let job = planner.survey(&shape()).unwrap().job(choice("fine", &["map", "terrain"])).unwrap();
     let d = Download::start(&folder, job).unwrap();
     let all = d.wants().len();
     assert!(d.give(0, b"short").is_err());
@@ -177,9 +94,9 @@ fn goes_on_after_the_app_was_closed() {
 
 #[test]
 fn an_update_keeps_the_old_area_until_it_is_whole() {
-    let (net, planner, dir) = (Net::new(), Planner::new(CATALOG).unwrap(), temp("update"));
+    let ((net, planner), dir) = (Net::new(), temp("update"));
     let folder = dir.join("a1");
-    let survey = net.survey(&planner, &shape()).0;
+    let survey = planner.survey(&shape()).unwrap();
     let start = |level| Download::start(&folder, survey.job(choice(level, &["terrain"])).unwrap()).unwrap();
     let level = || serde_json::from_slice::<Area>(&std::fs::read(folder.join("area.json")).unwrap()).unwrap().level;
     let d = start("light");
@@ -206,11 +123,52 @@ fn an_update_keeps_the_old_area_until_it_is_whole() {
 
 #[test]
 fn a_new_version_of_an_archive_starts_over() {
-    let (net, planner) = (Net::new(), Planner::new(CATALOG).unwrap());
-    net.survey(&planner, &shape());
-    let query = |offset, length| ByteRange { url: "map".into(), etag: None, offset, length };
-    assert!(planner.give(&query(500, 11), vec![1; 10], Some("v1".into())).is_err());
-    planner.give(&query(500, 10), vec![1; 10], Some("v2".into())).unwrap();
-    let Answer::Need(need) = planner.survey(&shape()).unwrap() else { panic!("it kept the old index") };
-    assert_eq!(need, [query(0, 16384)]);
+    let (net, planner) = Net::new();
+    let (name, id) = ("map", TileId::new(9, 256, 255));
+    let want = Ok(Some(tile(name, 9, 256, 255)));
+    assert_eq!(planner.tile(name, id), want);
+    let asked = net.asked.swap(0, Relaxed);
+    assert_eq!(planner.tile(name, id), want);
+    assert!(asked > 1 && net.asked.swap(0, Relaxed) == 1, "the index is kept");
+    *net.version.lock().unwrap() = "v2";
+    assert!(planner.tile(name, id).is_err());
+    assert_eq!(planner.tile(name, id), want);
+    assert_eq!(planner.tile("terrain", TileId::new(9, 256, 256)), Ok(None), "no archive there");
+    assert_eq!(planner.tile("terrain", TileId::new(12, 0, 0)), Ok(None), "no such zoom");
+}
+
+#[test]
+fn the_map_reads_saved_areas_and_else_the_network() {
+    let (net, dir) = (Arc::new(Net::files()), temp("store"));
+    let open = || Areas::open(&dir, CATALOG, net.clone()).unwrap();
+    let areas = open();
+    let survey = areas.planner().survey(&shape()).unwrap();
+    areas.start(&survey, choice("standard", &["map", "terrain"])).unwrap();
+    assert!(areas.start(&survey, Choice { id: "../x".into(), ..choice("light", &["map"]) }).is_err());
+    let fetch = |areas: &Areas, some: usize| net.deliver(areas, some);
+    assert_eq!(fetch(&areas, 1), [false]);
+    assert_eq!((areas.list().len(), areas.loading()[0].area.name.as_str()), (0, "Null Island"));
+
+    let areas = open();
+    assert!(areas.loading()[0].progress.got > 0, "it goes on after a restart");
+    assert_eq!(fetch(&areas, usize::MAX).iter().filter(|last| **last).count(), 1);
+    assert!(areas.loading().is_empty());
+    assert_eq!(areas.list()[0].id, "a1");
+
+    let (inside, outside) = (TileId::new(9, 256, 256), TileId::new(9, 266, 266));
+    let text = |areas: &Areas, id: TileId| areas.tile("map", id).unwrap().map(|b| b.to_vec());
+    areas.set_phone(Phone { network: Network::None, ..Phone::default() });
+    net.asked.store(0, Relaxed);
+    assert_eq!((text(&areas, inside), text(&areas, outside)), (Some(tile("map", 9, 256, 256)), None));
+    assert_eq!(net.asked.load(Relaxed), 0);
+    areas.set_phone(Phone::default());
+    assert_eq!(text(&areas, outside), Some(tile("map", 9, 266, 266)));
+    let asked = net.asked.load(Relaxed);
+    assert_eq!(text(&areas, outside), Some(tile("map", 9, 266, 266)));
+    assert_eq!(net.asked.load(Relaxed), asked, "kept");
+
+    areas.rename("a1", "Gulf").unwrap();
+    assert_eq!(open().list()[0].name, "Gulf");
+    areas.delete("a1").unwrap();
+    assert!(areas.list().is_empty() && names(&dir).is_empty());
 }

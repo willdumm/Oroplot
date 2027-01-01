@@ -1,6 +1,48 @@
 {
  "title": "Choosing what’s downloaded",
  "note": "Aerial imagery is an example of a later layer.",
+ "given": {
+  "state": {
+   "drawn": false,
+   "rings": [],
+   "level": "standard",
+   "left_out": [
+    "aerial"
+   ],
+   "include": true,
+   "sizes": [
+    [
+     "map",
+     {
+      "light": 21000000,
+      "standard": 21000000,
+      "fine": 21000000
+     }
+    ],
+    [
+     "terrain",
+     {
+      "light": 37000000,
+      "standard": 37000000,
+      "fine": 37000000
+     }
+    ],
+    [
+     "aerial",
+     {
+      "light": 370000000,
+      "standard": 370000000,
+      "fine": 370000000
+     }
+    ]
+   ]
+  },
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "shape": "rect",
   "map": {
@@ -18,17 +60,14 @@
   "levels": [
    {
     "id": "light",
-    "bytes": 38000000,
     "on": false
    },
    {
     "id": "standard",
-    "bytes": 58000000,
     "on": true
    },
    {
     "id": "fine",
-    "bytes": 113000000,
     "on": false
    }
   ],
@@ -54,7 +93,8 @@
    "key": "save",
    "bytes": 58000000,
    "enabled": true
-  }
+  },
+  "can_undo": false
  },
  "go": {
   "back": "back",

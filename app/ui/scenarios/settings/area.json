@@ -1,5 +1,6 @@
 {
  "title": "One saved area",
+ "note": "Sharing comes later in the app.",
  "expect": {
   "notice": null,
   "used": 131000000,
@@ -11,7 +12,7 @@
     "state": "ready",
     "bytes": 58000000,
     "got": 58000000,
-    "note": "saved Dec 28",
+    "day": "2026-12-28",
     "thumb": "map-region",
     "progress": null,
     "tone": "plain",
@@ -20,14 +21,14 @@
    {
     "id": "adams",
     "name": "Mount Adams",
-    "state": "update",
+    "state": "ready",
     "bytes": 73000000,
     "got": 73000000,
-    "note": "",
+    "day": "2026-12-31",
     "thumb": "map-edge",
     "progress": null,
     "tone": "plain",
-    "action": true
+    "action": false
    }
   ],
   "own": [
@@ -42,9 +43,11 @@
   "area": {
    "name": "Mount Rainier",
    "bytes": 58000000,
-   "date": "Dec 2026",
+   "day": "2026-12-28",
    "level": "standard",
-   "with": "basic"
+   "with": "basic",
+   "can_rename": true,
+   "can_share": true
   }
  },
  "go": {
@@ -54,7 +57,6 @@
   "new": "area/choose",
   "open:rainier": "settings/area",
   "open:adams": "-",
-  "area:adams": "settings/downloading",
   "edit": "-",
   "layer_add": "settings/add-layer",
   "units": "-",

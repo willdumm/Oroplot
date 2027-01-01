@@ -1,10 +1,113 @@
 {
  "title": "Phone full",
+ "given": {
+  "saved": [
+   {
+    "version": 1,
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "shape": {
+     "corners": [
+      [
+       -122,
+       46.6
+      ],
+      [
+       -121.5,
+       46.6
+      ],
+      [
+       -121.5,
+       47
+      ],
+      [
+       -122,
+       47
+      ]
+     ],
+     "rect": true
+    },
+    "level": "standard",
+    "saved": "2026-12-28",
+    "layers": [
+     {
+      "id": "map",
+      "file": "m",
+      "bytes": 21000000,
+      "attribution": ""
+     },
+     {
+      "id": "terrain",
+      "file": "t",
+      "bytes": 37000000,
+      "attribution": ""
+     }
+    ]
+   }
+  ],
+  "loading": [
+   {
+    "area": {
+     "version": 1,
+     "id": "adams",
+     "name": "Mount Adams",
+     "shape": {
+      "corners": [
+       [
+        -122,
+        46.6
+       ],
+       [
+        -121.5,
+        46.6
+       ],
+       [
+        -121.5,
+        47
+       ],
+       [
+        -122,
+        47
+       ]
+      ],
+      "rect": true
+     },
+     "level": "standard",
+     "saved": "2026-12-31",
+     "layers": [
+      {
+       "id": "map",
+       "file": "m",
+       "bytes": 21000000,
+       "attribution": ""
+      },
+      {
+       "id": "terrain",
+       "file": "t",
+       "bytes": 52000000,
+       "attribution": ""
+      }
+     ]
+    },
+    "progress": {
+     "got": 31000000,
+     "of": 73000000
+    },
+    "mode": "wifi",
+    "stop": null
+   }
+  ],
+  "phone": {
+   "network": "wifi",
+   "free": 9000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "notice": {
    "key": "full",
    "tone": "warn",
-   "s": "42 MB"
+   "bytes": 33000000
   },
   "used": 89000000,
   "free": 9000000,
@@ -15,7 +118,7 @@
     "state": "ready",
     "bytes": 58000000,
     "got": 58000000,
-    "note": "saved Dec 28",
+    "day": "2026-12-28",
     "thumb": "map-region",
     "progress": null,
     "tone": "plain",
@@ -27,7 +130,7 @@
     "state": "failed",
     "bytes": 73000000,
     "got": 31000000,
-    "note": "",
+    "day": "2026-12-31",
     "thumb": "map-edge",
     "progress": 0.42,
     "tone": "warn",
@@ -50,7 +153,7 @@
   "tab:settings": "settings/start",
   "new": "area/choose",
   "open:rainier": "settings/area",
-  "open:adams": "-",
+  "open:adams": "settings/unfinished",
   "area:adams": "settings/downloading",
   "edit": "-",
   "layer_add": "settings/add-layer",

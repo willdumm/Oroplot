@@ -4,7 +4,7 @@ import Foundation
 @MainActor final class DevLink {
   private var task: Task<Void, Never>?
 
-  func start(_ address: String, apply: @escaping (Picker.Files) -> String?) {
+  func start(_ address: String, apply: @escaping (Picker.Source) -> String?) {
     task?.cancel()
     guard let base = URL(string: address.contains("://") ? address : "http://\(address)"), !address.isEmpty else { return }
     task = Task {
@@ -13,7 +13,7 @@ import Foundation
         if let v = try? await get(base, "version"), v != seen {
           do {
             async let screen = json(base, "pair-picker.json"), strings = json(base, "en.json"), tokens = json(base, "tokens.json"), core = get(base, "core.js")
-            let problem = apply(try await Picker.Files(screen: screen, strings: strings, tokens: tokens, core: core))
+            let problem = apply(try await Picker.Source(screen: screen, strings: strings, tokens: tokens, core: core))
             _ = try? await get(base, "applied?\(v)&\(problem == nil ? "ok" : "problem")")
           } catch { _ = try? await get(base, "applied?\(v)&unreadable") }
           seen = v

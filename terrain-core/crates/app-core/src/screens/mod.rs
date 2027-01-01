@@ -1,0 +1,62 @@
+//! What the screens do and show (`app/docs/plan.md`, section 4.1). Each screen takes events and answers with the data its
+//! layout (`app/ui/screens/`) is filled from. No texts here: the view names them, `app/ui/strings/` has them.
+
+mod area;
+#[cfg(test)]
+mod scenarios;
+mod settings;
+
+pub use area::AreaScreen;
+pub use settings::Settings;
+
+use serde_json::{json, Value};
+
+/// Something slow. The host runs it off the main thread and hands what it returns to the screen, as an event.
+pub type Work = Box<dyn FnOnce() -> Value + Send>;
+
+pub struct Step {
+    /// `/view` of the layout.
+    pub view: Value,
+    /// What the host has to do, each `{"do": …}`:
+    ///
+    /// | | |
+    /// |---|---|
+    /// | `open` | show the screen `screen`, about `id` if there is one |
+    /// | `leave` | go back, or to the tab `to` |
+    /// | `fetch` | compare the running requests with [`crate::areas::Areas::due`] |
+    /// | `map` | the saved areas changed: draw the map again |
+    /// | `name` | ask for a new name instead of `name`, and send it as `renamed` |
+    pub effects: Vec<Value>,
+    pub work: Option<Work>,
+}
+
+impl Step {
+    fn new(view: Value) -> Self {
+        Self { view, effects: Vec::new(), work: None }
+    }
+}
+
+pub trait Screen: Send {
+    /// `event` has a `name` and what belongs to it, from the layout or from the host. All screens know `look`, for the
+    /// start and for changes elsewhere: the phone, a download. A screen ignores what it doesn't know.
+    fn handle(&mut self, event: &Value) -> Step;
+}
+
+fn notice(key: &str, tone: &str, bytes: Option<u64>) -> Value {
+    json!({"key": key, "tone": tone, "bytes": bytes})
+}
+
+/// The layers of an area in one word.
+fn with<'a>(layers: impl Iterator<Item = &'a str>) -> &'static str {
+    let (mut map, mut terrain) = (false, false);
+    for l in layers {
+        map |= l == "map";
+        terrain |= l == "terrain";
+    }
+    match (map, terrain) {
+        (true, true) => "basic",
+        (true, false) => "map",
+        (false, true) => "terrain",
+        (false, false) => "none",
+    }
+}

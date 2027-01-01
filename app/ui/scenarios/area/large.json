@@ -1,5 +1,37 @@
 {
  "title": "Too large",
+ "given": {
+  "state": {
+   "drawn": false,
+   "rings": [],
+   "level": "standard",
+   "left_out": [],
+   "include": false,
+   "sizes": [
+    [
+     "map",
+     {
+      "light": 21000000,
+      "standard": 21000000,
+      "fine": 21000000
+     }
+    ],
+    [
+     "terrain",
+     {
+      "light": 2079000000,
+      "standard": 2079000000,
+      "fine": 2079000000
+     }
+    ]
+   ]
+  },
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "shape": "rect",
   "map": {
@@ -18,17 +50,14 @@
   "levels": [
    {
     "id": "light",
-    "bytes": 1375862069,
     "on": false
    },
    {
     "id": "standard",
-    "bytes": 2100000000,
     "on": true
    },
    {
     "id": "fine",
-    "bytes": 4091379310,
     "on": false
    }
   ],
@@ -42,22 +71,19 @@
     "id": "terrain",
     "bytes": 2079000000,
     "on": true
-   },
-   {
-    "id": "aerial",
-    "bytes": 370000000,
-    "on": false
    }
   ],
   "notice": {
    "key": "large",
-   "tone": "warn"
+   "tone": "warn",
+   "bytes": null
   },
   "primary": {
    "key": "zoom",
    "bytes": 2100000000,
    "enabled": false
-  }
+  },
+  "can_undo": false
  },
  "go": {
   "back": "back",

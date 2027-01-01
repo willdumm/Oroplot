@@ -1,8 +1,16 @@
 {
  "title": "Nothing saved yet",
+ "given": {
+  "saved": [],
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "notice": null,
-  "used": 58000000,
+  "used": 0,
   "free": 21000000000,
   "areas": null,
   "own": [

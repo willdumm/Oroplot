@@ -1,12 +1,14 @@
 //! From a shape to the tiles, their sizes and the ranges to fetch.
 
 use super::download::{FileJob, Job, RangeJob};
+use super::fetch::{side_by_side, Fetch, Fetched};
 use super::{cover, Area, ByteRange, Catalog, Layer, SavedLayer, Shape, Source};
 use crate::Res;
 use pmtiles_sync::{cut, zxy_to_tile_id, Reader, Sparse, Stored, WriterOptions};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
+use terrain::TileId;
 
 /// The PMTiles format puts header and first directory in here.
 const START: Range<u64> = 0..16384;
@@ -15,9 +17,13 @@ const EXTRA: f64 = 0.05;
 /// So that an interrupted download loses little, and a range fits into memory.
 const LONGEST: u64 = 8 << 20;
 
-pub enum Answer {
-    Ready(Survey),
-    /// Parts of the archives' indexes. Hand them to [`Planner::give`] or [`Planner::absent`], then survey again.
+/// More rounds than an index is deep: then something is wrong with it.
+const ROUNDS: usize = 8;
+
+/// What can be said from the parts of the archives' indexes that are here.
+enum Answer<T> {
+    Ready(T),
+    /// Parts to fetch before asking again.
     Need(Vec<ByteRange>),
 }
 
@@ -31,8 +37,10 @@ struct Archive {
 }
 
 /// Knows the online archives, and keeps what it has read of their indexes: resizing a shape asks for little more.
+/// Blocks while it fetches.
 pub struct Planner {
     catalog: Catalog,
+    net: Arc<dyn Fetch>,
     archives: Mutex<HashMap<String, Archive>>,
 }
 
@@ -61,13 +69,76 @@ pub struct Choice {
 }
 
 impl Planner {
-    pub fn new(catalog_json: &str) -> Res<Self> {
+    pub fn new(catalog_json: &str, net: Arc<dyn Fetch>) -> Res<Self> {
         let catalog = serde_json::from_str(catalog_json).map_err(|e| format!("layers: {e}"))?;
-        Ok(Self { catalog, archives: Mutex::default() })
+        Ok(Self { catalog, net, archives: Mutex::default() })
     }
 
-    /// The answer to one of [`Answer::Need`]. `etag` is the version the server names; a new one drops what is known of the old.
-    pub fn give(&self, q: &ByteRange, bytes: Vec<u8>, etag: Option<String>) -> Res<()> {
+    /// Asks until the index parts that `ask` needs are here.
+    fn until_ready<T>(&self, ask: impl Fn() -> Res<Answer<T>>) -> Res<T> {
+        for _ in 0..ROUNDS {
+            let need = match ask()? {
+                Answer::Ready(t) => return Ok(t),
+                Answer::Need(need) => need,
+            };
+            side_by_side(&need, |q| match self.net.fetch(q)? {
+                Fetched::Part { bytes, etag } => self.give(q, bytes, etag),
+                Fetched::Absent => {
+                    self.archives.lock().unwrap().entry(q.url.clone()).or_default().absent = true;
+                    Ok(())
+                }
+            })?;
+        }
+        Err("the index of an online map never ends".into())
+    }
+
+    /// Reads the indexes anew from now on.
+    pub fn forget(&self) {
+        self.archives.lock().unwrap().clear();
+    }
+
+    /// The IDs of the layers that may be downloaded.
+    pub fn layers(&self) -> impl Iterator<Item = &str> {
+        self.catalog.layers.iter().map(|l| &*l.id)
+    }
+
+    pub fn max_zoom(&self, layer: &str) -> u8 {
+        let sources = self.catalog.layers.iter().filter(|l| l.id == layer).flat_map(|l| &l.sources);
+        sources.map(|s| s.to).max().unwrap_or(0)
+    }
+
+    /// One tile as the map wants it, or `None` if there is none.
+    pub fn tile(&self, layer: &str, id: TileId) -> Res<Option<Vec<u8>>> {
+        let layer = self.catalog.layers.iter().find(|l| l.id == layer).ok_or("there is no such layer")?;
+        let Some(source) = layer.sources.iter().find(|s| (s.from..=s.to).contains(&id.z)) else { return Ok(None) };
+        let (url, tile) = (address(source, id.z, id.x, id.y), [(id.z, zxy_to_tile_id(id.z, id.x, id.y))]);
+        let found = self.until_ready(|| {
+            let mut archives = self.archives.lock().unwrap();
+            let a = archives.entry(url.clone()).or_default();
+            if a.absent {
+                return Ok(Answer::Ready(None));
+            }
+            Ok(match a.locate(&url, &tile, 0)? {
+                Some((reader, found)) => Answer::Ready(found.into_iter().next().map(|f| (f.tile.at, a.etag.clone(), reader.header().tile_compression))),
+                None => Answer::Need(a.queries(&url)),
+            })
+        })?;
+        let Some((at, etag, compression)) = found else { return Ok(None) };
+        let range = ByteRange { url: url.clone(), etag, offset: at.start, length: at.end - at.start };
+        match self.net.fetch(&range)? {
+            Fetched::Part { bytes, etag } if etag == range.etag && bytes.len() as u64 == range.length => {
+                compression.decompress(bytes).map(Some).map_err(|e| format!("{url}: {e}"))
+            }
+            // The archive was replaced: its index has to be read again.
+            _ => {
+                self.archives.lock().unwrap().remove(&url);
+                Err(format!("{url} changed"))
+            }
+        }
+    }
+
+    /// Takes a part of an index. `etag` is the version the server names; a new one drops what is known of the old.
+    fn give(&self, q: &ByteRange, bytes: Vec<u8>, etag: Option<String>) -> Res<()> {
         let got = bytes.len() as u64;
         // Only the start of a small archive may be shorter than asked.
         if got > q.length || (got < q.length && q.offset != START.start) {
@@ -86,13 +157,12 @@ impl Planner {
         Ok(())
     }
 
-    /// The server has no such file: there are no finer tiles in that part of the world.
-    pub fn absent(&self, url: &str) {
-        self.archives.lock().unwrap().entry(url.into()).or_default().absent = true;
+    /// Looks up all tiles that any level of detail needs.
+    pub fn survey(&self, shape: &Shape) -> Res<Survey> {
+        self.until_ready(|| self.look_up(shape))
     }
 
-    /// Looks up all tiles that any level of detail needs.
-    pub fn survey(&self, shape: &Shape) -> Res<Answer> {
+    fn look_up(&self, shape: &Shape) -> Res<Answer<Survey>> {
         let mut archives = self.archives.lock().unwrap();
         let (mut need, mut sources, mut layers) = (Vec::new(), Vec::new(), Vec::new());
         for layer in &self.catalog.layers {
@@ -102,11 +172,7 @@ impl Planner {
                 if a.absent {
                     continue;
                 }
-                let found_here = a.locate(&url, &tiles, sources.len());
-                if found_here.is_err() {
-                    *a = Archive::default(); // so that trying again can help
-                }
-                match found_here? {
+                match a.locate(&url, &tiles, sources.len())? {
                     Some((reader, tiles)) => {
                         let h = reader.header();
                         let like = (h.tile_type, h.tile_compression);
@@ -146,6 +212,15 @@ impl Archive {
     /// The tiles that exist, or nothing when more of the index is needed.
     #[allow(clippy::type_complexity)]
     fn locate(&mut self, url: &str, tiles: &[(u8, u64)], source: usize) -> Res<Option<(Arc<Reader<Arc<Sparse>>>, Vec<Found>)>> {
+        let found = self.try_locate(url, tiles, source);
+        if found.is_err() {
+            *self = Self::default(); // so that trying again can help
+        }
+        found
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn try_locate(&mut self, url: &str, tiles: &[(u8, u64)], source: usize) -> Res<Option<(Arc<Reader<Arc<Sparse>>>, Vec<Found>)>> {
         let broken = |e| format!("{url}: {e}");
         let reader = match &self.reader {
             Some(r) => Arc::clone(r),

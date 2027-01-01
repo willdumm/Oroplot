@@ -3,11 +3,12 @@
 
 mod areas;
 
+pub use areas::Areas;
 use engine::oriented_photo::{id_text, OrientedPhoto};
 use engine::{photo_file, Core, SourceConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use terrain::TileId;
 
@@ -190,7 +191,7 @@ pub struct TileStats {
     pub starts: u64,
 }
 
-/// Contours and slope shading for the map, on an address only this app knows. See `tiles::server`.
+/// Everything the map shows, on an address only this app knows. See `tiles::server`.
 #[derive(uniffi::Object)]
 pub struct TileServer {
     server: tiles::Server,
@@ -201,12 +202,19 @@ const TILE_CACHE_BYTES: usize = 32 << 20;
 
 #[uniffi::export]
 impl TileServer {
-    /// Starts serving from the elevation file `dem` (PMTiles).
+    /// Starts serving the tiles of the saved areas and, where there are none, those of the online maps.
     #[uniffi::constructor]
-    pub fn new(dem: String) -> Result<Self, EngineError> {
-        let source = terrain::PmtilesSource::open(dem).map_err(failed)?;
-        let terrain = terrain::Terrain::new(vec![Box::new(source)], TILE_CACHE_BYTES).map_err(failed)?;
-        Ok(Self { server: tiles::Server::start(terrain).map_err(failed)? })
+    pub fn new(areas: Arc<Areas>) -> Result<Self, EngineError> {
+        let ground = app_core::areas::Ground(Arc::clone(&areas.areas));
+        let terrain = terrain::Terrain::new(vec![Box::new(ground)], TILE_CACHE_BYTES).map_err(failed)?;
+        let files = Arc::clone(&areas.areas);
+        let files = Box::new(move |layer: &str, id| Ok(files.tile(layer, id)?.map(|b| b.to_vec())));
+        Ok(Self { server: tiles::Server::start(terrain, files).map_err(failed)? })
+    }
+
+    /// Call when there is a network again or an area was saved: what was absent may be there now.
+    pub fn forget_absent(&self) {
+        self.server.forget_absent();
     }
 
     pub fn address(&self) -> String {

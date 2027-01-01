@@ -1,5 +1,37 @@
 {
  "title": "Less detail",
+ "given": {
+  "state": {
+   "drawn": false,
+   "rings": [],
+   "level": "light",
+   "left_out": [],
+   "include": false,
+   "sizes": [
+    [
+     "map",
+     {
+      "light": 21000000,
+      "standard": 21000000,
+      "fine": 21000000
+     }
+    ],
+    [
+     "terrain",
+     {
+      "light": 17000000,
+      "standard": 17000000,
+      "fine": 17000000
+     }
+    ]
+   ]
+  },
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "shape": "rect",
   "map": {
@@ -17,17 +49,14 @@
   "levels": [
    {
     "id": "light",
-    "bytes": 38000000,
     "on": true
    },
    {
     "id": "standard",
-    "bytes": 58000000,
     "on": false
    },
    {
     "id": "fine",
-    "bytes": 113000000,
     "on": false
    }
   ],
@@ -41,11 +70,6 @@
     "id": "terrain",
     "bytes": 17000000,
     "on": true
-   },
-   {
-    "id": "aerial",
-    "bytes": 370000000,
-    "on": false
    }
   ],
   "notice": null,
@@ -53,7 +77,8 @@
    "key": "save",
    "bytes": 38000000,
    "enabled": true
-  }
+  },
+  "can_undo": false
  },
  "go": {
   "back": "back",

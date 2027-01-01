@@ -5,17 +5,18 @@ use app_core::areas::*;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 type Res<T> = Result<T, String>;
 
-/// The bytes and version of a range, or `None` if there is no such file. Tries three times; curl's own way to do
+/// Tries three times; curl's own way to do
 /// that would put the second answer behind half of the first.
-fn get(r: &ByteRange) -> Res<Option<(Vec<u8>, Option<String>)>> {
+fn get(r: &ByteRange) -> Res<Fetched> {
     get_once(r).or_else(|_| get_once(r)).or_else(|_| get_once(r))
 }
 
-fn get_once(ByteRange { url, offset, length, .. }: &ByteRange) -> Res<Option<(Vec<u8>, Option<String>)>> {
+fn get_once(ByteRange { url, offset, length, .. }: &ByteRange) -> Res<Fetched> {
     let range = format!("{offset}-{}", offset + length - 1);
     let out = Command::new("curl").args(["-sS", "--max-time", "120", "-D", "/dev/stderr", "-r", &range, url]).output();
     let out = out.map_err(|e| format!("curl: {e}"))?;
@@ -23,20 +24,20 @@ fn get_once(ByteRange { url, offset, length, .. }: &ByteRange) -> Res<Option<(Ve
     let status = head.lines().filter(|l| l.starts_with("HTTP/")).next_back().and_then(|l| l.split(' ').nth(1));
     let etag = head.lines().find_map(|l| l.to_ascii_lowercase().starts_with("etag:").then(|| l[5..].trim().to_string()));
     match status {
-        Some("206") if out.status.success() && out.stdout.len() as u64 <= *length => Ok(Some((out.stdout, etag))),
-        Some("404") => Ok(None),
+        Some("206") if out.status.success() && out.stdout.len() as u64 <= *length => Ok(Fetched::Part { bytes: out.stdout, etag }),
+        Some("404") => Ok(Fetched::Absent),
         _ => Err(format!("{url}: {head}")),
     }
 }
 
-/// Runs `f` on all items, eight at a time.
-fn side_by_side<T: Sync>(items: &[T], f: impl Fn(&T) -> Res<()> + Sync) -> Res<()> {
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        let work = || std::iter::from_fn(|| items.get(next.fetch_add(1, Ordering::Relaxed))).try_for_each(&f);
-        let threads: Vec<_> = (0..8).map(|_| s.spawn(work)).collect();
-        threads.into_iter().try_for_each(|t| t.join().expect("a fetch crashed"))
-    })
+#[derive(Default)]
+struct Curl(AtomicUsize);
+
+impl Fetch for Curl {
+    fn fetch(&self, range: &ByteRange) -> Res<Fetched> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        get(range)
+    }
 }
 
 fn main() -> Res<()> {
@@ -55,24 +56,10 @@ fn main() -> Res<()> {
         _ => return Err("see the top of save_area.rs".into()),
     };
 
-    let (planner, t, mut asked) = (Planner::new(&read(layers)?)?, Instant::now(), 0);
-    let survey = loop {
-        match planner.survey(&shape)? {
-            Answer::Ready(s) => break s,
-            Answer::Need(need) => {
-                asked += need.len();
-                side_by_side(&need, |q| {
-                    match get(q)? {
-                        Some((bytes, etag)) => planner.give(q, bytes, etag),
-                        None => {
-                            planner.absent(&q.url);
-                            Ok(())
-                        }
-                    }
-                })?;
-            }
-        }
-    };
+    let (net, t) = (Arc::new(Curl::default()), Instant::now());
+    let planner = Planner::new(&read(layers)?, net.clone())?;
+    let survey = planner.survey(&shape)?;
+    let asked = net.0.load(Ordering::Relaxed);
     println!("survey: {asked} requests, {:.1} s", t.elapsed().as_secs_f64());
     for level in ["light", "standard", "fine"] {
         let mb = |layer| survey.bytes(layer, level) as f64 / 1e6;
@@ -88,7 +75,7 @@ fn main() -> Res<()> {
     let (t, download) = (Instant::now(), Download::start(folder, job)?);
     let wants = download.wants();
     side_by_side(&wants, |(id, w)| {
-        let (bytes, etag) = get(w)?.ok_or_else(|| format!("{} is gone", w.url))?;
+        let Fetched::Part { bytes, etag } = get(w)? else { return Err(format!("{} is gone", w.url)) };
         if etag != w.etag {
             return Err(format!("{} changed", w.url));
         }

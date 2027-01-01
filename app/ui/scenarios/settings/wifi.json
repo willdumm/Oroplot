@@ -1,0 +1,160 @@
+{
+ "title": "On mobile data: waits for Wi-Fi",
+ "given": {
+  "saved": [
+   {
+    "version": 1,
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "shape": {
+     "corners": [
+      [
+       -122,
+       46.6
+      ],
+      [
+       -121.5,
+       46.6
+      ],
+      [
+       -121.5,
+       47
+      ],
+      [
+       -122,
+       47
+      ]
+     ],
+     "rect": true
+    },
+    "level": "standard",
+    "saved": "2026-12-28",
+    "layers": [
+     {
+      "id": "map",
+      "file": "m",
+      "bytes": 21000000,
+      "attribution": ""
+     },
+     {
+      "id": "terrain",
+      "file": "t",
+      "bytes": 37000000,
+      "attribution": ""
+     }
+    ]
+   }
+  ],
+  "loading": [
+   {
+    "area": {
+     "version": 1,
+     "id": "adams",
+     "name": "Mount Adams",
+     "shape": {
+      "corners": [
+       [
+        -122,
+        46.6
+       ],
+       [
+        -121.5,
+        46.6
+       ],
+       [
+        -121.5,
+        47
+       ],
+       [
+        -122,
+        47
+       ]
+      ],
+      "rect": true
+     },
+     "level": "standard",
+     "saved": "2026-12-31",
+     "layers": [
+      {
+       "id": "map",
+       "file": "m",
+       "bytes": 21000000,
+       "attribution": ""
+      },
+      {
+       "id": "terrain",
+       "file": "t",
+       "bytes": 52000000,
+       "attribution": ""
+      }
+     ]
+    },
+    "progress": {
+     "got": 31000000,
+     "of": 73000000
+    },
+    "mode": "wifi",
+    "stop": null
+   }
+  ],
+  "phone": {
+   "network": "mobile",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
+ "expect": {
+  "notice": null,
+  "used": 89000000,
+  "free": 21000000000,
+  "areas": [
+   {
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "state": "ready",
+    "bytes": 58000000,
+    "got": 58000000,
+    "day": "2026-12-28",
+    "thumb": "map-region",
+    "progress": null,
+    "tone": "plain",
+    "action": false
+   },
+   {
+    "id": "adams",
+    "name": "Mount Adams",
+    "state": "wifi",
+    "bytes": 73000000,
+    "got": 31000000,
+    "day": "2026-12-31",
+    "thumb": "map-edge",
+    "progress": 0.42,
+    "tone": "plain",
+    "action": true
+   }
+  ],
+  "own": [
+   {
+    "id": "county",
+    "name": "County trails",
+    "state": "online"
+   }
+  ],
+  "units": "phone",
+  "sheet": null
+ },
+ "go": {
+  "tab:map": "map/start",
+  "tab:pictures": "pictures/list",
+  "tab:settings": "settings/start",
+  "new": "area/choose",
+  "open:rainier": "settings/area",
+  "open:adams": "settings/unfinished",
+  "area:adams": "settings/downloading",
+  "edit": "-",
+  "layer_add": "settings/add-layer",
+  "units": "-",
+  "allow": "-",
+  "about": "-"
+ }
+}

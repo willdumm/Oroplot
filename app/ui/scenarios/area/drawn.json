@@ -1,5 +1,55 @@
 {
  "title": "Your own shape",
+ "given": {
+  "state": {
+   "drawn": true,
+   "rings": [
+    {
+     "corners": [
+      [
+       0,
+       0
+      ],
+      [
+       1,
+       0
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "closed": true
+    }
+   ],
+   "level": "standard",
+   "left_out": [],
+   "include": false,
+   "sizes": [
+    [
+     "map",
+     {
+      "light": 21000000,
+      "standard": 21000000,
+      "fine": 21000000
+     }
+    ],
+    [
+     "terrain",
+     {
+      "light": 20000000,
+      "standard": 20000000,
+      "fine": 20000000
+     }
+    ]
+   ]
+  },
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2026-12-31"
+  }
+ },
  "expect": {
   "shape": "draw",
   "map": {
@@ -43,17 +93,14 @@
   "levels": [
    {
     "id": "light",
-    "bytes": 26862069,
     "on": false
    },
    {
     "id": "standard",
-    "bytes": 41000000,
     "on": true
    },
    {
     "id": "fine",
-    "bytes": 79879310,
     "on": false
    }
   ],
@@ -67,11 +114,6 @@
     "id": "terrain",
     "bytes": 20000000,
     "on": true
-   },
-   {
-    "id": "aerial",
-    "bytes": 370000000,
-    "on": false
    }
   ],
   "notice": null,
@@ -79,7 +121,8 @@
    "key": "save",
    "bytes": 41000000,
    "enabled": true
-  }
+  },
+  "can_undo": true
  },
  "go": {
   "back": "back",

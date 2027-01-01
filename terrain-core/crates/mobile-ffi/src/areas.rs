@@ -1,156 +1,141 @@
-//! Saved areas for Swift and Kotlin: `app_core::areas`, with JSON for shapes and areas.
+//! Saved areas and the screens about them for Swift and Kotlin: `app_core::areas` and `app_core::screens`.
 
 use crate::{failed, EngineError};
-use app_core::areas;
+use app_core::{areas, screens};
 use std::sync::{Arc, Mutex};
 
-/// A part of an online file to fetch. Answers must have the version `etag`, if it is set.
+/// The host's answer to a request for a part of a file.
 #[derive(uniffi::Record)]
-pub struct WantedRange {
-    pub id: u32,
-    pub url: String,
+pub struct Reply {
+    /// HTTP status, 0 if there was no answer.
+    pub status: u16,
     pub etag: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// Fetches a small part of an online file, and waits for it. Called from several threads at once, never the main one.
+#[uniffi::export(with_foreign)]
+pub trait Fetcher: Send + Sync {
+    fn fetch(&self, url: String, offset: u64, length: u64) -> Reply;
+}
+
+struct Net(Arc<dyn Fetcher>);
+
+impl areas::Fetch for Net {
+    fn fetch(&self, r: &areas::ByteRange) -> Result<areas::Fetched, String> {
+        let Reply { status, etag, bytes } = self.0.fetch(r.url.clone(), r.offset, r.length);
+        match status {
+            206 => Ok(areas::Fetched::Part { bytes, etag }),
+            404 => Ok(areas::Fetched::Absent),
+            _ => Err(format!("{}: status {status}", r.url)),
+        }
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum Signal {
+    Wifi,
+    Mobile,
+    None,
+}
+
+/// A part of a download to fetch into a file, for [`Areas::take`].
+#[derive(uniffi::Record)]
+pub struct DuePart {
+    pub key: String,
+    pub url: String,
     pub offset: u64,
     pub length: u64,
+    pub mobile: bool,
 }
 
-fn wanted((id, r): (usize, areas::ByteRange)) -> WantedRange {
-    WantedRange { id: id as u32, url: r.url, etag: r.etag, offset: r.offset, length: r.length }
-}
-
-/// Either the survey, or what to fetch for it before asking again.
-#[derive(uniffi::Record)]
-pub struct AreaAnswer {
-    pub survey: Option<Arc<AreaSurvey>>,
-    pub need: Vec<WantedRange>,
-}
-
-/// See [`areas::Planner`]. Calls may take a while; keep them off the main thread.
+/// All saved areas and downloads: [`areas::Areas`]. Opening and taking parts may take a while.
 #[derive(uniffi::Object)]
-pub struct AreaPlanner {
-    planner: areas::Planner,
+pub struct Areas {
+    pub(crate) areas: Arc<areas::Areas>,
 }
 
 #[uniffi::export]
-impl AreaPlanner {
+impl Areas {
     /// `layers` is the text of `app/map/layers.json`.
     #[uniffi::constructor]
-    pub fn new(layers: String) -> Result<Self, EngineError> {
-        Ok(Self { planner: areas::Planner::new(&layers).map_err(failed)? })
+    pub fn new(folder: String, layers: String, fetcher: Arc<dyn Fetcher>) -> Result<Self, EngineError> {
+        Ok(Self { areas: Arc::new(areas::Areas::open(folder.as_ref(), &layers, Arc::new(Net(fetcher))).map_err(failed)?) })
     }
 
-    pub fn survey(&self, shape_json: String) -> Result<AreaAnswer, EngineError> {
-        let shape = serde_json::from_str(&shape_json).map_err(failed)?;
-        Ok(match self.planner.survey(&shape).map_err(failed)? {
-            areas::Answer::Ready(survey) => AreaAnswer { survey: Some(Arc::new(AreaSurvey { survey })), need: vec![] },
-            areas::Answer::Need(need) => AreaAnswer { survey: None, need: need.into_iter().enumerate().map(wanted).collect() },
-        })
+    /// Call at the start and when one of these changes; `today` is `2027-01-01`.
+    pub fn set_phone(&self, network: Signal, free: u64, today: String) {
+        let network = match network {
+            Signal::Wifi => areas::Network::Wifi,
+            Signal::Mobile => areas::Network::Mobile,
+            Signal::None => areas::Network::None,
+        };
+        self.areas.set_phone(areas::Phone { network, free, today });
     }
 
-    /// The answer to a part of `need`, with the version the server named.
-    pub fn give(&self, to: WantedRange, bytes: Vec<u8>, etag: Option<String>) -> Result<(), EngineError> {
-        let WantedRange { url, etag: known, offset, length, .. } = to;
-        self.planner.give(&areas::ByteRange { url, etag: known, offset, length }, bytes, etag).map_err(failed)
+    /// What should be on its way now: start what is missing, cancel the rest.
+    pub fn due(&self) -> Vec<DuePart> {
+        let part = |areas::Due { key, range: r, mobile }| DuePart { key, url: r.url, offset: r.offset, length: r.length, mobile };
+        self.areas.due().into_iter().map(part).collect()
     }
 
-    /// The server has no such file (404).
-    pub fn absent(&self, url: String) {
-        self.planner.absent(&url);
+    /// Takes the answer to a part. True when its area is finished, so that the map must be drawn again.
+    pub fn take(&self, key: String, status: u16, etag: Option<String>, file: String) -> bool {
+        self.areas.take(&key, status, etag.as_deref(), file.as_ref())
+    }
+
+    /// The logic of the settings screen.
+    pub fn settings_screen(&self) -> Arc<Screen> {
+        Screen::of(screens::Settings::new(Arc::clone(&self.areas)))
+    }
+
+    /// The logic for choosing a new area, or for changing the one with this `id`.
+    pub fn area_screen(&self, id: Option<String>) -> Arc<Screen> {
+        Screen::of(screens::AreaScreen::new(Arc::clone(&self.areas), id.as_deref()))
     }
 }
 
-/// What the user wants to have.
+/// See [`screens::Step`]; `view` and `effects` are JSON.
 #[derive(uniffi::Record)]
-pub struct AreaChoice {
-    pub id: String,
-    pub name: String,
-    pub level: String,
-    pub layers: Vec<String>,
-    /// Today, `2027-01-01`.
-    pub saved: String,
+pub struct Step {
+    pub view: String,
+    pub effects: String,
+    pub work: Option<Arc<Work>>,
 }
 
-/// See [`areas::Survey`].
+/// Slow work of a screen, to run once and off the main thread. Gives the event to send to the screen afterwards.
 #[derive(uniffi::Object)]
-pub struct AreaSurvey {
-    survey: areas::Survey,
+pub struct Work {
+    work: Mutex<Option<screens::Work>>,
 }
 
 #[uniffi::export]
-impl AreaSurvey {
-    /// Size of one layer at a level of detail.
-    pub fn bytes(&self, layer: String, level: String) -> u64 {
-        self.survey.bytes(&layer, &level)
-    }
-
-    /// Starts the download into `folder`, in place of an unfinished one.
-    pub fn download(&self, folder: String, choice: AreaChoice) -> Result<Arc<AreaDownload>, EngineError> {
-        let AreaChoice { id, name, level, layers, saved } = choice;
-        let job = self.survey.job(areas::Choice { id, name, level, layers, saved }).map_err(failed)?;
-        Ok(AreaDownload::of(areas::Download::start(folder.as_ref(), job).map_err(failed)?))
+impl Work {
+    pub fn run(&self) -> String {
+        let work = self.work.lock().unwrap().take();
+        work.map_or(String::new(), |w| w().to_string())
     }
 }
 
-#[derive(uniffi::Record)]
-pub struct AreaProgress {
-    pub got: u64,
-    pub of: u64,
-}
-
-/// See [`areas::Download`]. Nothing can be done with it after `finish` or `cancel`.
+/// The logic of one screen: events in, what it shows out.
 #[derive(uniffi::Object)]
-pub struct AreaDownload {
-    download: Mutex<Option<Arc<areas::Download>>>,
+pub struct Screen {
+    screen: Mutex<Box<dyn screens::Screen>>,
 }
 
-impl AreaDownload {
-    fn of(download: areas::Download) -> Arc<Self> {
-        Arc::new(Self { download: Mutex::new(Some(Arc::new(download))) })
-    }
-
-    fn get(&self) -> Result<Arc<areas::Download>, EngineError> {
-        self.download.lock().unwrap().clone().ok_or_else(|| failed("this download is over"))
-    }
-
-    fn take(&self) -> Result<areas::Download, EngineError> {
-        let mut slot = self.download.lock().unwrap();
-        let download = slot.take().ok_or_else(|| failed("this download is over"))?;
-        Arc::try_unwrap(download).map_err(|d| {
-            *slot = Some(d);
-            failed("a part is still being written")
-        })
+impl Screen {
+    fn of(screen: impl screens::Screen + 'static) -> Arc<Self> {
+        Arc::new(Self { screen: Mutex::new(Box::new(screen)) })
     }
 }
 
 #[uniffi::export]
-impl AreaDownload {
-    pub fn wants(&self) -> Result<Vec<WantedRange>, EngineError> {
-        Ok(self.get()?.wants().into_iter().map(wanted).collect())
+impl Screen {
+    /// `event` is JSON with a `name`. What the screen doesn't know changes nothing.
+    pub fn handle(&self, event: String) -> Step {
+        let event = serde_json::from_str(&event).unwrap_or_default();
+        let screens::Step { view, effects, work } = self.screen.lock().unwrap().handle(&event);
+        let work = work.map(|w| Arc::new(Work { work: Mutex::new(Some(w)) }));
+        Step { view: view.to_string(), effects: serde_json::Value::from(effects).to_string(), work }
     }
-
-    /// Writes the fetched part `id` from `file`, which the system's background download made.
-    pub fn give_file(&self, id: u32, file: String) -> Result<(), EngineError> {
-        let bytes = std::fs::read(&file).map_err(|e| failed(format!("{file}: {e}")))?;
-        self.get()?.give(id as usize, &bytes).map_err(failed)
-    }
-
-    pub fn progress(&self) -> Result<AreaProgress, EngineError> {
-        let areas::Progress { got, of } = self.get()?.progress();
-        Ok(AreaProgress { got, of })
-    }
-
-    /// `area.json` of the finished area.
-    pub fn finish(&self) -> Result<String, EngineError> {
-        serde_json::to_string(&self.take()?.finish().map_err(failed)?).map_err(failed)
-    }
-
-    pub fn cancel(&self) -> Result<(), EngineError> {
-        self.take()?.cancel().map_err(failed)
-    }
-}
-
-/// The unfinished download for `folder`, if there is one. Call it for every area at the start of the app.
-#[uniffi::export]
-pub fn resume_area(folder: String) -> Result<Option<Arc<AreaDownload>>, EngineError> {
-    Ok(areas::Download::resume(folder.as_ref()).map_err(failed)?.map(AreaDownload::of))
 }

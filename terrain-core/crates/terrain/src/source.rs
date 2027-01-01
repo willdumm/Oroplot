@@ -72,15 +72,25 @@ impl<R: ReadAt> TileSource for PmtilesSource<R> {
         let Some(bytes) = self.reader.get_tile(id.z, id.x, id.y)? else {
             return Ok(None);
         };
-        let tile = decode_dem_image(&bytes, self.encoding)?;
-        if tile.size != self.tile_size {
-            return Err(TerrainError::Decode(format!(
-                "tile {id:?} is {}px, expected {}px",
-                tile.size, self.tile_size
-            )));
-        }
-        Ok(Some(tile))
+        decode_sized(&bytes, self.encoding, id, self.tile_size).map(Some)
     }
+}
+
+/// Decodes the elevation tile `id`, which must have `size` pixels on each side.
+pub fn decode_sized(
+    bytes: &[u8],
+    encoding: Encoding,
+    id: TileId,
+    size: u32,
+) -> Result<ElevationTile, TerrainError> {
+    let tile = decode_dem_image(bytes, encoding)?;
+    if tile.size != size {
+        return Err(TerrainError::Decode(format!(
+            "tile {id:?} is {}px, expected {size}px",
+            tile.size
+        )));
+    }
+    Ok(tile)
 }
 
 /// Terrain generated from a function of (lon, lat), sampled at pixel centres.

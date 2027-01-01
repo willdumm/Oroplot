@@ -7,7 +7,7 @@ const feet = (m) => m / 0.3048, comma = (n) => n.toLocaleString('en-US');
 export function miles(m) { if (m == null) return ''; const f = feet(m); return f < 1000 ? `${f < 20 ? Math.round(f) : Math.round(f / 10) * 10} ft` : `${(m / 1609.344).toFixed(1)} mi`; }
 let far = metres, high = (m) => `${comma(Math.round(m))} m`;
 export const useUS = () => { far = miles; high = (m) => `${comma(Math.round(feet(m)))} ft`; };
-const size = (b) => (b == null ? '' : b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${Math.round(b / 1e9)} GB`);
+const size = (b) => (b == null ? '…' : b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${Math.round(b / 1e9)} GB`);
 
 /** Value of a literal, a binding {"@path"} or a call {"@call"}; `scope` is the list item's path. */
 export function resolve(v, model, scope, strings) {
@@ -21,6 +21,7 @@ export function resolve(v, model, scope, strings) {
       case 'distance': return far(a.metres);
       case 'height': return a.metres == null ? '' : high(a.metres);
       case 'size': return size(a.bytes);
+      case 'date': return a.day ? new Date(`${a.day}T12:00`).toLocaleDateString('en-US', { dateStyle: 'medium' }) : '';
       case 'eq': return (a.value ?? null) === (a.to ?? null);
       case 'has': return a.value != null;
       case 'not': return !a.value;
