@@ -233,12 +233,17 @@ import XCTest
     let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in row.label.contains("saved") }, object: nil)
     XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 180), .completed, row.label); shot(app, "saved")
     row.tap(); let give = app.buttons["a_share"]; XCTAssert(give.waitForExistence(timeout: 5)); sleep(1); shot(app, "area sheet"); give.tap()
-    shared(app, "share area"); app.buttons["Close"].firstMatch.tap(); wait(app.buttons["a_delete"], "isHittable == true"); app.buttons["a_delete"].tap()
+    let sheet = shared(app, "share area")
+    // it has no button to close it: beside it, or pulled down
+    app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.08)).tap()
+    if !sheet.waitForNonExistence(timeout: 3) { sheet.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.02)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.98))) }
+    XCTAssert(sheet.waitForNonExistence(timeout: 5)); shot(app, "area after sharing"); wait(app.buttons["a_delete"], "isHittable == true"); app.buttons["a_delete"].tap()
     let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); shot(app, "delete"); XCTAssert(sure.exists, "the question closed by itself"); sure.tap()
     XCTAssert(row.waitForNonExistence(timeout: 10)); shot(app, "empty")
   }
-  private func shared(_ app: XCUIApplication, _ name: String) {
+  @discardableResult private func shared(_ app: XCUIApplication, _ name: String) -> XCUIElement {
     let sheet = app.otherElements["ActivityListView"]; _ = sheet.waitForExistence(timeout: 10); sleep(2); shot(app, name); XCTAssert(sheet.exists, "no share sheet")
+    return sheet
   }
   private func trials() -> XCUIApplication { let app = XCUIApplication(); app.launch(); app.tabBars.buttons["Pictures"].tap(); return app }
   private func shot(_ app: XCUIApplication, _ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
