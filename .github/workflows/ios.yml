@@ -43,7 +43,7 @@ jobs:
           xcodegen
           set -o pipefail
           time xcodebuild build-for-testing -project Terrapic.xcodeproj -scheme Terrapic -configuration Release -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tee build.log | grep -E 'error:|warning: .*Sources|BUILD' 
+            -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build CODE_SIGN_IDENTITY=- | tee build.log | grep -E 'error:|warning: .*Sources|BUILD' 
       - name: Try it
         run: app/ios/trial.sh app/ios/build/Build/Products/Release-iphonesimulator/Terrapic.app out
       - name: Touches
@@ -52,6 +52,13 @@ jobs:
           set -o pipefail
           xcodebuild test-without-building -project Terrapic.xcodeproj -scheme Terrapic -configuration Release \
             -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build -resultBundlePath touches.xcresult | grep -E '^Test Case|^MAP|places complete|back after|error:|TEST EXECUTE'
+      - name: The app's log
+        if: always()
+        run: |
+          mkdir -p out
+          xcrun simctl spawn booted log show --last 20m --info --style compact \
+            --predicate 'subsystem == "dev.dummthings.oroplot" OR (process == "nsurlsessiond" AND eventMessage CONTAINS "oroplot")' > out/app.log || true
+          grep -F downloads out/app.log | head -40 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

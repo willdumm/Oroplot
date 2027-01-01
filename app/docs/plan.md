@@ -225,8 +225,9 @@ rather than fitting to a false horizon.
 
 - Protomaps' planet is about 120 GB (z0-15), and they ask apps not to hotlink the daily builds.
   Copy a build to R2.
-- Mapterhorn: check its terms and expected load before the app downloads from it directly;
-  otherwise mirror to R2 too.
+- Mapterhorn: apps may use, download and store it, also commercially, and cutting areas out of its archives is what it recommends
+  ([FAQ](https://mapterhorn.com/faq), read 2026-12-31). Its sources must be credited, so the map links to its list. No mirror is needed for now.
+  It also has aerial imagery: Sentinel-2, 10 m, everywhere, and 10 cm in Switzerland. That could be the aerial layer.
 - The app cuts any shape itself with range requests, as `pmtiles extract` does. That
   avoids a server job and a fixed list of regions. By default the shape is a rectangle, north up, that the user can resize; it can
   also be a polygon the user draws (asked for 2026-12-31). [`pmtiles extract`](https://docs.protomaps.com/pmtiles/cli) takes such a polygon as GeoJSON with `--region`;

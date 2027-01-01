@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 private func request(_ url: String, _ offset: UInt64, _ length: UInt64) -> URLRequest? {
   guard let url = URL(string: url) else { return nil }
@@ -39,6 +40,7 @@ final class Online: Fetcher, @unchecked Sendable {
 /// Fetches the parts of saved areas, also while the app is closed. What to fetch is the core's decision (`Areas.due`).
 final class Downloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
   var areas: Areas { get { current.withLock { kept } } set { current.withLock { kept = newValue } } }
+  private static let log = Logger(subsystem: "dev.dummthings.oroplot", category: "downloads")
   private let current = NSLock()
   private var kept: Areas
   private let queue = OperationQueue() // one at a time; everything below happens on it
@@ -78,6 +80,7 @@ final class Downloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
   func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
     guard let key = downloadTask.taskDescription else { return }
     let (status, etag) = answer(downloadTask.response)
+    Self.log.notice("part \(key, privacy: .public): status \(status), version \(etag ?? "none", privacy: .public), \(downloadTask.countOfBytesReceived) bytes")
     changed(areas.take(key: key, status: status, etag: etag, file: location.path))
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -86,8 +89,11 @@ final class Downloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
     if (error as? URLError)?.code == .cancelled { return }
     if error != nil { changed(areas.take(key: key, status: 0, etag: nil, file: "")) }
     // A part that failed is still due; not at once, so that a server in trouble gets a rest.
-    let well = error == nil && (task.response as? HTTPURLResponse)?.statusCode == 206
-    if !well { DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in self?.sync() } }
+    let status = answer(task.response).status
+    if error != nil || status != 206 {
+      Self.log.error("part \(key, privacy: .public): status \(status), \(error.map { "\($0 as NSError)" } ?? "no error", privacy: .public)")
+      DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in self?.sync() }
+    }
   }
   func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
     Task { @MainActor in sleep?(); sleep = nil }

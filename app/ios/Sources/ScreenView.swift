@@ -107,7 +107,7 @@ struct ScreenView: View {
         }.padding(.vertical, 10).frame(minHeight: 56).contentShape(.rect)
       }
       .buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.45).accessibilityAddTraits(on ? .isSelected : [])
-      .overlay(alignment: .top) { Divider() })
+      .overlay(alignment: .top) { rule })
     case "Slider":
       let event = c["action"]["event"]
       return AnyView(HStack {
@@ -161,6 +161,9 @@ struct ScreenView: View {
   /// What stands directly on the screen needs the margin that pages and sheets give to their parts.
   private func margin(_ id: String) -> CGFloat { (surface.components["root"] ?? J.null)["children"].array.contains(J.str(id)) ? 12 : 0 }
 
+  /// The line above each row. A `Divider` would stand upright in a row that is part of an HStack.
+  private var rule: some View { Color.token("line").frame(height: 1) }
+
   private func lines(_ title: String, _ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(title).fontWeight(.semibold)
@@ -184,7 +187,7 @@ struct ScreenView: View {
       .foregroundStyle(Color.token(warn ? "warn" : "ink")).padding(.vertical, 8).frame(minHeight: 52).contentShape(.rect)
     }
     .buttonStyle(.plain).disabled(!c.has("action")).accessibilityIdentifier(id)
-    .overlay(alignment: .top) { Divider() }
+    .overlay(alignment: .top) { rule }
     .padding(.horizontal, margin(id))
   }
 

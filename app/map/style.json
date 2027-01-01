@@ -12,7 +12,7 @@
    "minzoom": 0,
    "maxzoom": 14,
    "volatile": true,
-   "attribution": "Protomaps © OpenStreetMap"
+   "attribution": "<a href=\"https://protomaps.com\">Protomaps</a> <a href=\"https://www.openstreetmap.org/copyright\">© OpenStreetMap</a>"
   },
   "dem": {
    "type": "raster-dem",
@@ -24,7 +24,7 @@
    "volatile": true,
    "encoding": "terrarium",
    "tileSize": 512,
-   "attribution": "Mapterhorn"
+   "attribution": "<a href=\"https://mapterhorn.com/attribution\">Mapterhorn</a>"
   },
   "contours": {
    "type": "vector",

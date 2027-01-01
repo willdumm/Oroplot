@@ -24,8 +24,8 @@ await mkdir(out, { recursive: true });
 await writeFile(new URL('style.json', out), JSON.stringify({
   version: 8, name: 'Oroplot offline map', glyphs: '{map}/fonts/{fontstack}/{range}.pbf', sprite: '{map}/sprites/light',
   sources: {
-    basemap: { type: 'vector', ...file('map'), attribution: 'Protomaps © OpenStreetMap' },
-    dem: { type: 'raster-dem', ...file('terrain'), encoding: 'terrarium', tileSize: 512, attribution: 'Mapterhorn' },
+    basemap: { type: 'vector', ...file('map'), attribution: '<a href="https://protomaps.com">Protomaps</a> <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>' },
+    dem: { type: 'raster-dem', ...file('terrain'), encoding: 'terrarium', tileSize: 512, attribution: '<a href="https://mapterhorn.com/attribution">Mapterhorn</a>' },
     contours: made('contours', 'pbf', 'vector', 10), slope: { ...made('slope', 'png', 'raster', 10), tileSize: 256 },
   },
   layers: list,

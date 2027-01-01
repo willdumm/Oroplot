@@ -39,7 +39,9 @@ import XCTest
     let see = app.alerts.buttons["See it on the map"]; XCTAssert(see.waitForExistence(timeout: 5)); see.tap()
     let slider = app.sliders.firstMatch; XCTAssert(slider.waitForExistence(timeout: 5)); sleep(2)
     let strong = map.screenshot().pngRepresentation
-    slider.adjust(toNormalizedSliderPosition: 0.05); sleep(1)
+    let before = slider.value as? String
+    slider.adjust(toNormalizedSliderPosition: 0.05); sleep(1); shot(app, "weak photo")
+    XCTAssertNotEqual(before, slider.value as? String, "the slider didn't move")
     XCTAssertNotEqual(strong, map.screenshot().pngRepresentation)
     app.buttons["back"].tap(); XCTAssert(app.buttons["primary"].waitForExistence(timeout: 5))
     done.tap(); app.alerts.buttons["Back to start"].tap(); XCTAssert(app.buttons["start"].waitForExistence(timeout: 5))
@@ -81,7 +83,8 @@ import XCTest
     let light = app.buttons["Light"]; light.tap(); let small = sized("light", not: whole)
     // the grip at the right: inwards
     map.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5)).withOffset(.init(dx: -36, dy: 0)).press(forDuration: 0.1, thenDragTo: map.coordinate(withNormalizedOffset: .init(dx: 0.55, dy: 0.5)))
-    _ = sized("resized", not: small)
+    let less = sized("resized", not: small), megabytes = { (s: String) in s.split(separator: " ").compactMap { Int($0) }.first ?? 0 }
+    XCTAssertLessThan(megabytes(less), megabytes(small), "the grip wasn't dragged")
     save.tap()
     // not the one that the offline check brings along
     let row = app.buttons.matching(NSPredicate(format: "identifier == 'area' AND NOT label BEGINSWITH 'Kodiak'")).firstMatch; XCTAssert(row.waitForExistence(timeout: 15)); shot(app, "downloading")

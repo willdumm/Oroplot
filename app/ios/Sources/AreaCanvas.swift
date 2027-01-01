@@ -7,11 +7,14 @@ import UIKit
   let ground: GroundMap
   var send: (String, J) -> Void = { _, _ in }
   private let marks = Marks(), around: UIEdgeInsets = .init(top: 44, left: 36, bottom: 44, right: 36)
-  private var shape = J.null, held: Int?, fitted = false
+  private var shape = J.null, held: Int?
+  /// The size that the shape was last fitted into. The first layouts are smaller than the last.
+  private var fitted = CGSize.zero
 
   init(_ ground: GroundMap) {
     self.ground = ground
     super.init(frame: .zero)
+    clipsToBounds = true // the dimming reaches past the map
     for v in [ground.view, marks] { v.frame = bounds; v.autoresizingMask = [.flexibleWidth, .flexibleHeight]; addSubview(v) }
     ground.view.isRotateEnabled = false; ground.view.isPitchEnabled = false
     ground.moved = { [weak self] byUser, going in
@@ -31,18 +34,18 @@ import UIKit
   func show(_ j: J) {
     guard j != shape else { return }
     shape = j; draw()
-    if !fitted { fit(animated: false) }
+    if fitted == .zero { fit(animated: false) }
   }
   override func layoutSubviews() {
     super.layoutSubviews()
-    if !fitted { fit(animated: false) }
+    if fitted != bounds.size { fit(animated: false) }
     draw()
   }
   /// Brings the whole shape onto the screen.
   private func fit(animated: Bool) {
     let all = shape["corners"].array.map(\.coordinate)
     guard all.count > 2, bounds.width > 100, bounds.height > 100 else { return }
-    fitted = true
+    fitted = bounds.size
     let lon = all.map(\.longitude), lat = all.map(\.latitude)
     let box = MLNCoordinateBounds(sw: .init(latitude: lat.min()!, longitude: lon.min()!), ne: .init(latitude: lat.max()!, longitude: lon.max()!))
     ground.view.setVisibleCoordinateBounds(box, edgePadding: around, animated: animated, completionHandler: nil)
