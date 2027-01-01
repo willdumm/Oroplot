@@ -46,9 +46,7 @@ import UIKit
     let all = shape["corners"].array.map(\.coordinate)
     guard all.count > 2, bounds.width > 100, bounds.height > 100 else { return }
     fitted = bounds.size
-    let lon = all.map(\.longitude), lat = all.map(\.latitude)
-    let box = MLNCoordinateBounds(sw: .init(latitude: lat.min()!, longitude: lon.min()!), ne: .init(latitude: lat.max()!, longitude: lon.max()!))
-    ground.view.setVisibleCoordinateBounds(box, edgePadding: around, animated: animated, completionHandler: nil)
+    ground.show(all, in: bounds.inset(by: around).size, animated: animated)
   }
   private func draw() {
     let at = { (c: J) in self.ground.view.convert(c.coordinate, toPointTo: self.marks) }

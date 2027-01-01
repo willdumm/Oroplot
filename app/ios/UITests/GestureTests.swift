@@ -84,7 +84,8 @@ import XCTest
     // the grip at the right: inwards
     map.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5)).withOffset(.init(dx: -36, dy: 0)).press(forDuration: 0.1, thenDragTo: map.coordinate(withNormalizedOffset: .init(dx: 0.55, dy: 0.5)))
     let less = sized("resized", not: small), megabytes = { (s: String) in s.split(separator: " ").compactMap { Int($0) }.first ?? 0 }
-    XCTAssertLessThan(megabytes(less), megabytes(small), "the grip wasn't dragged")
+    // Moving the map by mistake changes the size by less.
+    XCTAssertLessThan(Double(megabytes(less)), 0.9 * Double(megabytes(small)), "the grip wasn't dragged")
     save.tap()
     // not the one that the offline check brings along
     let row = app.buttons.matching(NSPredicate(format: "identifier == 'area' AND NOT label BEGINSWITH 'Kodiak'")).firstMatch; XCTAssert(row.waitForExistence(timeout: 15)); shot(app, "downloading")
