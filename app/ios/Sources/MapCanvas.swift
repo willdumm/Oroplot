@@ -25,13 +25,17 @@ import UIKit
     ground.letGo = { [weak self] in if self?.drawn["follow"].truthy == true { self?.tell("let_go") } }
     permission.delegate = self // and this reports at once what is allowed
     accessibilityIdentifier = "main_map"
+    let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+    for g in ground.view.gestureRecognizers ?? [] where g is UITapGestureRecognizer { tap.require(toFail: g) } // those for zooming
+    ground.view.addGestureRecognizer(tap)
   }
   required init?(coder: NSCoder) { fatalError() }
 
   func show(_ j: J) {
     guard j != drawn else { return }
-    let was = drawn; drawn = j
-    ground.shown = Dictionary(uniqueKeysWithValues: GroundMap.layers.keys.map { ($0, j[$0].truthy) })
+    let was = drawn, own = j["own"]; drawn = j
+    ground.shown = Dictionary(uniqueKeysWithValues: GroundMap.layers.keys.map { ($0, (own.has($0) ? own : j)[$0].truthy) })
+    ground.own = own
     if j["edge"] != was["edge"] { ground.edge = j["edge"].array.map { $0.array.map(\.coordinate) } }
     // Only when it changes: the map itself stops following when it is pulled, a moment before the logic knows.
     // The direction only with the position: switching it on alone would switch on the position too, and the phone would ask.
@@ -43,6 +47,9 @@ import UIKit
   /// A moment later, because the map also reports while `show` runs, which must not change what is shown.
   private func tell(_ name: String, _ context: [String: J] = [:]) { Task { send(name, .obj(context)) } }
 
+  @objc private func tapped(_ g: UITapGestureRecognizer) { tell("tapped", ["id": ground.item(at: g.location(in: ground.view)).map(J.str) ?? .null]) }
+  /// Moves the map so that it shows what is between these two corners.
+  func fit(_ corners: J) { ground.show(corners.array.map(\.coordinate), in: bounds.insetBy(dx: bounds.width * 0.12, dy: bounds.height * 0.12).size, animated: true) }
   func askForPosition() { permission.requestWhenInUseAuthorization() }
   func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
     let now = manager.authorizationStatus

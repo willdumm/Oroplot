@@ -657,7 +657,7 @@ public protocol AreasProtocol: AnyObject, Sendable {
     /**
      * The logic of the map.
      */
-    func mapScreen()  -> Screen
+    func mapScreen(maps: Maps)  -> Screen
     
     /**
      * Call at the start and when one of these changes; `today` is `2027-01-01`.
@@ -773,11 +773,12 @@ open func due() -> [DuePart]  {
     /**
      * The logic of the map.
      */
-open func mapScreen() -> Screen  {
+open func mapScreen(maps: Maps) -> Screen  {
     return try!  FfiConverterTypeScreen_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mobile_ffi_fn_method_areas_map_screen(
-            self.uniffiCloneHandle(),uniffiCallStatus
+            self.uniffiCloneHandle(),
+        FfiConverterTypeMaps_lower(maps),uniffiCallStatus
     )
 })
 }
@@ -1266,6 +1267,130 @@ public func FfiConverterTypeFetcher_lift(_ handle: UInt64) throws -> Fetcher {
 #endif
 public func FfiConverterTypeFetcher_lower(_ value: Fetcher) -> UInt64 {
     return FfiConverterTypeFetcher.lower(value)
+}
+
+
+
+
+
+
+/**
+ * All named maps, for the screens about them.
+ */
+public protocol MapsProtocol: AnyObject, Sendable {
+    
+}
+/**
+ * All named maps, for the screens about them.
+ */
+open class Maps: MapsProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mobile_ffi_fn_clone_maps(self.handle, $0) }
+    }
+    /**
+     * The maps stay in `folder`, which belongs in the phone's backup.
+     */
+public convenience init(folder: String)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeEngineError_lift) {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_constructor_maps_new(
+        FfiConverterString.lower(folder),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mobile_ffi_fn_free_maps(handle, $0) }
+    }
+
+    
+
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMaps: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = Maps
+
+    public static func lift(_ handle: UInt64) throws -> Maps {
+        return Maps(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: Maps) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Maps {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: Maps, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMaps_lift(_ handle: UInt64) throws -> Maps {
+    return try FfiConverterTypeMaps.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMaps_lower(_ value: Maps) -> UInt64 {
+    return FfiConverterTypeMaps.lower(value)
 }
 
 
@@ -2581,7 +2706,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mobile_ffi_checksum_method_areas_due() != 33512) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mobile_ffi_checksum_method_areas_map_screen() != 42638) {
+    if (uniffi_mobile_ffi_checksum_method_areas_map_screen() != 8940) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_method_areas_set_phone() != 26337) {
@@ -2609,6 +2734,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_constructor_areas_new() != 28654) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_ffi_checksum_constructor_maps_new() != 32055) {
         return InitializationResult.apiChecksumMismatch
     }
 

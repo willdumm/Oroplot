@@ -10,7 +10,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// Limits for a received file, far above any real one, so that a crafted zip can't fill the phone.
-const MAX_JSON_BYTES: u64 = 64 << 20;
+pub const MAX_JSON_BYTES: u64 = 64 << 20;
 const MAX_BYTES: u64 = 4 << 30;
 const MAX_FILES: usize = 1000;
 
@@ -114,4 +114,18 @@ fn unpack_into(zip: &Path, folder: &Path, json: &str) -> Res<()> {
         left -= n;
     }
     Ok(())
+}
+
+/// The first file with the ending `end` in a zip from elsewhere, as KMZ has one.
+pub fn read_packed(zip: &Path, end: &str) -> Res<Vec<u8>> {
+    let broken = |e: zip::result::ZipError| format!("this file is damaged: {e}");
+    let mut archive = ZipArchive::new(File::open(zip).map_err(at(zip))?).map_err(broken)?;
+    let name = archive.file_names().find(|n| Path::new(n).extension().is_some_and(|e| e.eq_ignore_ascii_case(end)));
+    let name = name.ok_or_else(|| format!("there is no {end} in this file"))?.to_string();
+    let mut bytes = Vec::new();
+    archive.by_name(&name).map_err(broken)?.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes).map_err(at(zip))?;
+    if bytes.len() as u64 > MAX_JSON_BYTES {
+        return Err("this file is too large".into());
+    }
+    Ok(bytes)
 }

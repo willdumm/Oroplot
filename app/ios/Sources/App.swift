@@ -31,13 +31,13 @@ struct Home: View {
     }
     .tint(Color.token("accent"))
     .fullScreenCover(isPresented: Binding(get: { app.choosing != nil }, set: { _ in })) { if let s = app.choosing { ScreenView(surface: s) } }
-    .alert(word("common.rename"), isPresented: Binding(get: { app.naming != nil }, set: { if !$0 { app.naming = nil } }), presenting: app.naming) { n in
-      TextField(word("common.name"), text: Binding(get: { app.naming?.name ?? "" }, set: { app.naming?.name = $0 }))
-      Button(word("common.save")) { app.settings?.dispatch("renamed", .obj(["id": .str(n.id), "to": .str(app.naming?.name ?? n.name)])) }
-      Button(word("common.cancel"), role: .cancel) {}
-    }
+    .onOpenURL { app.bring($0) }
     .onChange(of: phase) { _, p in app.phase(p) }
-    .task { if env["TERRAPIC_SCENARIO"] != nil || env["TERRAPIC_MAP"] != nil { app.tab = .pictures } else if let t = env["TERRAPIC_TAB"].flatMap(Oroplot.Tab.init) { app.tab = t } }
+    .task {
+      // A GPX file for the UI test, which can't reach the phone's files.
+      if let gpx = env["TERRAPIC_GPX"] { let f = FileManager.default.temporaryDirectory.appending(path: "north-loop.gpx"); try? Data(gpx.utf8).write(to: f); app.bring(f) }
+      if env["TERRAPIC_SCENARIO"] != nil || env["TERRAPIC_MAP"] != nil { app.tab = .pictures } else if let t = env["TERRAPIC_TAB"].flatMap(Oroplot.Tab.init) { app.tab = t }
+    }
   }
 }
 

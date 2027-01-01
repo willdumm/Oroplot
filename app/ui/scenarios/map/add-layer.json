@@ -80,6 +80,11 @@
   "new": {
    "name": "Ski routes",
    "address": "https://tiles.example.org/ski.pmtiles"
+  },
+  "can": {
+   "record": true,
+   "search": true,
+   "draw": true
   }
  },
  "go": {

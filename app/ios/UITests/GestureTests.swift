@@ -77,7 +77,8 @@ import XCTest
     XCTAssert(locate.waitForExistence(timeout: 10)); sleep(5); shot(app, "map")
     sleep(10); shot(app, "map later")
     XCTAssertFalse(question.exists, "asked without being asked to")
-    XCTAssertFalse(app.buttons["b_more"].exists || app.buttons["b_track"].exists, "buttons without anything behind them")
+    XCTAssertFalse(app.buttons["b_track"].exists, "a button without anything behind it")
+    XCTAssert(app.buttons["current"].exists, "no map from the start")
     follow(app); sleep(8); shot(app, "map here")
     XCTAssert(notice.waitForExistence(timeout: 5)); XCTAssert(notice.label.contains("saved"), notice.label)
     map.swipeLeft(); wait(locate, "isSelected == false"); shot(app, "map pulled away")
@@ -89,6 +90,49 @@ import XCTest
 
     app.terminate(); app.launch(); app.buttons["b_layers"].tap(); XCTAssert(slope.waitForExistence(timeout: 5))
     XCTAssertEqual(slope.value as? String, "1", "after a restart"); slope.switches.firstMatch.tap(); wait(slope, "value == '0'")
+  }
+  /// A file from another app becomes a map; its track is found in the list and on the map, moved, given away; the maps are deleted.
+  func testNamedMaps() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment["TERRAPIC_GPX"] = """
+      <gpx><metadata><name>North loop</name></metadata>
+      <wpt lat="46.8049" lon="-121.7293"><ele>2070</ele><name>Panorama Point</name></wpt><wpt lat="46.7925" lon="-121.7290"><name>Alta Vista</name></wpt>
+      <trk><name>Skyline</name><trkseg><trkpt lat="46.7860" lon="-121.7360"><ele>1650</ele><time>2026-07-04T17:00:00Z</time></trkpt>
+      <trkpt lat="46.7925" lon="-121.7340"><ele>1800</ele><time>2026-07-04T17:40:00Z</time></trkpt><trkpt lat="46.8049" lon="-121.7300"><ele>2070</ele><time>2026-07-04T18:41:00Z</time></trkpt></trkseg></trk>
+      <trk><name>Meadow</name><type>area</type><trkseg><trkpt lat="46.787" lon="-121.730"/><trkpt lat="46.787" lon="-121.722"/><trkpt lat="46.792" lon="-121.724"/></trkseg></trk></gpx>
+      """
+    app.launch()
+    let new = app.buttons["as_new"], current = app.buttons["current"], more = app.buttons["b_more"], map = app.otherElements["main_map"], panel = app.buttons["item_move"]
+    XCTAssert(new.waitForExistence(timeout: 15)); sleep(1); shot(app, "import"); new.tap()
+    wait(current, "label == 'North loop'"); sleep(6); shot(app, "imported map")
+
+    more.tap(); let line = app.buttons["line"]; XCTAssert(line.waitForExistence(timeout: 5)); sleep(1); shot(app, "map more"); line.tap()
+    XCTAssert(panel.waitForExistence(timeout: 5)); sleep(3); shot(app, "track panel")
+    XCTAssert(app.staticTexts["1:41, 2.2 km, 420 m up"].exists, "the track's numbers")
+    app.buttons["Close"].tap(); XCTAssert(panel.waitForNonExistence(timeout: 5)); sleep(1)
+    // the whole track fills the map, so its middle point is near the middle
+    map.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).tap(); _ = panel.waitForExistence(timeout: 5); shot(app, "tapped"); XCTAssert(panel.exists, "the track can't be tapped")
+
+    panel.tap(); let other = app.buttons["new_map"]; XCTAssert(other.waitForExistence(timeout: 5)); sleep(1); shot(app, "move"); other.tap()
+    let name = app.alerts.textFields.firstMatch; XCTAssert(name.waitForExistence(timeout: 5)); name.typeText("Winter ideas"); shot(app, "new map"); app.alerts.buttons["Save"].tap()
+    XCTAssert(panel.waitForNonExistence(timeout: 5)); sleep(2); shot(app, "moved away")
+    current.tap(); let winter = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Winter ideas'")).firstMatch
+    XCTAssert(winter.waitForExistence(timeout: 5)); sleep(1); shot(app, "maps"); winter.tap(); wait(current, "label == 'Winter ideas'")
+
+    more.tap(); let share = app.buttons["m_share"]; XCTAssert(share.waitForExistence(timeout: 5)); share.tap()
+    let gpx = app.buttons.matching(identifier: "format").element(boundBy: 1); XCTAssert(gpx.waitForExistence(timeout: 5)); sleep(1); shot(app, "share map"); gpx.tap()
+    let sheet = app.otherElements["ActivityListView"]; _ = sheet.waitForExistence(timeout: 10); sleep(2); shot(app, "share sheet"); XCTAssert(sheet.exists, "no share sheet")
+
+    app.launchEnvironment["TERRAPIC_GPX"] = nil
+    for title in ["Winter ideas", "North loop"] {
+      app.terminate(); app.launch()
+      XCTAssert(current.waitForExistence(timeout: 10)); current.tap()
+      let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND identifier != 'current'", title)).firstMatch; XCTAssert(row.waitForExistence(timeout: 5), "kept over a restart"); sleep(1); row.tap()
+      wait(current, "label == '\(title)'"); more.tap(); let delete = app.buttons["m_delete"]; XCTAssert(delete.waitForExistence(timeout: 5)); delete.tap()
+      let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); shot(app, "delete \(title)"); sure.tap(); wait(current, "label != '\(title)'")
+    }
+    XCTAssertEqual(current.label, "My map")
   }
   /// Without signal: what the map says where nothing is saved, and the line at the end of the trial region.
   func testTheMapsEdge() {

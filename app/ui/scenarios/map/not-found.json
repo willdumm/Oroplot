@@ -81,6 +81,11 @@
    "text": "Skykomish",
    "heading": "results",
    "results": null
+  },
+  "can": {
+   "record": true,
+   "search": true,
+   "draw": true
   }
  },
  "go": {

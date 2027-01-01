@@ -76,7 +76,12 @@
   "formats": null,
   "sheet": null,
   "route": null,
-  "drawing": null
+  "drawing": null,
+  "can": {
+   "record": true,
+   "search": true,
+   "draw": true
+  }
  },
  "go": {
   "layers": "map/layers",

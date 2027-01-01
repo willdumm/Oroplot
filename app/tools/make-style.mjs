@@ -17,6 +17,16 @@ before('roads_tunnels_other_casing',
   { id: 'contours_index', type: 'line', ...contour, filter: ['==', ['get', 'index'], 1], paint: { 'line-color': brown, 'line-opacity': 0.8, 'line-width': 1.2 } });
 before('address_label',
   { id: 'contours_label', type: 'symbol', ...contour, filter: ['==', ['get', 'index'], 1], layout: { 'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['get', 'ft']], ' ft'], 'text-font': ['Noto Sans Regular'], 'text-size': 10, 'symbol-spacing': 300 }, paint: { 'text-color': brown, 'text-halo-color': '#f6f3ec', 'text-halo-width': 1.5 } });
+// What belongs to the map that the user has open, drawn from its file; the app fills the source and says which is chosen.
+list.push(
+  { id: 'items_area', type: 'fill', source: 'items', filter: ['==', '$type', 'Polygon'], paint: { 'fill-color': ['coalesce', ['get', 'fill'], ['get', 'stroke'], '#c2274b'], 'fill-opacity': 0.2 } },
+  { id: 'items_chosen', type: 'line', source: 'items', filter: ['==', ['id'], ''], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1d6fe0', 'line-opacity': 0.45, 'line-width': 13 } },
+  { id: 'items_area_line', type: 'line', source: 'items', filter: ['==', '$type', 'Polygon'], layout: { 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'stroke'], '#c2274b'], 'line-width': 2 } },
+  { id: 'items_casing', type: 'line', source: 'items', filter: ['==', '$type', 'LineString'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 6 } },
+  { id: 'items_line', type: 'line', source: 'items', filter: ['==', '$type', 'LineString'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'stroke'], '#c2274b'], 'line-width': 3.5 } },
+  { id: 'items_chosen_place', type: 'circle', source: 'items', filter: ['==', ['id'], ''], paint: { 'circle-color': '#1d6fe0', 'circle-opacity': 0.45, 'circle-radius': 14 } },
+  { id: 'items_place', type: 'circle', source: 'items', filter: ['==', '$type', 'Point'], paint: { 'circle-color': ['coalesce', ['get', 'marker-color'], '#c2274b'], 'circle-radius': 6, 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2 } },
+  { id: 'items_name', type: 'symbol', source: 'items', filter: ['in', '$type', 'Point', 'Polygon'], layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Medium'], 'text-size': 13, 'text-anchor': 'top', 'text-offset': [0, 0.8], 'text-optional': true }, paint: { 'text-color': '#2b2620', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } });
 const made = (kind, end, type, minzoom) => ({ type, tiles: [`{server}/${kind}/{z}/{x}/{y}.${end}`], minzoom, maxzoom: 14, volatile: true });
 // Saved and online tiles alike come through the tile server.
 const file = (layer) => ({ tiles: [`{server}/file/${layer}/{z}/{x}/{y}`], minzoom: 0, maxzoom: 14, volatile: true });
@@ -27,6 +37,7 @@ await writeFile(new URL('style.json', out), JSON.stringify({
     basemap: { type: 'vector', ...file('map'), attribution: '<a href="https://protomaps.com">Protomaps</a> <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>' },
     dem: { type: 'raster-dem', ...file('terrain'), encoding: 'terrarium', tileSize: 512, attribution: '<a href="https://mapterhorn.com/attribution">Mapterhorn</a>' },
     contours: made('contours', 'pbf', 'vector', 10), slope: { ...made('slope', 'png', 'raster', 10), tileSize: 256 },
+    items: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
   },
   layers: list,
 }, null, 1) + '\n');

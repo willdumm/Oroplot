@@ -94,6 +94,11 @@
      "away_m": 4200
     }
    ]
+  },
+  "can": {
+   "record": true,
+   "search": true,
+   "draw": true
   }
  },
  "go": {

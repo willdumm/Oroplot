@@ -30,7 +30,10 @@ pub struct Step {
     /// | `keep` | keep `state` over restarts, for the next `begin` of `screen` |
     /// | `ask_position` | ask the user to let the app know the position |
     /// | `phone_settings` | show the app's page in the phone's settings |
-    /// | `name` | ask for a new name instead of `name`, and send it as `renamed` |
+    /// | `name` | ask for a name, at first `name`, and send it as `renamed`; an empty `id` is for something new |
+    /// | `pick` | let the user choose a file to import, and send its `path` and name (`called`) as `file` |
+    /// | `give` | offer the file `path` to other apps and phones, and send `given` when it went |
+    /// | `fit` | move the map so that it shows what is between the two `corners` |
     pub effects: Vec<Value>,
     pub work: Option<Work>,
 }

@@ -20,7 +20,135 @@
     46.80052
    ],
    "zoom": 12.75,
-   "layers": false
+   "sheet": "none"
+  },
+  "maps": {
+   "maps": [
+    {
+     "id": "kodiak",
+     "name": "Kodiak",
+     "lines": 11,
+     "places": 23
+    },
+    {
+     "id": "rainier",
+     "name": "Rainier trip",
+     "lines": 2,
+     "places": 4
+    },
+    {
+     "id": "winter",
+     "name": "Winter ideas",
+     "lines": 5,
+     "places": 1
+    }
+   ],
+   "shown": {
+    "id": "rainier",
+    "name": "Rainier trip",
+    "lines": 2,
+    "places": 4
+   },
+   "items": [
+    {
+     "id": "pano",
+     "name": "Paradise to Panorama Point",
+     "kind": "track",
+     "length_m": 4100,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ],
+     "climb_m": 420,
+     "time_s": 6075
+    },
+    {
+     "id": "muir",
+     "name": "Muir plan",
+     "kind": "route",
+     "length_m": 7200,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "pp",
+     "name": "Panorama Point",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "av",
+     "name": "Alta Vista",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "car",
+     "name": "Car",
+     "kind": "place",
+     "length_m": 0,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    },
+    {
+     "id": "snow",
+     "name": "Snowfield",
+     "kind": "area",
+     "length_m": 900,
+     "corners": [
+      [
+       -121.75,
+       46.78
+      ],
+      [
+       -121.72,
+       46.81
+      ]
+     ]
+    }
+   ]
   },
   "saved": [
    {
@@ -139,7 +267,12 @@
   "formats": null,
   "sheet": null,
   "route": null,
-  "drawing": null
+  "drawing": null,
+  "can": {
+   "record": true,
+   "search": true,
+   "draw": true
+  }
  },
  "go": {
   "layers": "map/layers",

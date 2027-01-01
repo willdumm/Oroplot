@@ -7,7 +7,8 @@ import UIKit
   var resolve = Resolver(model: .null, strings: [:])
   var note: String? // a problem in a reloaded file, for developers
   /// A word every screen uses: back, close, cancel.
-  func word(_ k: String) -> String { resolve.strings["common.\(k)"]?.string ?? k }
+  func word(_ k: String) -> String { text("common.\(k)") }
+  func text(_ k: String) -> String { resolve.strings[k]?.string ?? k }
 
   /// Takes a layout and the texts. False if the file can't be used.
   func lay(_ screen: J, _ strings: J) -> Bool {

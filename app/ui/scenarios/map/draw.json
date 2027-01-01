@@ -79,7 +79,12 @@
   "route": {
    "length_m": 1900
   },
-  "drawing": "line"
+  "drawing": "line",
+  "can": {
+   "record": true,
+   "search": true,
+   "draw": true
+  }
  },
  "go": {
   "layers": "map/layers",

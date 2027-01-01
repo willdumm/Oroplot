@@ -6,5 +6,5 @@
     "set": "Changes the screen's own state under /ui: {key, value}",
     "locate": "Moves the map to the GPS position"
   },
-  "screens": ["about","allow","area","areas","back","change","close","crop","discard","do","done","draw","edit","erase","export","filter","finish","from","go","import","improve","include","keep","layer","layer_add","layers","level","lines","look","maps","me","mode","more","name","new","notice","nudge","open","pairs","pause","picture","record","rematch","rename","resume","save","search","see","shape","share","shoot","show","shown","strength","sure","take","tool","type","units","use","whole"]
+  "screens": ["about","allow","area","areas","back","change","close","copy","crop","discard","do","done","draw","edit","erase","export","filter","finish","from","go","import","improve","include","keep","layer","layer_add","layers","level","lines","look","maps","me","mode","more","name","new","notice","nudge","open","pairs","pause","picture","record","rematch","rename","resume","save","search","see","shape","share","shoot","show","shown","strength","sure","take","tool","type","units","use","whole"]
 }

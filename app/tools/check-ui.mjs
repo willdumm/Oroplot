@@ -59,7 +59,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const bad = check('pair-picker', screenFile('pair-picker'), sc, pairUi);
   console.log(bad.length ? bad.join('\n') : `pair-picker: ${Object.keys(sc).length} scenarios, no problems`); 
   // Every text is used: a group is read by name or looked up by a value, never both.
-  const byName = new Set(['tab.map', 'tab.pictures', 'tab.settings', 'common.back', 'common.cancel', 'common.close', 'area.called']), byValue = new Set();
+  const byName = new Set(['tab.map', 'tab.pictures', 'tab.settings', 'common.back', 'common.cancel', 'common.close', 'area.called', 'maps.first']), byValue = new Set();
   const texts = (v) => { if (v && typeof v === 'object') { if (v['@call'] === 't') { if (typeof v.args.key === 'string') byName.add(`${v.args.group}.${v.args.key}`); else byValue.add(v.args.group); } Object.values(v).forEach(texts); } };
   for (const d of ['screens', 'parts']) for (const f of readdirSync(new URL(`${d}/`, ui))) texts(json(`${d}/${f}`));
   for (const k of Object.keys(strings)) { const g = k.split('.')[0]; if (!byName.has(k) && !byValue.has(g)) bad.push(`en.json: ${k} is not used`); if (byName.has(k) && byValue.has(g)) bad.push(`en.json: ${k} is read by name in a group looked up by value`); }

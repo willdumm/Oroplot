@@ -44,6 +44,13 @@
    "maxzoom": 14,
    "volatile": true,
    "tileSize": 256
+  },
+  "items": {
+   "type": "geojson",
+   "data": {
+    "type": "FeatureCollection",
+    "features": []
+   }
   }
  },
  "layers": [
@@ -12194,6 +12201,191 @@
     "text-color": "#a3a3a3",
     "text-halo-color": "#e2dfda",
     "text-halo-width": 1
+   }
+  },
+  {
+   "id": "items_area",
+   "type": "fill",
+   "source": "items",
+   "filter": [
+    "==",
+    "$type",
+    "Polygon"
+   ],
+   "paint": {
+    "fill-color": [
+     "coalesce",
+     [
+      "get",
+      "fill"
+     ],
+     [
+      "get",
+      "stroke"
+     ],
+     "#c2274b"
+    ],
+    "fill-opacity": 0.2
+   }
+  },
+  {
+   "id": "items_chosen",
+   "type": "line",
+   "source": "items",
+   "filter": [
+    "==",
+    [
+     "id"
+    ],
+    ""
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#1d6fe0",
+    "line-opacity": 0.45,
+    "line-width": 13
+   }
+  },
+  {
+   "id": "items_area_line",
+   "type": "line",
+   "source": "items",
+   "filter": [
+    "==",
+    "$type",
+    "Polygon"
+   ],
+   "layout": {
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": [
+     "coalesce",
+     [
+      "get",
+      "stroke"
+     ],
+     "#c2274b"
+    ],
+    "line-width": 2
+   }
+  },
+  {
+   "id": "items_casing",
+   "type": "line",
+   "source": "items",
+   "filter": [
+    "==",
+    "$type",
+    "LineString"
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": "#ffffff",
+    "line-width": 6
+   }
+  },
+  {
+   "id": "items_line",
+   "type": "line",
+   "source": "items",
+   "filter": [
+    "==",
+    "$type",
+    "LineString"
+   ],
+   "layout": {
+    "line-cap": "round",
+    "line-join": "round"
+   },
+   "paint": {
+    "line-color": [
+     "coalesce",
+     [
+      "get",
+      "stroke"
+     ],
+     "#c2274b"
+    ],
+    "line-width": 3.5
+   }
+  },
+  {
+   "id": "items_chosen_place",
+   "type": "circle",
+   "source": "items",
+   "filter": [
+    "==",
+    [
+     "id"
+    ],
+    ""
+   ],
+   "paint": {
+    "circle-color": "#1d6fe0",
+    "circle-opacity": 0.45,
+    "circle-radius": 14
+   }
+  },
+  {
+   "id": "items_place",
+   "type": "circle",
+   "source": "items",
+   "filter": [
+    "==",
+    "$type",
+    "Point"
+   ],
+   "paint": {
+    "circle-color": [
+     "coalesce",
+     [
+      "get",
+      "marker-color"
+     ],
+     "#c2274b"
+    ],
+    "circle-radius": 6,
+    "circle-stroke-color": "#ffffff",
+    "circle-stroke-width": 2
+   }
+  },
+  {
+   "id": "items_name",
+   "type": "symbol",
+   "source": "items",
+   "filter": [
+    "in",
+    "$type",
+    "Point",
+    "Polygon"
+   ],
+   "layout": {
+    "text-field": [
+     "get",
+     "name"
+    ],
+    "text-font": [
+     "Noto Sans Medium"
+    ],
+    "text-size": 13,
+    "text-anchor": "top",
+    "text-offset": [
+     0,
+     0.8
+    ],
+    "text-optional": true
+   },
+   "paint": {
+    "text-color": "#2b2620",
+    "text-halo-color": "#ffffff",
+    "text-halo-width": 1.5
    }
   }
  ]

@@ -1,26 +1,33 @@
-//! The map, and later what belongs to the named map it shows. Layout: `app/ui/screens/map.json`.
+//! The map, and what belongs to the named map it shows. Layout: `app/ui/screens/map.json`.
 
-use super::{Screen, Step};
+use super::{Screen, Step, Work};
 use crate::areas::{Area, Areas, Loading, Network, Phone};
+use crate::maps::{read, About, Format, Kind, Map, Maps, Shelf, P};
+use crate::Res;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-/// The layers every map has, and whether they show at first.
+/// The layers of the terrain, and whether they show at first.
 const TERRAIN: [(&str, bool); 3] = [("contours", true), ("slope", false), ("shade", true)];
 /// From this zoom on the user looks at a place, not for one, and is told that it isn't saved.
 const CLOSE: f64 = 11.0;
+/// The layers of the shown map, which show at first.
+const MINE: [&str; 2] = ["tracks", "places"];
 /// A position that may be wrong by more than this, in metres, is called rough.
 const ROUGH: f64 = 100.0;
-
-type P = [f64; 2];
 
 #[derive(Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case")]
 enum Event {
-    /// The start, with the last `state` of the effect `keep`.
-    Begin { kept: Option<Kept> },
+    /// The start, with the last `state` of the effect `keep`, and the word for a first map.
+    Begin {
+        kept: Option<Kept>,
+        #[serde(default)]
+        called: String,
+    },
     /// Whether the app may know the position; null if the user wasn't asked yet.
     Gps { allowed: Option<bool> },
     Position(Me),
@@ -39,6 +46,36 @@ enum Event {
     Close,
     /// The button of the notice.
     Notice,
+    /// The list of maps.
+    Maps,
+    /// What is in the shown map, and what can be done with it.
+    More,
+    New,
+    /// A map of the list, or a thing of the shown map.
+    Open { id: String },
+    /// The user touched this thing on the map, or nothing.
+    Tapped { id: Option<String> },
+    /// Without an `id` to choose a file, else what to do with it: `new` or `add`.
+    Import { id: Option<String> },
+    /// The file to import, from the user's choice or from another app.
+    File { path: String, called: String },
+    /// That file is read.
+    Read,
+    Share,
+    Export { id: Format },
+    /// The file to give away is written, if that worked.
+    Exported { path: Option<String> },
+    Given,
+    Rename,
+    Renamed { id: String, to: String },
+    Delete,
+    /// The same for one thing.
+    Discard,
+    Sure,
+    /// Without an `id` to choose the map, else into that one.
+    Move { id: Option<String> },
+    /// Whether the thing stays in the shown map too.
+    Copy,
     #[serde(other)]
     Other,
 }
@@ -68,6 +105,30 @@ struct Kept {
     layers: BTreeMap<String, bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Sheet {
+    #[default]
+    None,
+    Layers,
+    Maps,
+    Import,
+    More,
+    Share,
+    Sure,
+    Move,
+}
+
+/// The file that is being imported.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct Incoming {
+    name: String,
+    /// Key of `file_state`.
+    state: String,
+    tracks: usize,
+    places: usize,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct State {
@@ -77,13 +138,19 @@ struct State {
     /// The middle of the map, once it is known.
     at: Option<P>,
     zoom: f64,
-    /// The layers are open.
-    layers: bool,
+    sheet: Sheet,
+    /// The thing of the shown map that the panel is about.
+    item: Option<String>,
+    /// Leave a copy when it moves.
+    copy: bool,
+    file: Incoming,
+    /// Something couldn't be written, which the user must know.
+    unsaved: bool,
 }
 
 impl State {
     fn on(&self, layer: &str) -> bool {
-        let first = TERRAIN.iter().any(|(id, on)| *id == layer && *on);
+        let first = TERRAIN.iter().all(|(id, on)| *id != layer || *on);
         self.kept.layers.get(layer).copied().unwrap_or(first)
     }
 
@@ -93,6 +160,7 @@ impl State {
         let outside = !saved.iter().any(inside);
         let (offline, follow) = (phone.network == Network::None, self.kept.follow);
         match &self.me {
+            _ if self.unsaved => Some(("not_kept", "warn", false)),
             _ if follow && self.gps == Gps::Denied => Some(("gps_off", "warn", true)),
             _ if offline && outside && saved.is_empty() => self.at.map(|_| ("none_saved", "warn", false)),
             _ if offline && outside => Some(("edge", "warn", true)),
@@ -102,12 +170,57 @@ impl State {
         }
     }
 
-    fn view(&self, saved: &[Area], loading: &[Loading], phone: &Phone) -> Value {
+    fn close(&mut self) {
+        let map = self.item.is_none();
+        self.sheet = match self.sheet {
+            Sheet::None => {
+                self.item = None;
+                Sheet::None
+            }
+            Sheet::Import => Sheet::Maps,
+            Sheet::Share | Sheet::Sure if map => Sheet::More,
+            _ => Sheet::None,
+        };
+    }
+
+    /// What the open sheet needs beyond the rest.
+    fn sheet(&self, shelf: &Shelf, view: &mut Value) {
+        let item = self.item.as_ref().and_then(|id| shelf.items.iter().find(|i| i.id == *id));
+        let shown = shelf.shown.clone().unwrap_or_default();
+        let list = |own: bool| {
+            let all = shelf.maps.iter().filter(|m| own || m.id != shown.id);
+            all.map(|m| json!({"id": m.id, "name": m.name, "tracks": m.lines, "places": m.places, "on": m.id == shown.id})).collect::<Vec<_>>()
+        };
+        match self.sheet {
+            Sheet::None | Sheet::Layers => {}
+            Sheet::Maps => view["maps"] = list(true).into(),
+            Sheet::Move => (view["maps"], view["copy"]) = (list(false).into(), self.copy.into()),
+            Sheet::Import => view["file"] = json!(self.file),
+            Sheet::More => {
+                let some = |all: Vec<Value>| (!all.is_empty()).then_some(all);
+                let (lines, places): (Vec<_>, Vec<_>) = shelf.items.iter().partition(|i| i.kind.is_line());
+                let line = |i: &About| json!({"id": i.id, "name": i.name, "kind": i.kind, "length_m": i.length_m});
+                let place = |i: &About| json!({"id": i.id, "name": i.name, "icon": if i.kind == Kind::Area { "area" } else { "pin" }});
+                view["contents"] = json!({"lines": some(lines.into_iter().map(line).collect()), "places": some(places.into_iter().map(place).collect())});
+            }
+            Sheet::Share => {
+                let all = [("map", "map"), ("gpx", "file"), ("kml", "file"), ("geojson", "file")];
+                view["formats"] = all[usize::from(item.is_some())..].iter().map(|(id, icon)| json!({"id": id, "icon": icon})).collect();
+            }
+            Sheet::Sure => view["sure"] = match item {
+                Some(i) => json!({"kind": "item", "name": i.name, "n": 1}),
+                None => json!({"kind": "map", "name": shown.name, "n": shown.lines + shown.places}),
+            },
+        }
+    }
+
+    fn view(&self, shelf: &Shelf, saved: &[Area], loading: &[Loading], phone: &Phone) -> Value {
         let allowed = self.gps == Gps::Allowed;
         let notice = self.notice(saved, loading, phone);
         // Without signal the map ends there, although terrain goes on a little.
         let edge = (phone.network == Network::None && !saved.is_empty()).then(|| saved.iter().map(|a| &a.shape.corners).collect::<Vec<_>>());
-        json!({
+        let item = self.item.as_ref().and_then(|id| shelf.items.iter().find(|i| i.id == *id));
+        let mut view = json!({
             "map": {
                 "locate": allowed,
                 "me": self.me.as_ref().filter(|_| allowed),
@@ -116,39 +229,196 @@ impl State {
                 "slope": self.on("slope"),
                 "shade": self.on("shade"),
                 "edge": edge,
+                // The map draws the file itself, again when the stamp changes.
+                "own": {"file": shelf.file, "stamp": shelf.stamp, "tracks": self.on("tracks"), "places": self.on("places"), "chosen": item.map(|i| &i.id)},
             },
             "notice": notice.map(|(key, tone, action)| json!({"key": key, "tone": tone, "action": action})),
-            "sheet": self.layers.then_some("layers"),
+            "sheet": (self.sheet != Sheet::None).then_some(self.sheet),
             "layers": {
                 "terrain": TERRAIN.map(|(id, _)| json!({"id": id, "on": self.on(id)})),
+                "mine": MINE.map(|id| json!({"id": id, "on": self.on(id)})),
                 // Nothing behind these yet, so the layout leaves them out.
-                "mine": null,
                 "pictures": null,
                 "own": null,
             },
-            "name": null,
-        })
+            "name": shelf.shown.as_ref().map(|m| &m.name),
+            "item": item.map(panel),
+            "formats": null,
+            // What the layout has and the app doesn't yet.
+            "can": {"record": false, "search": false, "draw": false},
+        });
+        self.sheet(shelf, &mut view);
+        view
     }
+}
+
+/// The panel of a thing; `about` is a key of `item_about`.
+fn panel(i: &About) -> Value {
+    let about = match (i.kind, i.time_s, i.climb_m, i.height_m) {
+        (Kind::Area, ..) => "area",
+        (Kind::Place, _, _, None) => "place",
+        (Kind::Place, ..) => "high",
+        (_, Some(_), Some(_), _) => "track",
+        (_, Some(_), None, _) => "timed",
+        (_, None, Some(_), _) => "climb",
+        _ => "line",
+    };
+    let time = i.time_s.map(|s| format!("{}:{:02}", s / 3600, s / 60 % 60));
+    json!({"name": i.name, "about": about, "time": time, "length_m": i.length_m, "climb_m": i.climb_m.or(i.height_m)})
+}
+
+/// The corners around all of these.
+fn around<'a>(all: impl Iterator<Item = &'a About>) -> Option<[P; 2]> {
+    let both = |f: fn(f64, f64) -> f64, a: P, b: P| [f(a[0], b[0]), f(a[1], b[1])];
+    all.map(|i| i.corners).reduce(|a, b| [both(f64::min, a[0], b[0]), both(f64::max, a[1], b[1])])
 }
 
 pub struct MapScreen {
     areas: Arc<Areas>,
+    maps: Arc<Maps>,
     state: State,
+    /// What is in the file that is being imported, once it is read, and its path.
+    incoming: Arc<Mutex<Option<(String, Res<Map>)>>>,
+    reading: String,
 }
 
 impl MapScreen {
-    pub fn new(areas: Arc<Areas>) -> Self {
-        Self { areas, state: State::default() }
+    pub fn new(areas: Arc<Areas>, maps: Arc<Maps>) -> Self {
+        Self { areas, maps, state: State::default(), incoming: Arc::default(), reading: String::new() }
+    }
+
+    /// Moves the map to these things.
+    fn fit(&mut self, pick: impl Fn(&About) -> bool, effects: &mut Vec<Value>) {
+        if let Some(corners) = around(self.maps.shelf().items.iter().filter(|i| pick(i))) {
+            self.state.kept.follow = false;
+            effects.push(json!({"do": "fit", "corners": corners}));
+        }
+    }
+
+    /// Shows another map.
+    fn turn_to(&mut self, id: &str, effects: &mut Vec<Value>) -> Res<()> {
+        self.maps.show(id)?;
+        self.state.sheet = Sheet::None;
+        self.state.item = None;
+        self.fit(|_| true, effects);
+        Ok(())
+    }
+
+    /// The events about named maps.
+    fn book(&mut self, event: Event, effects: &mut Vec<Value>) -> Res<Option<Work>> {
+        let shown = self.maps.shelf().shown.unwrap_or_default();
+        let (s, maps) = (&mut self.state, Arc::clone(&self.maps));
+        match event {
+            Event::Maps => (s.sheet, s.item) = (Sheet::Maps, None),
+            Event::More => (s.sheet, s.item) = (Sheet::More, None),
+            Event::New => effects.push(json!({"do": "name", "id": "", "name": ""})),
+            Event::Open { id } if s.sheet == Sheet::Maps => self.turn_to(&id, effects)?,
+            Event::Open { id } => {
+                (s.sheet, s.item) = (Sheet::None, Some(id.clone()));
+                self.fit(|i| i.id == id, effects);
+            }
+            Event::Tapped { id } => s.item = id,
+            Event::Import { id: None } => effects.push(json!({"do": "pick"})),
+            Event::File { path, called } => {
+                (s.sheet, s.item) = (Sheet::Import, None);
+                s.file = Incoming { name: called.clone(), state: "reading".into(), ..Incoming::default() };
+                self.reading = path.clone();
+                let incoming = Arc::clone(&self.incoming);
+                return Ok(Some(Box::new(move || {
+                    let map = read(Path::new(&path), &called);
+                    *incoming.lock().unwrap() = Some((path, map));
+                    json!({"name": "read"})
+                })));
+            }
+            Event::Read => match &*self.incoming.lock().unwrap() {
+                Some((path, map)) if *path == self.reading => {
+                    let (tracks, places): (Vec<_>, Vec<_>) = map.iter().flat_map(|m| &m.items).partition(|i| i.kind.is_line());
+                    let state = match map {
+                        Err(_) => "failed",
+                        Ok(m) if m.items.is_empty() => "empty",
+                        Ok(_) => "ready",
+                    };
+                    s.file = Incoming { name: s.file.name.clone(), state: state.into(), tracks: tracks.len(), places: places.len() };
+                }
+                _ => {} // another file came since
+            },
+            Event::Import { id: Some(to) } => {
+                let Some((_, Ok(map))) = self.incoming.lock().unwrap().take().filter(|(path, _)| *path == self.reading) else { return Ok(None) };
+                let ids: Vec<_> = map.items.iter().map(|i| i.id.clone()).collect();
+                if to == "new" {
+                    let id = maps.create(map)?;
+                    maps.show(&id)?;
+                } else {
+                    maps.add(&shown.id, map.items)?;
+                }
+                s.sheet = Sheet::None;
+                self.fit(|i| ids.contains(&i.id), effects);
+            }
+            Event::Share => s.sheet = Sheet::Share,
+            Event::Export { id: format } => {
+                let item = s.item.clone();
+                return Ok(Some(Box::new(move || {
+                    let file = maps.export(&shown.id, item.as_deref(), format).ok();
+                    json!({"name": "exported", "path": file.map(|f| f.to_string_lossy().into_owned())})
+                })));
+            }
+            Event::Exported { path } => effects.push(json!({"do": "give", "path": path.ok_or("the file couldn't be written")?})),
+            Event::Given if s.sheet == Sheet::Share => s.sheet = Sheet::None,
+            Event::Rename => {
+                let item = s.item.as_ref().and_then(|id| self.maps.shelf().items.into_iter().find(|i| i.id == *id));
+                let (id, name) = item.map_or((shown.id, shown.name), |i| (i.id, i.name));
+                effects.push(json!({"do": "name", "id": id, "name": name}));
+            }
+            Event::Renamed { to, .. } if to.trim().is_empty() => {}
+            Event::Renamed { id, to } if id.is_empty() => {
+                let new = maps.create(Map { name: to.trim().into(), items: Vec::new() })?;
+                match s.sheet {
+                    Sheet::Move => self.hand_over(&shown.id, &new)?,
+                    _ => self.turn_to(&new, effects)?,
+                }
+            }
+            Event::Renamed { id, to } if id == shown.id => maps.rename(&id, to.trim())?,
+            Event::Renamed { id, to } => maps.rename_item(&shown.id, &id, to.trim())?,
+            Event::Delete | Event::Discard => s.sheet = Sheet::Sure,
+            Event::Sure => {
+                match &s.item {
+                    Some(item) => maps.delete_item(&shown.id, item)?,
+                    None => maps.delete(&shown.id)?,
+                }
+                (s.sheet, s.item) = (Sheet::None, None);
+            }
+            Event::Move { id: None } => (s.sheet, s.copy) = (Sheet::Move, false),
+            Event::Move { id: Some(to) } => self.hand_over(&shown.id, &to)?,
+            Event::Copy => s.copy = !s.copy,
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    /// Moves the thing of the panel, or copies it.
+    fn hand_over(&mut self, from: &str, to: &str) -> Res<()> {
+        let s = &mut self.state;
+        if let Some(item) = &s.item {
+            self.maps.hand_over(from, item, to, s.copy)?;
+        }
+        s.sheet = Sheet::None;
+        if !s.copy {
+            s.item = None;
+        }
+        Ok(())
     }
 }
 
 impl Screen for MapScreen {
     fn handle(&mut self, event: &Value) -> Step {
-        let (s, mut effects) = (&mut self.state, Vec::new());
+        let (s, mut effects, mut work) = (&mut self.state, Vec::new(), None);
         let (saved, loading, phone) = (self.areas.list(), self.areas.loading(), self.areas.phone());
         let before = s.kept.clone();
         match Event::deserialize(event).unwrap_or(Event::Other) {
-            Event::Begin { kept } => s.kept = kept.unwrap_or_default(),
+            Event::Begin { kept, called } => {
+                s.kept = kept.unwrap_or_default();
+                s.unsaved = self.maps.begin(&called).is_err();
+            }
             Event::Gps { allowed } => s.gps = allowed.map_or(Gps::Unasked, |yes| if yes { Gps::Allowed } else { Gps::Denied }),
             Event::Position(me) => s.me = Some(me),
             Event::Moved { at, zoom, by_user } => {
@@ -165,12 +435,12 @@ impl Screen for MapScreen {
                     effects.push(json!({"do": "ask_position"}));
                 }
             }
-            Event::Layers => s.layers = true,
+            Event::Layers => s.sheet = Sheet::Layers,
             Event::Layer { id } => {
                 let on = !s.on(&id);
                 s.kept.layers.insert(id, on);
             }
-            Event::Close => s.layers = false,
+            Event::Close => s.close(),
             Event::Notice => effects.extend(match s.notice(&saved, &loading, &phone) {
                 Some(("gps_off", ..)) => Some(json!({"do": "phone_settings"})),
                 Some(("edge", ..)) => Some(json!({"do": "leave", "to": "settings"})),
@@ -178,11 +448,21 @@ impl Screen for MapScreen {
                 _ => None,
             }),
             Event::Other => {}
+            other => {
+                let done = self.book(other, &mut effects);
+                if done.is_err() {
+                    (self.state.sheet, self.state.unsaved) = (Sheet::None, true); // the notice stands below the sheet
+                } else {
+                    self.state.unsaved = false;
+                }
+                work = done.unwrap_or(None);
+            }
         }
+        let s = &self.state;
         if s.kept != before {
             effects.push(json!({"do": "keep", "screen": "map", "state": s.kept}));
         }
-        Step { effects, ..Step::new(s.view(&saved, &loading, &phone)) }
+        Step { effects, work, ..Step::new(s.view(&self.maps.shelf(), &saved, &loading, &phone)) }
     }
 }
 
@@ -193,6 +473,7 @@ mod tests {
     #[derive(Deserialize)]
     struct Given {
         state: State,
+        maps: Shelf,
         saved: Vec<Area>,
         phone: Phone,
     }
@@ -202,9 +483,9 @@ mod tests {
     fn shows_the_recorded_states() {
         let run = |given: Value| {
             let g = Given::deserialize(given).unwrap();
-            g.state.view(&g.saved, &[], &g.phone)
+            g.state.view(&g.maps, &g.saved, &[], &g.phone)
         };
-        let skip = ["image", "marks", "route", "name", "mine", "pictures", "own", "item", "formats", "drawing", "place", "track"];
-        assert_eq!(super::super::scenarios::check("map", &skip, run), 9);
+        let skip = ["image", "marks", "route", "pictures", "own", "drawing", "place", "track", "can"];
+        assert_eq!(super::super::scenarios::check("map", &skip, run), 19);
     }
 }

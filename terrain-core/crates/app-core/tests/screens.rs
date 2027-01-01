@@ -1,6 +1,7 @@
 //! Choosing, saving, pausing and deleting an area through the screens, as the apps do.
 mod common;
 use app_core::areas::*;
+use app_core::maps::{Format, Maps};
 use app_core::screens::*;
 use common::*;
 use serde_json::{json, Value};
@@ -169,7 +170,8 @@ fn a_full_phone_fetches_nothing() {
 #[test]
 fn the_map_follows_until_it_is_pulled_away() {
     let (_, areas) = open(&temp("follow"));
-    let mut map = MapScreen::new(areas.clone());
+    let maps = Arc::new(Maps::open(&temp("follow-maps")).unwrap());
+    let mut map = MapScreen::new(areas.clone(), maps.clone());
     let see = |view: &Value| (view["map"]["follow"].clone(), view["notice"]["key"].clone());
     let keep = |follow: bool, layers: Value| json!({"do": "keep", "screen": "map", "state": {"follow": follow, "layers": layers}});
     send(&mut map, json!({"name": "begin", "kept": null}));
@@ -193,14 +195,14 @@ fn the_map_follows_until_it_is_pulled_away() {
 
     let (view, effects) = send(&mut map, json!({"name": "layer", "id": "slope"}));
     assert_eq!((&view["map"]["slope"], &effects), (&json!(true), &vec![keep(false, json!({"slope": true}))]));
-    let (view, _) = send(&mut MapScreen::new(areas), json!({"name": "begin", "kept": effects[0]["state"]}));
+    let (view, _) = send(&mut MapScreen::new(areas, maps), json!({"name": "begin", "kept": effects[0]["state"]}));
     assert_eq!((&view["map"]["slope"], &view["map"]["contours"]), (&json!(true), &json!(true)), "after a restart");
 }
 
 #[test]
 fn the_map_says_where_it_is_not_saved() {
     let (net, areas) = open(&temp("unsaved"));
-    let mut map = MapScreen::new(areas.clone());
+    let mut map = MapScreen::new(areas.clone(), Arc::new(Maps::open(&temp("unsaved-maps")).unwrap()));
     let mut look = |network, at: [f64; 2]| {
         areas.set_phone(phone(network));
         let (view, _) = send(&mut map, json!({"name": "moved", "at": at, "zoom": 12.0}));
@@ -221,4 +223,80 @@ fn the_map_says_where_it_is_not_saved() {
     assert_eq!(look(Network::None, here), (Value::Null, 1, vec![]));
     assert_eq!(look(Network::None, away), (json!("edge"), 1, vec![json!({"do": "leave", "to": "settings"})]));
     assert_eq!(look(Network::Wifi, away).0, json!("unsaved"));
+}
+
+const GPX: &str = "<gpx><wpt lat='2' lon='1'><name>Hut</name></wpt><trk><name>Loop</name><trkseg>\
+  <trkpt lat='2' lon='1'><time>2026-07-04T18:00:00Z</time></trkpt><trkpt lat='3' lon='1.5'><time>2026-07-04T19:05:00Z</time></trkpt></trkseg></trk></gpx>";
+
+#[test]
+fn a_file_is_imported_sorted_and_given_away() {
+    let (dir, (_, areas)) = (temp("named"), open(&temp("named-areas")));
+    let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
+    let mut map = MapScreen::new(areas, maps.clone());
+    let (view, _) = send(&mut map, json!({"name": "begin", "kept": null, "called": "My map"}));
+    assert_eq!((&view["name"], &view["item"]), (&json!("My map"), &Value::Null));
+    send(&mut map, json!({"name": "gps", "allowed": true}));
+    send(&mut map, json!({"name": "locate"}));
+
+    // A file that can't be read, then one that can.
+    send(&mut map, json!({"name": "maps"}));
+    assert_eq!(send(&mut map, json!({"name": "import"})).1, [json!({"do": "pick"})]);
+    let file = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).unwrap();
+        json!({"name": "file", "path": dir.join(name), "called": name})
+    };
+    let (view, _) = send(&mut map, file("scan.gpx", "<gpx"));
+    assert_eq!((&view["sheet"], &view["file"]["state"]), (&json!("import"), &json!("failed")));
+    send(&mut map, json!({"name": "import", "id": "new"}));
+    assert_eq!(maps.shelf().maps.len(), 1, "nothing comes of it");
+    let late = map.handle(&file("other.gpx", "<gpx/>")).work.unwrap();
+    let now = map.handle(&file("trip.gpx", GPX)).work.unwrap();
+    let (read, _) = (now(), late());
+    assert_eq!(map.handle(&read).view["file"]["state"], "reading", "the first file's answer doesn't count");
+    let (view, _) = send(&mut map, file("trip.gpx", GPX));
+    assert_eq!(view["file"], json!({"name": "trip.gpx", "state": "ready", "tracks": 1, "places": 1}));
+    let (view, effects) = send(&mut map, json!({"name": "import", "id": "new"}));
+    assert_eq!((&view["name"], &view["sheet"], &view["map"]["follow"]), (&json!("trip"), &Value::Null, &json!(false)));
+    assert_eq!(effects[0], json!({"do": "fit", "corners": [[1.0, 2.0], [1.5, 3.0]]}));
+
+    // The track gets a name, and a copy in a new map.
+    let (view, _) = send(&mut map, json!({"name": "more"}));
+    let id = view["contents"]["lines"][0]["id"].clone();
+    let (view, effects) = send(&mut map, json!({"name": "open", "id": id}));
+    assert_eq!((&view["item"]["about"], &view["item"]["time"], &view["map"]["own"]["chosen"]), (&json!("timed"), &json!("1:05"), &id));
+    assert_eq!(effects[0]["do"], "fit");
+    assert_eq!(send(&mut map, json!({"name": "rename"})).1, [json!({"do": "name", "id": id, "name": "Loop"})]);
+    assert_eq!(send(&mut map, json!({"name": "renamed", "id": id, "to": " Round "})).0["item"]["name"], "Round");
+    let (view, _) = send(&mut map, json!({"name": "move"}));
+    assert_eq!((&view["sheet"], &view["copy"], view["maps"].as_array().unwrap().len()), (&json!("move"), &json!(false), 1));
+    send(&mut map, json!({"name": "copy"}));
+    send(&mut map, json!({"name": "new"}));
+    let (view, _) = send(&mut map, json!({"name": "renamed", "id": "", "to": "Best"}));
+    assert_eq!((&view["name"], &view["item"]["name"], &view["sheet"]), (&json!("trip"), &json!("Round"), &Value::Null));
+    let count = |name: &str| maps.shelf().maps.iter().find(|m| m.name == name).map(|m| (m.lines, m.places));
+    assert_eq!((count("trip"), count("Best")), (Some((1, 1)), Some((1, 0))));
+
+    // It goes out alone.
+    let (view, _) = send(&mut map, json!({"name": "share"}));
+    assert_eq!(view["formats"].as_array().unwrap().len(), 3);
+    let (_, effects) = send(&mut map, json!({"name": "export", "id": Format::Gpx}));
+    assert_eq!(effects[0]["do"], "give");
+    assert!(effects[0]["path"].as_str().unwrap().ends_with("Round.gpx"), "{effects:?}");
+    assert_eq!(send(&mut map, json!({"name": "given"})).0["sheet"], Value::Null);
+
+    // Deleting the track, then the whole map.
+    send(&mut map, json!({"name": "discard"}));
+    let (view, _) = send(&mut map, json!({"name": "sure"}));
+    assert_eq!((&view["item"], count("trip")), (&Value::Null, Some((0, 1))));
+    send(&mut map, json!({"name": "more"}));
+    let (view, _) = send(&mut map, json!({"name": "delete"}));
+    assert_eq!(view["sure"], json!({"kind": "map", "name": "trip", "n": 1}));
+    let (view, _) = send(&mut map, json!({"name": "sure"}));
+    assert_eq!((&view["name"], count("trip")), (&json!("Best"), None));
+
+    // What can't be written is said, and nothing is lost.
+    std::fs::remove_dir_all(dir.join("maps")).unwrap();
+    send(&mut map, json!({"name": "maps"}));
+    let (view, _) = send(&mut map, json!({"name": "renamed", "id": "", "to": "Lost"}));
+    assert_eq!((&view["notice"]["key"], &view["sheet"], &view["name"]), (&json!("not_kept"), &Value::Null, &json!("Best")));
 }

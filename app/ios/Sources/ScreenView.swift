@@ -25,7 +25,7 @@ struct ScreenView: View {
         VStack(spacing: 0) { children(c, scope) }
           .background(Color.token("surface"))
           .modifier(openSheet(c, scope))
-          .navigationTitle(text("title")).navigationBarTitleDisplayMode(.inline)
+          .navigationTitle(c.has("leading") ? "" : text("title")).navigationBarTitleDisplayMode(.inline)
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {
               if c.has("back") {
@@ -216,13 +216,14 @@ struct ScreenView: View {
       let back = variant == "primary" ? "accent" : pressed ? "ink" : "raised", ink = variant == "primary" ? "on-accent" : pressed ? "surface" : variant == "text" ? "accent" : "ink"
       content.fontWeight(.semibold).font(variant == "quiet" ? .subheadline : .body)
         .padding(.horizontal, iconOnly || !filled ? 4 : 14)
-        .frame(minWidth: iconOnly ? 48 : nil, maxWidth: variant == "primary" ? .infinity : nil, minHeight: 44)
+        .frame(minWidth: iconOnly ? 48 : nil, maxWidth: variant == "primary" ? .infinity : variant == "title" ? 230 : nil, minHeight: 44)
         .foregroundStyle(Color.token(ink)).background(filled ? Color.token(back) : .clear, in: .rect(cornerRadius: 12))
         .contentShape(.rect).opacity(enabled ? 1 : 0.38)
     }
   }
   private static let icons = ["undo": "arrow.uturn.backward", "redo": "arrow.uturn.forward", "layers": "square.3.layers.3d", "locate": "location", "link": "link", "trash": "trash", "eye": "eye",
-    "map": "map", "plus": "plus", "rect": "rectangle.dashed", "share": "square.and.arrow.up", "draw": "pencil"]
+    "map": "map", "plus": "plus", "rect": "rectangle.dashed", "share": "square.and.arrow.up", "draw": "pencil", "import": "square.and.arrow.down", "file": "doc", "more": "ellipsis", "pin": "mappin", "area": "pentagon",
+    "line": "point.topleft.down.curvedto.point.bottomright.up"]
 
   private func one(_ c: J, _ key: String, _ scope: J) -> AnyView { c[key].string.map { node($0, scope) } ?? AnyView(EmptyView()) }
   private func list(_ c: J, _ scope: J) -> [(id: String, scope: J)] {

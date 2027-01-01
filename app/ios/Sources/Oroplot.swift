@@ -1,17 +1,14 @@
 import Network
 import SwiftUI
 
-/// What lives as long as the app: saved areas, their downloads, the tile server, and which screen is open.
+/// What lives as long as the app: saved areas, named maps, their downloads, the tile server, and which screen is open.
 @MainActor @Observable final class Oroplot {
   static let shared = Oroplot()
   enum Tab: String { case map, pictures, settings }
-  struct Naming { var id: String, name: String }
 
   var tab = Tab.map
   /// The screen for choosing an area, while it is open.
   private(set) var choosing: LiveScreen?
-  /// The area that gets a new name.
-  var naming: Naming?
   /// Why there is no map, if starting failed.
   private(set) var failure: String?
   private(set) var settings: LiveScreen?
@@ -20,10 +17,11 @@ import SwiftUI
   @ObservationIgnored private(set) var map: GroundMap?
   @ObservationIgnored let online = Online()
   @ObservationIgnored private(set) var areas: Areas?
+  @ObservationIgnored private var named: Maps?
   @ObservationIgnored private(set) var server: TileServer?
   @ObservationIgnored private(set) var downloads: Downloads?
   @ObservationIgnored private let path = NWPathMonitor()
-  @ObservationIgnored private let maps = NSHashTable<GroundMap>.weakObjects()
+  @ObservationIgnored private let grounds = NSHashTable<GroundMap>.weakObjects()
   @ObservationIgnored private var network = Signal.none
   /// Set by the offline check, which must not reach the internet, and by tests.
   @ObservationIgnored var cutOff = ProcessInfo.processInfo.environment["TERRAPIC_OFFLINE"] != nil { didSet { lookAround(); if !cutOff { server?.forgetAbsent() } } }
@@ -53,7 +51,9 @@ import SwiftUI
     }
     settings = screen("settings", areas.settingsScreen())
     if map == nil { map = newMap(at: lastPlace) } else { redrawMaps() }
-    if let map { mapScreen = screen(for: map, areas) }
+    let named = try self.named ?? Maps(folder: URL.applicationSupportDirectory.appending(path: "maps").path)
+    self.named = named
+    if let map { mapScreen = screen(for: map, areas, named) }
     lookAround()
     downloads?.sync()
   }
@@ -89,9 +89,9 @@ import SwiftUI
   // MARK: Maps
 
   func newMap(at place: (Double, Double, Double)) -> GroundMap {
-    let m = GroundMap(server: server?.address() ?? "", at: place); maps.add(m); return m
+    let m = GroundMap(server: server?.address() ?? "", at: place); grounds.add(m); return m
   }
-  private func redrawMaps() { if let server { for m in maps.allObjects { m.style(server.address()) } } }
+  private func redrawMaps() { if let server { for m in grounds.allObjects { m.style(server.address()) } } }
   /// Where the map was when the app was left; at first Mount Rainier.
   private var lastPlace: (Double, Double, Double) {
     let p = UserDefaults.standard.array(forKey: "place") as? [Double] ?? []
@@ -106,16 +106,17 @@ import SwiftUI
 
   private func screen(_ layout: String, _ logic: Screen, canvases: [String: UIView] = [:]) -> LiveScreen {
     let s = LiveScreen(layout, logic, canvases: canvases)
-    s.perform = { [weak self] in self?.perform($0) }
+    s.perform = { [weak self, weak s] in if let s { self?.perform($0, for: s) } }
     return s
   }
-  private func screen(for map: GroundMap, _ areas: Areas) -> LiveScreen {
-    let canvas = MapCanvas(map), s = screen("map", areas.mapScreen(), canvases: ["MapView": canvas])
+  private func screen(for map: GroundMap, _ areas: Areas, _ named: Maps) -> LiveScreen {
+    let canvas = MapCanvas(map), s = screen("map", areas.mapScreen(maps: named), canvases: ["MapView": canvas])
     canvas.send = { [weak s] in s?.dispatch($0, $1) }
-    s.dispatch("begin", .obj(["kept": (try? J.parse(Data((UserDefaults.standard.string(forKey: "kept-map") ?? "").utf8))) ?? .null]))
+    let kept = UserDefaults.standard.string(forKey: "kept-map") ?? ""
+    s.dispatch("begin", .obj(["kept": (try? J.parse(Data(kept.utf8))) ?? .null, "called": .str(s.text("maps.first"))]))
     return s
   }
-  private func perform(_ e: J) {
+  private func perform(_ e: J, for s: LiveScreen) {
     switch e["do"].string {
     case "open": if e["screen"].string == "area" { choose(e["id"].string) }
     case "leave":
@@ -125,11 +126,24 @@ import SwiftUI
     case "fetch": downloads?.sync()
     case "map": server?.forgetAbsent(); redrawMaps()
     case "keep": UserDefaults.standard.set(e["state"].text, forKey: "kept-\(e["screen"].string ?? "")")
-    case "ask_position": (mapScreen?.canvas("MapView") as? MapCanvas)?.askForPosition()
+    case "ask_position": (s.canvas("MapView") as? MapCanvas)?.askForPosition()
+    case "fit": (s.canvas("MapView") as? MapCanvas)?.fit(e["corners"])
     case "phone_settings": if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
-    case "name": naming = Naming(id: e["id"].string ?? "", name: e["name"].string ?? "")
+    case "name":
+      let id = e["id"].string ?? ""
+      Dialogs.name(s.text(id.isEmpty ? "maps.new" : "common.rename"), e["name"].string ?? "", save: s.word("save"), cancel: s.word("cancel")) { s.dispatch("renamed", .obj(["id": .str(id), "to": .str($0)])) }
+    case "pick": Dialogs.pick { [weak self] in self?.bring($0) }
+    case "give": Dialogs.give(URL(filePath: e["path"].string ?? "")) { s.dispatch("given") }
     default: break
     }
+  }
+  /// Takes a file to import, chosen here or sent by another app. It is ours: a copy that iOS made.
+  func bring(_ file: URL) {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), mine = folder.appending(path: file.lastPathComponent)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? FileManager.default.moveItem(at: file, to: mine)
+    tab = .map
+    mapScreen?.dispatch("file", .obj(["path": .str(mine.path), "called": .str(file.lastPathComponent)]))
   }
   private func choose(_ id: String?) {
     guard let areas, let start = map?.centre else { return }

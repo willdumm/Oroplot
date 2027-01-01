@@ -276,14 +276,14 @@ Decided by the user, 2026-12-31.
 - A first map called "My map" exists from the start, so nobody has to create one before saving a place.
 - Things can be moved or copied from one map to another.
 
-**Import and export** (user, 2026-12-31): whole maps, and single tracks, routes, points or areas. Proposal, to be settled when it's built in phase 2: GPX, KML/KMZ and
-GeoJSON in both directions, asking on import whether it becomes a new map or goes into the selected one.
+**Import and export** (user, 2026-12-31): whole maps, and single tracks, routes, points or areas. GPX, KML and GeoJSON in both directions, KMZ only in,
+asking on import whether it becomes a new map or goes into the selected one. Built 2027-01-01: [map-format.md](map-format.md).
 
 **Sharing between phones without a network** (user, 2026-12-31): everything in the app can go through the phone's own share sheet, so that AirDrop works:
 
 | What | As |
 |---|---|
-| A named map | One file with everything in it, names and styles included. Its format is to be chosen; opening it on the other phone adds the map |
+| A named map | `.oroplotmap`, one file with everything in it, names and colors included ([map-format.md](map-format.md)); opening it on the other phone adds the map |
 | A track, route, point or area | GPX, KML or GeoJSON |
 | A saved area | Its folder as one file, with the manifest, so the other phone checks and uses it without downloading |
 | An oriented photo | `.orientedphoto` ([oriented-photo-format.md](oriented-photo-format.md)) |
@@ -480,8 +480,8 @@ component, screen, type or helper, look for one to extend.
 
 Phase 1 was finished on 2026-12-31. `.github/workflows/android.yml` compiles the core for Android on every change to it.
 
-Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (built, to be tried on a phone); named maps with import and export; the map screen's
-other sheets, recording a track; sharing between phones.
+Phase 2, in this order: saved areas in Rust (done); saved areas on the phone, with the map showing them (built, to be tried on a phone); named maps with import and export (built, to be tried on a phone); recording a track, saving and
+drawing places and routes, search; sharing between phones.
 
 Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase
 1, because published files can't be changed afterwards. Compile the core for Android in CI from phase 1, so that it never
@@ -506,7 +506,7 @@ Settled 2026-12-29: the Mac is for setup and occasional use, with cloud builds (
 Publishing comes after the basic app; internal TestFlight builds start in phase 0.
 
 1. Which iOS version is the minimum? A2UI needs 17 and the newer Vision requests 18. Proposal: 26, so the current one and the one before.
-2. The one-file formats for a named map and a georeferenced map (section 5b).
+2. The one-file format for a georeferenced map (section 5b).
 
 ## Sources
 

@@ -2,8 +2,10 @@
 //! benchmark that gives the same job to a laptop, a simulator and a phone.
 
 mod areas;
+mod maps;
 
 pub use areas::{Areas, Fetcher, Reply, Signal};
+pub use maps::Maps;
 use engine::oriented_photo::{id_text, OrientedPhoto};
 use engine::{photo_file, Core, SourceConfig};
 use serde::{Deserialize, Serialize};

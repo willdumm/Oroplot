@@ -5,9 +5,12 @@ import SwiftUI
 @MainActor final class GroundMap: NSObject, MLNMapViewDelegate {
   let view = MLNMapView(frame: .zero)
   /// Our names for layers of the style that can be switched.
-  static let layers = ["contours": ["contours", "contours_index", "contours_label"], "slope": ["slope"], "shade": ["hillshade"]]
+  static let layers = ["contours": ["contours", "contours_index", "contours_label"], "slope": ["slope"], "shade": ["hillshade"],
+    "tracks": ["items_casing", "items_line"], "places": ["items_area", "items_area_line", "items_place", "items_name"]]
   /// Which of `layers` show. What isn't named is as the style has it.
   var shown: [String: Bool] = [:] { didSet { if shown != oldValue { showLayers() } } }
+  /// The named map that is shown: its GeoJSON `file`, which changed if `stamp` did, and the ID of the `chosen` thing in it.
+  var own = J.null { didSet { if own["file"] != oldValue["file"] || own["stamp"] != oldValue["stamp"] { drawOwn() }; if own["chosen"] != oldValue["chosen"] { mark() } } }
   /// Rings where the saved map ends.
   var edge: [[CLLocationCoordinate2D]] = [] { didSet { drawEdge() } }
   var moved: (_ byUser: Bool, _ going: Bool) -> Void = { _, _ in }
@@ -35,17 +38,35 @@ import SwiftUI
     do { try s.write(to: out, atomically: true, encoding: .utf8); view.styleURL = out } catch { failed("\(error)") }
   }
   func move(_ p: (Double, Double, Double)) { view.setCenter(.init(latitude: p.1, longitude: p.0), zoomLevel: p.2, animated: false) }
-  /// Centres these points and zooms so that they fill `size`. Worked out here because the map's own way needs its first layout.
+  /// Centres these points and zooms so that they fill `size`, but not closer than a house needs. Worked out here because the map's own way needs its first layout.
   func show(_ all: [CLLocationCoordinate2D], in size: CGSize, animated: Bool) {
     // Web Mercator, the whole world from 0 to 1, which is 512 points wide at zoom 0.
     let xs = all.map { $0.longitude / 360 + 0.5 }, ys = all.map { 0.5 - asinh(tan($0.latitude * .pi / 180)) / (2 * .pi) }
-    guard let w = xs.min(), let e = xs.max(), let n = ys.min(), let s = ys.max(), e > w, s > n else { return }
+    guard let w = xs.min(), let e = xs.max(), let n = ys.min(), let s = ys.max() else { return }
     let middle = CLLocationCoordinate2D(latitude: atan(sinh(.pi * (1 - n - s))) * 180 / .pi, longitude: ((w + e) / 2 - 0.5) * 360)
-    view.setCenter(middle, zoomLevel: log2(min(size.width / (e - w), size.height / (s - n)) / 512), animated: animated)
+    view.setCenter(middle, zoomLevel: min(15, log2(min(size.width / max(e - w, 1e-9), size.height / max(s - n, 1e-9)) / 512)), animated: animated)
   }
   var centre: J { .point(view.centerCoordinate) }
   private func showLayers() {
     for (name, on) in shown { for id in Self.layers[name] ?? [] { view.style?.layer(withIdentifier: id)?.isVisible = on } }
+  }
+  private func drawOwn() {
+    guard let source = view.style?.source(withIdentifier: "items") as? MLNShapeSource, let file = own["file"].string, !file.isEmpty else { return }
+    do { source.shape = try MLNShape(data: Data(contentsOf: URL(filePath: file)), encoding: String.Encoding.utf8.rawValue) } catch { failed("named map: \(error)") }
+  }
+  private func mark() {
+    let id = own["chosen"].string ?? ""
+    (view.style?.layer(withIdentifier: "items_chosen") as? MLNVectorStyleLayer)?.predicate = NSPredicate(format: "$featureIdentifier == %@", id)
+    (view.style?.layer(withIdentifier: "items_chosen_place") as? MLNVectorStyleLayer)?.predicate = NSPredicate(format: "$geometryType == 'Point' AND $featureIdentifier == %@", id)
+  }
+  /// The thing of the shown map at or near this point.
+  func item(at p: CGPoint) -> String? {
+    let near = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32)
+    // A place or a line on an area is meant rather than the area.
+    for id in ["items_place", "items_line", "items_area"] {
+      if let found = view.visibleFeatures(in: near, styleLayerIdentifiers: [id]).lazy.compactMap({ $0.identifier as? String }).first { return found }
+    }
+    return nil
   }
   private func drawEdge() {
     guard let style = view.style else { return }
@@ -70,7 +91,7 @@ import SwiftUI
   func mapView(_ mapView: MLNMapView, regionIsChangingWith reason: MLNCameraChangeReason) { moved(!reason.isDisjoint(with: Self.gestures), true) }
   func mapView(_ mapView: MLNMapView, regionDidChangeWith reason: MLNCameraChangeReason, animated: Bool) { moved(!reason.isDisjoint(with: Self.gestures), false) }
   func mapViewDidBecomeIdle(_ mapView: MLNMapView) { idle() }
-  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showLayers(); drawEdge() }
+  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showLayers(); drawOwn(); mark(); drawEdge() }
   func mapView(_ mapView: MLNMapView, didUpdate userLocation: MLNUserLocation?) { if let l = userLocation?.location { located(l) } }
   func mapView(_ mapView: MLNMapView, didChange mode: MLNUserTrackingMode, animated: Bool) { if mode == .none { letGo() } }
   func mapView(_ mapView: MLNMapView, tileDidTriggerAction operation: MLNTileOperation, x: Int, y: Int, z: Int, wrap: Int, overscaledZ: Int, sourceID: String) {

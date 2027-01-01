@@ -1,6 +1,6 @@
 //! Saved areas and the screens about them for Swift and Kotlin: `app_core::areas` and `app_core::screens`.
 
-use crate::{failed, EngineError};
+use crate::{failed, EngineError, Maps};
 use app_core::{areas, screens};
 use std::sync::{Arc, Mutex};
 
@@ -85,8 +85,8 @@ impl Areas {
     }
 
     /// The logic of the map.
-    pub fn map_screen(&self) -> Arc<Screen> {
-        Screen::of(screens::MapScreen::new(Arc::clone(&self.areas)))
+    pub fn map_screen(&self, maps: Arc<Maps>) -> Arc<Screen> {
+        Screen::of(screens::MapScreen::new(Arc::clone(&self.areas), Arc::clone(&maps.maps)))
     }
 
     /// The logic of the settings screen.

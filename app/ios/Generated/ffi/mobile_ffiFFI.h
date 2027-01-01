@@ -362,7 +362,7 @@ RustBuffer uniffi_mobile_ffi_fn_method_areas_due(uint64_t ptr, RustCallStatus *_
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_MAP_SCREEN
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_MAP_SCREEN
-uint64_t uniffi_mobile_ffi_fn_method_areas_map_screen(uint64_t ptr, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_mobile_ffi_fn_method_areas_map_screen(uint64_t ptr, uint64_t maps, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SET_PHONE
@@ -428,6 +428,21 @@ void uniffi_mobile_ffi_fn_free_work(uint64_t handle, RustCallStatus *_Nonnull ou
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_WORK_RUN
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_WORK_RUN
 RustBuffer uniffi_mobile_ffi_fn_method_work_run(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_MAPS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CLONE_MAPS
+uint64_t uniffi_mobile_ffi_fn_clone_maps(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_MAPS
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FREE_MAPS
+void uniffi_mobile_ffi_fn_free_maps(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_MAPS_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_CONSTRUCTOR_MAPS_NEW
+uint64_t uniffi_mobile_ffi_fn_constructor_maps_new(RustBuffer folder, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_FUNC_BENCH
@@ -879,6 +894,12 @@ uint16_t uniffi_mobile_ffi_checksum_constructor_tileserver_new(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_AREAS_NEW
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_AREAS_NEW
 uint16_t uniffi_mobile_ffi_checksum_constructor_areas_new(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_MAPS_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_CONSTRUCTOR_MAPS_NEW
+uint16_t uniffi_mobile_ffi_checksum_constructor_maps_new(void
     
 );
 #endif
