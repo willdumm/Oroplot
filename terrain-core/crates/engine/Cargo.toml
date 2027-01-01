@@ -14,6 +14,7 @@ sfm-core = { path = "../sfm-core", default-features = false }
 nalgebra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"], optional = true }
 
 [features]
 default = ["parallel"]
@@ -21,6 +22,8 @@ default = ["parallel"]
 parallel = ["monoplot/parallel", "sfm-core/parallel"]
 # The `undulation` calculation, with its 508 KB grid.
 geoid = ["geo-util/egm2008"]
+# Oriented photos as folders and zips.
+files = ["dep:zip"]
 
 [dev-dependencies]
 approx.workspace = true

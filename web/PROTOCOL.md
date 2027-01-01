@@ -17,18 +17,18 @@ The worker handles one request at a time, in order.
 ## Camera JSON
 
 ```
-{lon, lat, alt, yaw, pitch, roll, hfov_deg, width, height, lens?}
+{lon, lat, alt, yaw, pitch, roll, hfov_deg, width, height, lens?, refraction_k?}
 ```
 Degrees throughout. `yaw` is the compass bearing of the optical axis (0 = N,
 90 = E). `pitch` > 0 looks up, and `roll` > 0 is clockwise as seen by the photographer.
 `alt` is metres in the DEM datum. `width`/`height` are the **working image
 size** in pixels (the photo downscaled so its longer side is ≤ 1024). With `hfov_deg` alone, the
 principal point is the image centre and there is no distortion. `lens` (optional) replaces it with a
-full lens, as in the monoplot file: `{model, params, width, height}`, a COLMAP model
+full lens, as in the oriented photo file: `{model, params, width, height}`, a COLMAP model
 (`SIMPLE_PINHOLE`, `PINHOLE`, `SIMPLE_RADIAL`, `RADIAL`, `OPENCV`, or `FULL_OPENCV` with k4 to k6
 zero; others are an error) with its parameters for an image of that size, of which the working
 image is a resized copy. `solve` then returns the `lens` too, at the working size. The clip and pair
-solves take a focal length only. All pixel
+solves take a focal length only. `refraction_k` (optional) is the bending of light in the air, 0.13 when left out. All pixel
 coordinates in this protocol are working-image pixels, origin at the top left, y down.
 
 ## Ops
@@ -98,6 +98,16 @@ wins, and coarser zooms fill gaps. Each entry is:
 - `click_sigma {m_per_px}` → σ (m) of a point clicked on a map, for a control point's `map_sigma_m`.
 - `undulation {lon, lat}` → metres to subtract from a height above the WGS84 ellipsoid for one above
   the sea (EGM2008, half-degree grid). In the phone engine only; the web build leaves the grid out.
+- The oriented photo file (`app/docs/oriented-photo-format.md`). `photo` is its JSON, and each answer is a new one; nothing is changed in place.
+  - `photo_read {text}` → `photo`, or an error that says why this file can't be used.
+  - `photo_camera {photo, version}` → camera of that version, or of the current one, at the photo's full size.
+    For the working image, set `width` and `height` to its size and leave the `lens` as it is.
+  - `photo_add_version {photo, camera, lens_source, undulation_m, version: {id, by, at, note, method, solver, evidence, ignored, quality}, evidence: {id: …}}`
+    → `photo` with the version as the current one. `camera` as an operation returned it. `parents` defaults to the version that was current.
+    Without the geoid grid, `undulation_m` is required.
+  - `photo_merge {photo, other}` → `{photo, added: [ids]}`: the other copy's versions and evidence added to this one.
+  - `photo_thin {photo, versions: [ids]}` → `photo` with only these versions and the current one, and only the evidence they use.
+  - `photo_publish {photo, history, file, sha256}` → the copy for strangers. `file` and its hash are the photo without its metadata; leave both out for a copy without the photo.
 - A clip (a short video from a moving camera), one at a time, in this order:
   - `clip_start {}` → `null`: drops the last clip.
   - `clip_frame {width, height, grey: ArrayBuffer}` (grey transferred: 8-bit, row-major,

@@ -1,7 +1,8 @@
 //! The engine for native apps. The same operations and JSON as the web worker, plus a recorded
 //! benchmark that gives the same job to a laptop, a simulator and a phone.
 
-use engine::{Core, SourceConfig};
+use engine::oriented_photo::{id_text, OrientedPhoto};
+use engine::{photo_file, Core, SourceConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::RwLock;
@@ -76,6 +77,30 @@ impl Default for Engine {
 pub fn calc(op: String, args_json: String) -> Result<String, EngineError> {
     let args = serde_json::from_str(&args_json).map_err(failed)?;
     Ok(engine::calc(&op, &args).map_err(failed)?.to_string())
+}
+
+/// Zips an oriented photo's `folder` into the file `to`, for sharing.
+#[uniffi::export]
+pub fn pack_photo(folder: String, to: String) -> Result<(), EngineError> {
+    photo_file::pack(folder.as_ref(), to.as_ref()).map_err(failed)
+}
+
+/// Unpacks a shared oriented photo into the new `folder`; returns its JSON.
+#[uniffi::export]
+pub fn unpack_photo(file: String, folder: String) -> Result<String, EngineError> {
+    Ok(photo_file::unpack(file.as_ref(), folder.as_ref()).map_err(failed)?.to_json())
+}
+
+/// Writes the JSON of an oriented photo into its `folder`, in one step.
+#[uniffi::export]
+pub fn save_photo(folder: String, json: String) -> Result<(), EngineError> {
+    photo_file::save(folder.as_ref(), &OrientedPhoto::parse(&json).map_err(failed)?).map_err(failed)
+}
+
+/// A new ID for a version or a piece of evidence, from random bits.
+#[uniffi::export]
+pub fn photo_id(random: u64) -> String {
+    id_text(random)
 }
 
 /// One solve of a recording. `missing` must be 0, or the answer used incomplete terrain.

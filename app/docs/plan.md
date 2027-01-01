@@ -305,7 +305,7 @@ A photo can be saved at any step and finished later, on the phone or on the web.
 
 ### 6.2 The file
 
-One format for app, web and server: a folder, zipped for sharing. Draft in
+One format for app, web and server: a folder, zipped for sharing. Built in the engine on 2026-12-31, described in
 [oriented-photo-format.md](oriented-photo-format.md). It is built from existing parts: OGC GeoPose for the pose, COLMAP's camera models
 for the lens and its distortion. It holds many versions of the solution, by many people, and no drawings. Around them it records what the solve depended on (refraction,
 elevation data, datum) and the evidence, so that it can be solved again.
@@ -466,6 +466,8 @@ component, screen, type or helper, look for one to extend.
 | **4. Overlays** | Import, pair picker, fits, masks, warped tiles, the picture viewer from phase 3 on flat maps | A trailhead board is usable within a few minutes, standing at it, both as a layer and as the plain photo with position and a route on it |
 | **5. Publishing** | Accounts, outbox, public pages, Explore, moderation | First public TestFlight, then the App Store |
 | **6. Android** | Compose shell on the same contract | All scenarios render and the same flows pass |
+
+Phase 1's work is done as of 2026-12-31: engine split, file format, screens. Left from it: compiling the core for Android in CI.
 
 Phases 3 and 4 share the pair picker, and can swap. The oriented photo file format is fixed in phase
 1, because published files can't be changed afterwards. Compile the core for Android in CI from phase 1, so that it never

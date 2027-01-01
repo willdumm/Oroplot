@@ -1,7 +1,8 @@
 # The oriented photo file
 
-Draft 2, 2026-12-31, approved. Nothing writes this file yet. It becomes fixed at the end of phase 1, because published files can't be
-changed afterwards. *New* marks what changed since draft 1.
+Draft 2, 2026-12-31, approved and built: `terrain-core/crates/engine/src/oriented_photo.rs` (the JSON, its versions, merging, published copies) and
+`photo_file.rs` (folder and zip). Web and phone reach it through the `photo_…` calculations in `web/PROTOCOL.md`. It becomes fixed at the end of phase 1,
+because published files can't be changed afterwards. *New* marks what changed since draft 1.
 
 ## The name
 
@@ -157,6 +158,8 @@ and not in this test.
   two correct readers could disagree. The app shows bearings; it works them out.
 - **Height:** GeoPose wants height above the ellipsoid, the terrain has height above the sea. The file gives the first *and*
   the difference it was made with, so terrain height is exactly `h - undulation_m`, whatever geoid model a reader has.
+- **Bending of light:** a point at ground distance `d` appears higher by `refraction_k · d² / 2R`, with R the radius of the Earth there. Add that to
+  the "up" of the point, seen from the camera, before turning it into camera axes. A point's height gets the same `undulation_m` added as the camera's.
 - **Lens:** any COLMAP model name with its parameters in COLMAP's order. We write `SIMPLE_PINHOLE`, or `FULL_OPENCV`
   when there is distortion (our k1, k2, p1, p2, k3, then three zeros). A reader that doesn't know a model must refuse the
   file, not ignore the distortion.
@@ -204,9 +207,10 @@ Which phones and modes deliver which has to be tried on a phone. All of it is op
 The file can say more than the user intends, and so can the photo's own metadata. A published copy, by default:
 
 - has the current version, and the earlier ones only if the user includes them, since they carry other people's names;
-- keeps control points, ridges and skylines, so that others can improve on it;
-- leaves out `capture`, the clip, and evidence that came from the phone (`position`, `heading`, `gravity`);
-- holds a photo with its metadata removed.
+- keeps control points, ridges, skylines, masks and hints, so that others can improve on it;
+- leaves out `capture`, the clip, evidence that came from the phone (`position`, `heading`, `gravity`), and evidence or top-level fields that the app doesn't know.
+  A version may then name evidence that isn't in the copy; that is not an error;
+- holds a photo with its metadata removed, or none. Removing it isn't built yet (phase 5); until then the copy has no photo.
 
 Sharing directly between phones keeps everything, and the share sheet says so.
 
@@ -219,4 +223,4 @@ perspective fields, KML PhotoOverlay for Google Earth.
 
 - Decided 2026-12-31 by the user: folder while working and zip when shared; the photo may be left out; no drawings; many versions in one file;
   the name "oriented photo" and the extension `.orientedphoto`.
-- Open: nothing. Next is building it.
+- Open: nothing.

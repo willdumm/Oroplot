@@ -88,6 +88,7 @@ impl Placing {
             width,
             height,
             lens: None,
+            refraction_k: None,
         };
         let report: Value =
             serde_json::from_str(file("register.json")?).map_err(|e| e.to_string())?;

@@ -4,6 +4,8 @@ use terrain::synthetic::{peaks_fn, test_range};
 use terrain::tile::{encode_dem_png, encode_terrarium_webp, Encoding};
 use terrain::{FnSource, TileId};
 
+mod oriented_photo;
+
 const LON: f64 = 8.0;
 const LAT: f64 = 46.0;
 const MAX_ZOOM: u8 = 10;

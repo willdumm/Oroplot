@@ -1,4 +1,4 @@
-//! A lens as the monoplot file gives it (`app/docs/monoplot-format.md`): a COLMAP camera model by
+//! A lens as the oriented photo file gives it (`app/docs/oriented-photo-format.md`): a COLMAP camera model by
 //! name, with its parameters in COLMAP's order. COLMAP and the engine both put the first pixel's
 //! centre at (0.5, 0.5).
 
@@ -17,6 +17,8 @@ pub struct LensJson {
 
 /// Largest difference (px) of an image's sides from the lens's, scaled: both are rounded.
 const SIZE_ROUNDING_PX: f64 = 1.0;
+/// Focal lengths closer than this, relative, differ by rounding only.
+const SAME_FOCAL: f64 = 1e-12;
 
 impl LensJson {
     /// The lens for a `width` x `height` image, a resized copy of the one it describes.
@@ -69,7 +71,7 @@ impl LensJson {
             let mut p = vec![i.fx, i.fy, i.cx, i.cy, k1, k2, p1, p2, k3];
             p.extend(zeros);
             ("FULL_OPENCV", p)
-        } else if i.fx != i.fy {
+        } else if (i.fx - i.fy).abs() > SAME_FOCAL * i.fx {
             ("PINHOLE", vec![i.fx, i.fy, i.cx, i.cy])
         } else {
             ("SIMPLE_PINHOLE", vec![i.fx, i.cx, i.cy])

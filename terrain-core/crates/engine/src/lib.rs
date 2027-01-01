@@ -9,8 +9,11 @@
 mod clip;
 mod lens;
 mod ops;
+pub mod oriented_photo;
 mod pair;
 mod photo;
+#[cfg(feature = "files")]
+pub mod photo_file;
 mod placing;
 mod shots;
 mod store;

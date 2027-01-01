@@ -7,7 +7,7 @@ use crate::photo::photo_motion;
 use crate::shots::{pair_focals, pair_track};
 use crate::store::{StoreSource, TilePool, TileStore};
 use crate::verdict::{self, Fit};
-use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid};
+use geo_util::{EnuFrame, LonLatAlt, ZeroGeoid, DEFAULT_REFRACTION_K};
 use monoplot::altitude::{AltitudeOptions, GpsPrior, HEIGHT_LADDER_M};
 use monoplot::ctrl::{self, HeightMode};
 use monoplot::ctrl1::{self, Ctrl1Options};
@@ -89,10 +89,17 @@ pub struct CameraJson {
     /// The full lens, where it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<LensJson>,
+    /// Refraction coefficient of the air, where it isn't the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refraction_k: Option<f64>,
 }
 
 impl CameraJson {
-    fn intrinsics(&self) -> Res<Intrinsics> {
+    pub fn refraction_k(&self) -> f64 {
+        self.refraction_k.unwrap_or(DEFAULT_REFRACTION_K)
+    }
+
+    pub(crate) fn intrinsics(&self) -> Res<Intrinsics> {
         if let Some(lens) = &self.lens {
             return lens.intrinsics(self.width, self.height);
         }
@@ -112,7 +119,7 @@ impl CameraJson {
                     + EYE_HEIGHT_M
             }
         };
-        Ok(Camera::new(
+        Ok(Camera::with_refraction(
             LonLatAlt::new(self.lon, self.lat, alt),
             Orientation::new(
                 self.yaw.unwrap_or(0.0),
@@ -122,11 +129,12 @@ impl CameraJson {
             self.intrinsics()?,
             self.width,
             self.height,
+            self.refraction_k(),
         ))
     }
 
     /// `c` with its full lens.
-    fn with_lens(c: &Camera) -> Self {
+    pub fn with_lens(c: &Camera) -> Self {
         let lens = LensJson::from_intrinsics(&c.intrinsics, c.width, c.height);
         Self { lens: Some(lens), ..Self::from_camera(c) }
     }
@@ -145,6 +153,7 @@ impl CameraJson {
             width: c.width,
             height: c.height,
             lens: None,
+            refraction_k: (c.refraction_k != DEFAULT_REFRACTION_K).then_some(c.refraction_k),
         }
     }
 }
@@ -163,6 +172,9 @@ fn skyline_points(rows: &[Option<f64>]) -> Vec<[f64; 2]> {
 
 /// Calculations that need no terrain.
 pub fn calc(op: &str, args: &Value) -> Res<Value> {
+    if let Some(r) = crate::oriented_photo::calc(op, args) {
+        return r;
+    }
     match op {
         "lens_focal" => lens_focal(args),
         "photo_motion" => photo_motion(args),
