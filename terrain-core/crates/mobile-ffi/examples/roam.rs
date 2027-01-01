@@ -1,5 +1,5 @@
 //! Times the tile server with a saved area and no network, as the map would use it: the area, far away, and back.
-//!   cargo run --release -p mobile-ffi --example roam -- <layers.json> <folder of areas> <lat> <lon>
+//!   cargo run --release -p mobile-ffi --example roam -- <layers.json> <folder of areas> <lat> <lon> [ms until a request fails]
 use mobile_ffi::{Areas, Fetcher, Reply, Signal, TileServer};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static ASKED: AtomicUsize = AtomicUsize::new(0);
+static WAIT: AtomicUsize = AtomicUsize::new(200);
 struct Dead;
 impl Fetcher for Dead {
     fn fetch(&self, _: String, _: u64, _: u64) -> Reply {
         ASKED.fetch_add(1, Relaxed);
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(WAIT.load(Relaxed) as u64));
         Reply { status: 0, etag: None, bytes: vec![] }
     }
 }
@@ -63,13 +64,14 @@ fn ask(address: &str, paths: &[String], quit: bool) -> String {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (lat, lon) = (a[3].parse::<f64>().unwrap(), a[4].parse::<f64>().unwrap());
+    a.get(5).inspect(|ms| WAIT.store(ms.parse().unwrap(), Relaxed));
     let areas = Arc::new(Areas::new(a[2].clone(), std::fs::read_to_string(&a[1]).unwrap(), Arc::new(Dead)).unwrap());
     for (name, net) in [("no network", 0), ("network that never answers", 1)] {
         println!("== {name}");
         areas.set_phone(if net == 0 { Signal::None } else { Signal::Wifi }, u64::MAX, "2027-01-01".into());
         let server = TileServer::new(Arc::clone(&areas)).unwrap();
         let (address, asked) = (server.address(), ASKED.load(Relaxed));
-        for z in [9, 11, 12, 13] {
+        for z in [9, 12] {
             println!("z{z} area     {}", ask(&address, &screen(lat, lon, z), false));
             println!("z{z} far      {}", ask(&address, &screen(lat + 3.0, lon + 9.0, z), false));
             println!("z{z} back     {}", ask(&address, &screen(lat, lon, z), false));

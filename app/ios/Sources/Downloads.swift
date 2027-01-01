@@ -24,7 +24,7 @@ final class Online: Fetcher, @unchecked Sendable {
   func fetch(url: String, offset: UInt64, length: UInt64) -> Reply {
     lock.withLock { asked += 1 }
     guard var r = request(url, offset, length) else { return Reply(status: 0, etag: nil, bytes: Data()) }
-    r.timeoutInterval = 20
+    r.timeoutInterval = 10 // without a byte; the map waits for it once (`Gate` in the core)
     let box = Box(), done = DispatchSemaphore(value: 0)
     session.dataTask(with: r) { data, response, error in
       let (status, etag) = answer(response)

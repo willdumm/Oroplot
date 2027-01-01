@@ -3,7 +3,7 @@
 //! iOS may take a suspended app's sockets away, so the app calls [`Server::pause`] on the way to
 //! the background and [`Server::resume`] on the way back; the address stays the same if it can.
 
-use crate::{contours, slope};
+use crate::{contours, slope, Gap};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Relaxed};
@@ -28,8 +28,6 @@ pub type Files = dyn Fn(&str, TileId) -> Result<Option<Vec<u8>>, String> + Send 
 struct Shared {
     terrain: Terrain,
     files: Box<Files>,
-    /// Failed elevation loads that were dealt with, of `Terrain::fetch_errors`.
-    failures: AtomicU64,
     /// Part of every address, so that other apps on the device can't read tiles.
     token: String,
     port: AtomicU16,
@@ -58,7 +56,7 @@ impl Server {
         let mut seed = [0u8; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
         let token = seed.iter().map(|b| format!("{b:02x}")).collect();
-        let shared = Shared { terrain, files, failures: AtomicU64::new(0), token, port: AtomicU16::new(0), stats: Mutex::default() };
+        let shared = Shared { terrain, files, token, port: AtomicU16::new(0), stats: Mutex::default() };
         let server = Self { shared: Arc::new(shared), listening: Mutex::new(None), open: Arc::default() };
         server.resume()?;
         Ok(server)
@@ -217,19 +215,17 @@ fn respond(path: &str, shared: &Shared) -> Result<Reply, String> {
     }
     let (Some((kind, rest)), Some((_, suffix))) = (path.split_once('/'), path.rsplit_once('.')) else { return Ok(None) };
     let Some(id) = rest.strip_suffix(suffix).and_then(|r| tile_id(r.strip_suffix('.')?)) else { return Ok(None) };
-    let tile = match (kind, suffix) {
+    let (mime, tile) = match (kind, suffix) {
         ("contours", "pbf") => ("application/x-protobuf", contours::tile(&shared.terrain, id)),
         ("slope", "png") => ("image/png", slope::tile(&shared.terrain, id)),
         _ => return Ok(None),
     };
-    // Made with elevation that couldn't be loaded: another try may give the whole tile.
-    let failures = shared.terrain.fetch_errors() as u64;
-    if failures > shared.failures.load(Relaxed) {
+    let tile = tile.map_err(|Gap| {
+        // So that another try loads it again.
         shared.terrain.forget_absent();
-        shared.failures.fetch_max(failures, Relaxed);
-        return Err("elevation is missing".into());
-    }
-    Ok(Some(tile))
+        "elevation is missing"
+    })?;
+    Ok(Some((mime, tile)))
 }
 
 /// `z/x/y`
@@ -312,6 +308,36 @@ mod tests {
         }
     }
 
+    /// On a weak signal many loads fail at once, and saved tiles must not pay for the others.
+    #[test]
+    fn only_a_tile_that_needs_lost_elevation_is_made_again() {
+        struct HalfLost;
+        impl terrain::TileSource for HalfLost {
+            fn min_zoom(&self) -> u8 {
+                0
+            }
+            fn max_zoom(&self) -> u8 {
+                12
+            }
+            fn tile_size(&self) -> u32 {
+                4
+            }
+            fn fetch(&self, id: TileId) -> Result<Option<terrain::ElevationTile>, terrain::TerrainError> {
+                if id.x >= (1 << id.z) / 2 {
+                    return Err(terrain::TerrainError::Config("no signal".into()));
+                }
+                Ok(Some(terrain::ElevationTile { size: 4, data: vec![7.0; 16] }))
+            }
+        }
+        let s = Server::start(Terrain::new(vec![Box::new(HalfLost)], 1 << 20).unwrap(), Box::new(|_, _| Ok(None))).unwrap();
+        let ask = |path: &str| get(&s.address(), path).unwrap().0;
+        // Lost for a request that is still going on.
+        assert!(s.shared.terrain.tile(TileId::new(9, 400, 9)).is_none());
+        assert!(ask("contours/10/10/18.pbf").starts_with("HTTP/1.1 200"), "needs none of it");
+        assert!(ask("contours/10/800/18.pbf").starts_with("HTTP/1.1 503"));
+        assert!(ask("slope/10/511/18.png").starts_with("HTTP/1.1 503"), "its border is lost");
+    }
+
     /// Each tile without data once cost a search of all zooms for every point, and kept saved tiles waiting.
     #[test]
     fn a_tile_without_data_looks_for_it_once() {
@@ -332,7 +358,7 @@ mod tests {
         }
         // Room for four tiles, so that looking again would load again.
         let t = Terrain::new(vec![Box::new(Nothing)], 1).unwrap();
-        assert!(crate::heights(&t, TileId::new(14, 5, 5), 9, |i| i as f64 / 8.0).iter().all(|h| h.is_nan()));
+        assert!(crate::heights(&t, TileId::new(14, 5, 5), 9, |i| i as f64 / 8.0).unwrap().iter().all(|h| h.is_nan()));
         assert_eq!(t.tile_loads(), 14);
     }
 

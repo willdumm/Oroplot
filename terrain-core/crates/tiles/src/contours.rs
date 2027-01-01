@@ -1,6 +1,7 @@
 //! Contour lines of one map tile, by marching squares.
 
 use crate::mvt::{encode, Lines};
+use crate::Gap;
 use std::collections::{BTreeMap, HashMap};
 use terrain::{Terrain, TileId};
 
@@ -20,16 +21,16 @@ pub fn interval(z: u8) -> i64 {
 }
 
 /// Vector tile with layer `contours`; properties `ft` and `index` (0 or 1).
-pub fn tile(terrain: &Terrain, id: TileId) -> Vec<u8> {
+pub fn tile(terrain: &Terrain, id: TileId) -> Result<Vec<u8>, Gap> {
     let n = CELLS + 1;
-    let mut h = crate::heights(terrain, id, n, |i| i as f64 / CELLS as f64);
+    let mut h = crate::heights(terrain, id, n, |i| i as f64 / CELLS as f64)?;
     h.iter_mut().for_each(|v| *v = (*v as f64 / FEET) as f32);
     let step = interval(id.z);
     let features: Vec<Lines> = trace(&h, n, step)
         .into_iter()
         .map(|(ft, lines)| Lines { lines, values: vec![ft, (ft % (5 * step) == 0) as i64] })
         .collect();
-    encode("contours", EXTENT, &["ft", "index"], &features)
+    Ok(encode("contours", EXTENT, &["ft", "index"], &features))
 }
 
 /// Lines at each multiple of `step` above 0 through an `n` x `n` grid, joined end to end, in tile units.

@@ -18,6 +18,7 @@ pub use track::{Track, TrackNodes};
 
 use geo_util::LocalSphere;
 use lru::LruCache;
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -64,6 +65,8 @@ pub struct Terrain {
     /// [`PYRAMIDS_PER_TILE`] times as many tiles as `cache`.
     pyramids: Mutex<LruCache<TileId, Option<Arc<MaxPyramid>>>>,
     fetch_errors: AtomicUsize,
+    /// Tiles whose last load failed, so that "absent" may be wrong.
+    failed: Mutex<HashSet<TileId>>,
     loads: AtomicUsize,
 }
 
@@ -108,6 +111,7 @@ impl Terrain {
             cache: Mutex::new(LruCache::new(capacity)),
             pyramids: Mutex::new(LruCache::new(capacity.saturating_mul(PYRAMIDS_PER_TILE))),
             fetch_errors: AtomicUsize::new(0),
+            failed: Mutex::default(),
             loads: AtomicUsize::new(0),
         })
     }
@@ -123,6 +127,11 @@ impl Terrain {
     /// Number of tile fetches that failed (those tiles are treated as absent).
     pub fn fetch_errors(&self) -> usize {
         self.fetch_errors.load(Ordering::Relaxed)
+    }
+
+    /// Whether the tile's last load failed: then it counts as absent, but may exist.
+    pub fn failed(&self, id: TileId) -> bool {
+        self.failed.lock().unwrap().contains(&id)
     }
 
     /// Returns the tile from the cache, loading it on a miss.
@@ -181,20 +190,32 @@ impl Terrain {
 
     fn load(&self, id: TileId) -> Option<ElevationTile> {
         self.loads.fetch_add(1, Ordering::Relaxed);
+        let mut failed = false;
+        let mut found = None;
         for s in self
             .sources
             .iter()
             .filter(|s| (s.min_zoom()..=s.max_zoom()).contains(&id.z))
         {
             match s.fetch(id) {
-                Ok(Some(t)) => return Some(t),
+                Ok(Some(t)) => {
+                    found = Some(t);
+                    break;
+                }
                 Ok(None) => {}
                 Err(_) => {
                     self.fetch_errors.fetch_add(1, Ordering::Relaxed);
+                    failed = true;
                 }
             }
         }
-        None
+        let mut all = self.failed.lock().unwrap();
+        if failed && found.is_none() {
+            all.insert(id);
+        } else {
+            all.remove(&id);
+        }
+        found
     }
 
     pub fn sampler(&self) -> Sampler<'_> {
@@ -203,6 +224,7 @@ impl Terrain {
             recent: Vec::with_capacity(RECENT_TILES),
             next_slot: 0,
             last_slot: 0,
+            missed: false,
         }
     }
 
@@ -241,6 +263,7 @@ pub struct Sampler<'a> {
     recent: Vec<(TileId, CachedTile)>,
     next_slot: usize,
     last_slot: usize,
+    missed: bool,
 }
 
 /// Ray-marching parameters.
@@ -285,6 +308,11 @@ impl<'a> Sampler<'a> {
         self.terrain
     }
 
+    /// Whether a tile that was needed failed to load (see [`Terrain::failed`]).
+    pub fn missed(&self) -> bool {
+        self.missed
+    }
+
     /// Slot in `recent` holding tile `id`, loading it on a miss; `None` if absent.
     #[inline]
     fn tile_slot(&mut self, id: TileId) -> Option<usize> {
@@ -302,6 +330,7 @@ impl<'a> Sampler<'a> {
     #[cold]
     fn insert(&mut self, id: TileId) -> usize {
         let t = self.terrain.tile(id);
+        self.missed |= t.is_none() && self.terrain.failed(id);
         if self.recent.len() < RECENT_TILES {
             self.recent.push((id, t));
             self.recent.len() - 1

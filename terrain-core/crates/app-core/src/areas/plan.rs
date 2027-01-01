@@ -1,13 +1,14 @@
 //! From a shape to the tiles, their sizes and the ranges to fetch.
 
 use super::download::{FileJob, Job, RangeJob};
-use super::fetch::{side_by_side, Fetch, Fetched};
+use super::fetch::{side_by_side, Fetch, Fetched, Gate};
 use super::{cover, Area, ByteRange, Catalog, Layer, SavedLayer, Shape, Source};
 use crate::Res;
 use pmtiles_sync::{cut, zxy_to_tile_id, Reader, Sparse, Stored, WriterOptions};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use terrain::TileId;
 
 /// The PMTiles format puts header and first directory in here.
@@ -16,6 +17,9 @@ const START: Range<u64> = 0..16384;
 const EXTRA: f64 = 0.05;
 /// So that an interrupted download loses little, and a range fits into memory.
 const LONGEST: u64 = 8 << 20;
+
+/// Time between two tries for the map while the network doesn't answer.
+const REST: Duration = Duration::from_secs(5);
 
 /// More rounds than an index is deep: then something is wrong with it.
 const ROUNDS: usize = 8;
@@ -41,6 +45,8 @@ struct Archive {
 pub struct Planner {
     catalog: Catalog,
     net: Arc<dyn Fetch>,
+    /// The same network, for [`Self::tile`].
+    gate: Gate,
     archives: Mutex<HashMap<String, Archive>>,
 }
 
@@ -71,17 +77,23 @@ pub struct Choice {
 impl Planner {
     pub fn new(catalog_json: &str, net: Arc<dyn Fetch>) -> Res<Self> {
         let catalog = serde_json::from_str(catalog_json).map_err(|e| format!("layers: {e}"))?;
-        Ok(Self { catalog, net, archives: Mutex::default() })
+        let gate = Gate::new(Arc::clone(&net), REST);
+        Ok(Self { catalog, net, gate, archives: Mutex::default() })
+    }
+
+    /// The phone is on another network now, which may answer.
+    pub fn try_again(&self) {
+        self.gate.open();
     }
 
     /// Asks until the index parts that `ask` needs are here.
-    fn until_ready<T>(&self, ask: impl Fn() -> Res<Answer<T>>) -> Res<T> {
+    fn until_ready<T>(&self, net: &dyn Fetch, ask: impl Fn() -> Res<Answer<T>>) -> Res<T> {
         for _ in 0..ROUNDS {
             let need = match ask()? {
                 Answer::Ready(t) => return Ok(t),
                 Answer::Need(need) => need,
             };
-            side_by_side(&need, |q| match self.net.fetch(q)? {
+            side_by_side(&need, |q| match net.fetch(q)? {
                 Fetched::Part { bytes, etag } => self.give(q, bytes, etag),
                 Fetched::Absent => {
                     self.archives.lock().unwrap().entry(q.url.clone()).or_default().absent = true;
@@ -112,7 +124,7 @@ impl Planner {
         let layer = self.catalog.layers.iter().find(|l| l.id == layer).ok_or("there is no such layer")?;
         let Some(source) = layer.sources.iter().find(|s| (s.from..=s.to).contains(&id.z)) else { return Ok(None) };
         let (url, tile) = (address(source, id.z, id.x, id.y), [(id.z, zxy_to_tile_id(id.z, id.x, id.y))]);
-        let found = self.until_ready(|| {
+        let found = self.until_ready(&self.gate, || {
             let mut archives = self.archives.lock().unwrap();
             let a = archives.entry(url.clone()).or_default();
             if a.absent {
@@ -125,7 +137,7 @@ impl Planner {
         })?;
         let Some((at, etag, compression)) = found else { return Ok(None) };
         let range = ByteRange { url: url.clone(), etag, offset: at.start, length: at.end - at.start };
-        match self.net.fetch(&range)? {
+        match self.gate.fetch(&range)? {
             Fetched::Part { bytes, etag } if etag == range.etag && bytes.len() as u64 == range.length => {
                 compression.decompress(bytes).map(Some).map_err(|e| format!("{url}: {e}"))
             }
@@ -159,7 +171,7 @@ impl Planner {
 
     /// Looks up all tiles that any level of detail needs.
     pub fn survey(&self, shape: &Shape) -> Res<Survey> {
-        self.until_ready(|| self.look_up(shape))
+        self.until_ready(&*self.net, || self.look_up(shape))
     }
 
     fn look_up(&self, shape: &Shape) -> Res<Answer<Survey>> {

@@ -241,7 +241,7 @@ rather than fitting to a false horizon.
   `cargo run --release -p app-core --example save_area` does the same on a computer. From the real servers, at standard detail: a 50 km square of Kodiak, 17 requests
   for the sizes and 72 for 69 MB; a five-sided shape at Rainier, 18 and 66 for 39 MB.
 - **One tile source for the map** (2026-12-31): the map asks only the app's own server. It answers from a saved area, or else from the online archives
-  by range requests. So several areas need no extra map sources, and the map works online too. Without signal, what isn't saved counts as absent.
+  by range requests. So several areas need no extra map sources, and the map works online too. Without signal, what isn't saved counts as absent. A signal that gives no answer costs one wait: then online tiles fail at once, and every 5 s one request tries again.
 - **Downloads:** the core says which parts should be on their way (`Areas::due`); the phone compares that with its running transfers. Pausing, mobile data,
   a full phone and a restart are all changes of that list. iOS goes on with them while the app is closed.
 - **The map comes from our copy of Protomaps for North America** (18 GB, zooms 0-14), the one Wingbeat uses. Elsewhere there is terrain and no map until a

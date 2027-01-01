@@ -140,7 +140,10 @@ impl Areas {
 
     /// Without a network, what isn't saved counts as absent.
     pub fn set_phone(&self, phone: Phone) {
-        *self.phone.write().unwrap() = phone;
+        let before = std::mem::replace(&mut *self.phone.write().unwrap(), phone.clone());
+        if before.network != phone.network {
+            self.planner.try_again();
+        }
     }
 
     pub fn phone(&self) -> Phone {
