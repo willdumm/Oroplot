@@ -33,6 +33,12 @@ impl Shape {
         [of(0, f64::min) - dx, (south - dy).max(-85.0), of(0, f64::max) + dx, (north + dy).min(85.0)]
     }
 
+    /// Whether the point is inside. The sides are straight on the map, as in [`cover`].
+    pub fn holds(&self, [lon, lat]: P) -> bool {
+        let ring: Vec<P> = self.corners.iter().map(|c| [c[0], mercator_y(c[1])]).collect();
+        [-360.0, 0.0, 360.0].iter().any(|turn| inside([lon + turn, mercator_y(lat)], &ring))
+    }
+
     pub fn check(&self) -> Res<()> {
         let fine = self.corners.iter().all(|c| c[0].abs() <= 540.0 && c[1].abs() <= 85.0);
         if self.corners.len() < 3 || !fine {
@@ -159,6 +165,14 @@ mod tests {
         let columns: BTreeSet<_> = cover(&shape, 10, 0.0).unwrap().iter().map(|t| t.0).collect();
         assert_eq!(columns, BTreeSet::from([0, 1023]));
         assert_eq!(cover(&shape, 1, 20_000.0).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn holds_what_is_inside() {
+        let at = |x: f64, y: f64| bent().holds([x - 153.5, y + 57.4]);
+        assert!(at(0.05, 0.3) && at(0.4, 0.05) && !at(0.4, 0.3) && !at(-0.01, 0.05));
+        let over = Shape::rect(179.9, 51.0, 180.1, 51.1);
+        assert!(over.holds([-179.95, 51.05]) && over.holds([179.95, 51.05]) && !over.holds([-179.8, 51.05]));
     }
 
     #[test]

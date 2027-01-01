@@ -31,6 +31,8 @@ fn without(v: &mut Value, skip: &[&str]) {
             o.values_mut().for_each(|v| without(v, skip));
         }
         Value::Array(a) => a.iter_mut().for_each(|v| without(v, skip)),
+        // 8 and 8.0 are the same.
+        Value::Number(n) => *v = n.as_f64().into(),
         _ => {}
     }
 }

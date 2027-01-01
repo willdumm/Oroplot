@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 
 /// Real touches in the simulator, mirroring the web prototype's touch test.
@@ -66,6 +67,45 @@ import XCTest
     XCTAssertEqual(text.components(separatedBy: "10 of 10 places").count, 3, text)
     XCTAssertEqual(text.components(separatedBy: "internet requests 0").count, 3, text)
     XCTAssert(text.contains("address kept"), text)
+  }
+  /// The map follows the position until it is pulled away, its layers stay switched, and it offers to save what isn't saved.
+  func testTheMap() {
+    continueAfterFailure = false
+    XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 46.786, longitude: -121.735)) // Paradise
+    let app = XCUIApplication(); app.resetAuthorizationStatus(for: .location); app.launch()
+    let map = app.otherElements["main_map"], locate = app.buttons["b_locate"], notice = app.staticTexts["notice"]
+    XCTAssert(locate.waitForExistence(timeout: 10)); sleep(5); shot(app, "map")
+    XCTAssertFalse(app.buttons["b_more"].exists || app.buttons["b_track"].exists, "buttons without anything behind them")
+    follow(app); sleep(8); shot(app, "map here")
+    XCTAssert(notice.waitForExistence(timeout: 5)); XCTAssert(notice.label.contains("saved"), notice.label)
+    map.swipeLeft(); wait(locate, "isSelected == false"); shot(app, "map pulled away")
+
+    app.buttons["b_layers"].tap(); let slope = app.switches["layer_slope"]; XCTAssert(slope.waitForExistence(timeout: 5)); sleep(1)
+    XCTAssertEqual(slope.value as? String, "0"); slope.switches.firstMatch.tap(); wait(slope, "value == '1'"); sleep(4); shot(app, "map layers")
+    app.buttons["Close"].tap(); sleep(2); shot(app, "map steepness")
+    app.buttons["notice_do"].tap(); XCTAssert(app.buttons["save"].waitForExistence(timeout: 10)); shot(app, "map to area"); app.buttons["Cancel"].tap()
+
+    app.terminate(); app.launch(); app.buttons["b_layers"].tap(); XCTAssert(slope.waitForExistence(timeout: 5))
+    XCTAssertEqual(slope.value as? String, "1", "after a restart"); slope.switches.firstMatch.tap(); wait(slope, "value == '0'")
+  }
+  /// Without signal: what the map says where nothing is saved, and the line at the end of the trial region.
+  func testTheMapsEdge() {
+    continueAfterFailure = false
+    XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 57.62, longitude: -152.77)) // a little east of the region
+    let app = XCUIApplication(); app.launchEnvironment["TERRAPIC_OFFLINE"] = "1"; app.launch()
+    app.tabBars.buttons["Pictures"].tap(); app.buttons["Offline map"].tap(); XCTAssert(app.buttons["map_check"].waitForExistence(timeout: 15)) // brings the region
+    app.tabBars.buttons["Map"].tap(); follow(app)
+    let notice = app.staticTexts["notice"]; XCTAssert(notice.waitForExistence(timeout: 10)); wait(notice, "label CONTAINS 'line'"); sleep(6); shot(app, "map edge")
+    app.buttons["notice_do"].tap(); XCTAssert(app.buttons["save_area"].waitForExistence(timeout: 5))
+  }
+  private func follow(_ app: XCUIApplication) {
+    app.buttons["b_locate"].tap()
+    let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons.element(boundBy: 1) // Once, While Using, Don't
+    if allow.waitForExistence(timeout: 5) { allow.tap() }
+    wait(app.buttons["b_locate"], "isSelected == true")
+  }
+  private func wait(_ e: XCUIElement, _ what: String) {
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: what), object: e)], timeout: 10), .completed, "\(e): \(what)")
   }
   /// An area is chosen, resized, downloaded from the real servers, and deleted again.
   func testSaveAnArea() {

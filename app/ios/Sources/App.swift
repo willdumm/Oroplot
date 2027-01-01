@@ -23,7 +23,7 @@ struct Home: View {
   var body: some View {
     let word = { (k: String) in app.settings?.resolve.strings[k]?.string ?? k }
     TabView(selection: $app.tab) {
-      Group { if let map = app.map { Holder(view: map.view, label: word("tab.map")).ignoresSafeArea(edges: .top) } else { Text(app.failure ?? "") } }
+      Group { if let s = app.mapScreen { ScreenView(surface: s) } else { Text(app.failure ?? "") } }
         .tabItem { Label(word("tab.map"), systemImage: "map") }.tag(Oroplot.Tab.map)
       Trials().tabItem { Label(word("tab.pictures"), systemImage: "photo") }.tag(Oroplot.Tab.pictures)
       Group { if let s = app.settings { ScreenView(surface: s) } else { Text(app.failure ?? "") } }

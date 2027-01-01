@@ -47,28 +47,6 @@ buttons for each direction. Drawing without a finger isn't solved.
 
 **Read aloud:** map and picture have a label, and their marks are elements with a name and distance. `Prompt` and `Notice` are announced when they change.
 
-## Map
-
-**Purpose:** see where you are, without signal. **Opens** at the start.
-
-- **The selected map's name** stands at the top left; tapping it opens the list of maps. No search field: search is under More, with drawing, sharing,
-  renaming, deleting, and everything that is in the map.
-- A tapped track or area opens a panel: move it to another map, edit, delete, share it alone.
-- The position button follows; moving the map ends that. While following it is highlighted.
-- A track is recorded in the background, and says so in the panel until finished. Its name is suggested from the places at both ends, and it goes into the selected map.
-- Outside saved areas the map still loads when there is signal, and offers to save the area. Without signal, a line marks where the saved map ends,
-  because terrain goes on past it and would look like empty land (trial A).
-- Georeferenced maps are layers here too. Their strength slider shows only when one is on. The user's own layers follow, marked "Online only".
-
-### Maps and what is in them (sheets)
-
-- Tapping a map in the list shows it. New map and Import stand below the list.
-- What is in a map is seen under More, for the map that is shown. To see or change another one, show it first.
-- An imported file becomes a new map or goes into the shown one; the user is asked each time.
-- A whole map is shared as an Oroplot map (everything, for another phone, also by AirDrop) or as GPX, KML or GeoJSON.
-- Before deleting, the app says what goes with it and what stays.
-- Search: by name or coordinates, nearest first. Without signal only in the saved areas.
-
 ## Pictures
 
 **Purpose:** all pictures, and what each still needs from you. Oriented photos and georeferenced maps together, each named as what it is, with a filter.

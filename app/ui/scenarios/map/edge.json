@@ -1,5 +1,63 @@
 {
  "title": "No signal, at the edge of the saved area",
+ "given": {
+  "state": {
+   "kept": {
+    "follow": true,
+    "layers": {}
+   },
+   "gps": "allowed",
+   "me": {
+    "at": [
+     -121.62,
+     46.66
+    ],
+    "error_m": 12
+   },
+   "at": [
+    -121.62,
+    46.6
+   ],
+   "zoom": 11.2,
+   "layers": false
+  },
+  "saved": [
+   {
+    "version": 1,
+    "id": "rainier",
+    "name": "Mount Rainier",
+    "level": "standard",
+    "saved": "2026-12-28",
+    "layers": [],
+    "shape": {
+     "rect": true,
+     "corners": [
+      [
+       -122.02,
+       46.6201
+      ],
+      [
+       -121.44,
+       46.6201
+      ],
+      [
+       -121.44,
+       47.02
+      ],
+      [
+       -122.02,
+       47.02
+      ]
+     ]
+    }
+   }
+  ],
+  "phone": {
+   "network": "none",
+   "free": 21000000000,
+   "today": "2027-01-01"
+  }
+ },
  "expect": {
   "map": {
    "image": "edge",
@@ -13,7 +71,29 @@
    "follow": true,
    "route": false,
    "contours": true,
-   "edge": true
+   "edge": [
+    [
+     [
+      -122.02,
+      46.6201
+     ],
+     [
+      -121.44,
+      46.6201
+     ],
+     [
+      -121.44,
+      47.02
+     ],
+     [
+      -122.02,
+      47.02
+     ]
+    ]
+   ],
+   "locate": true,
+   "slope": false,
+   "shade": true
   },
   "notice": {
    "key": "edge",

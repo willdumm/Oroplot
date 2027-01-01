@@ -2,11 +2,13 @@
 //! layout (`app/ui/screens/`) is filled from. No texts here: the view names them, `app/ui/strings/` has them.
 
 mod area;
+mod map;
 #[cfg(test)]
 mod scenarios;
 mod settings;
 
 pub use area::AreaScreen;
+pub use map::MapScreen;
 pub use settings::Settings;
 
 use serde_json::{json, Value};
@@ -25,6 +27,9 @@ pub struct Step {
     /// | `leave` | go back, or to the tab `to` |
     /// | `fetch` | compare the running requests with [`crate::areas::Areas::due`] |
     /// | `map` | the saved areas changed: draw the map again |
+    /// | `keep` | keep `state` over restarts, for the next `begin` of `screen` |
+    /// | `ask_position` | ask the user to let the app know the position |
+    /// | `phone_settings` | show the app's page in the phone's settings |
     /// | `name` | ask for a new name instead of `name`, and send it as `renamed` |
     pub effects: Vec<Value>,
     pub work: Option<Work>,

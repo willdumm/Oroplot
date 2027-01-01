@@ -84,6 +84,11 @@ impl Areas {
         self.areas.take(&key, status, etag.as_deref(), file.as_ref())
     }
 
+    /// The logic of the map.
+    pub fn map_screen(&self) -> Arc<Screen> {
+        Screen::of(screens::MapScreen::new(Arc::clone(&self.areas)))
+    }
+
     /// The logic of the settings screen.
     pub fn settings_screen(&self) -> Arc<Screen> {
         Screen::of(screens::Settings::new(Arc::clone(&self.areas)))

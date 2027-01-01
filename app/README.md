@@ -1,6 +1,6 @@
 # Oroplot, the terrapic mobile app
 
-App ID `dev.dummthings.oroplot`, future site oroplot.dummthings.dev. The mobile app: offline maps, oriented photos, georeferenced maps. Now in phase 2, the offline map. The app has its three places: a plain map, the trials in place of the pictures, and Settings with saved areas.
+App ID `dev.dummthings.oroplot`, future site oroplot.dummthings.dev. The mobile app: offline maps, oriented photos, georeferenced maps. Now in phase 2, the offline map. The app has its three places: the map with position and layers, the trials in place of the pictures, and Settings with saved areas.
 
 - `docs/plan.md`: the plan, phases, decisions
 - `docs/native-boundary.md`: what is Rust and what is native

@@ -165,3 +165,60 @@ fn a_full_phone_fetches_nothing() {
     assert_eq!((&view["areas"][0]["state"], &view["notice"]["key"]), (&json!("failed"), &json!("full")));
     assert!(areas.due().is_empty());
 }
+
+#[test]
+fn the_map_follows_until_it_is_pulled_away() {
+    let (_, areas) = open(&temp("follow"));
+    let mut map = MapScreen::new(areas.clone());
+    let see = |view: &Value| (view["map"]["follow"].clone(), view["notice"]["key"].clone());
+    let keep = |follow: bool, layers: Value| json!({"do": "keep", "screen": "map", "state": {"follow": follow, "layers": layers}});
+    send(&mut map, json!({"name": "begin", "kept": null}));
+    let (view, effects) = send(&mut map, json!({"name": "locate"}));
+    assert_eq!((see(&view), effects), ((json!(false), Value::Null), vec![json!({"do": "ask_position"}), keep(true, json!({}))]));
+
+    let (view, _) = send(&mut map, json!({"name": "gps", "allowed": false}));
+    assert_eq!(see(&view), (json!(false), json!("gps_off")));
+    assert_eq!(send(&mut map, json!({"name": "notice"})).1, [json!({"do": "phone_settings"})]);
+    let (view, _) = send(&mut map, json!({"name": "moved", "at": [0.0, 0.0], "zoom": 9.0, "by_user": true}));
+    assert_eq!(see(&view), (json!(false), Value::Null), "who goes on without a position isn't told again");
+
+    send(&mut map, json!({"name": "gps", "allowed": true}));
+    send(&mut map, json!({"name": "locate"}));
+    let (view, _) = send(&mut map, json!({"name": "position", "at": [0.0, 0.0], "error_m": 300.0}));
+    assert_eq!(see(&view), (json!(true), json!("gps_rough")));
+    let (view, _) = send(&mut map, json!({"name": "moved", "at": [0.0, 0.0], "zoom": 13.0, "by_user": true}));
+    assert_eq!(view["map"]["follow"], true, "only the zoom changed");
+    let (view, effects) = send(&mut map, json!({"name": "let_go"}));
+    assert_eq!((see(&view), effects), ((json!(false), json!("unsaved")), vec![keep(false, json!({}))]));
+
+    let (view, effects) = send(&mut map, json!({"name": "layer", "id": "slope"}));
+    assert_eq!((&view["map"]["slope"], &effects), (&json!(true), &vec![keep(false, json!({"slope": true}))]));
+    let (view, _) = send(&mut MapScreen::new(areas), json!({"name": "begin", "kept": effects[0]["state"]}));
+    assert_eq!((&view["map"]["slope"], &view["map"]["contours"]), (&json!(true), &json!(true)), "after a restart");
+}
+
+#[test]
+fn the_map_says_where_it_is_not_saved() {
+    let (net, areas) = open(&temp("unsaved"));
+    let mut map = MapScreen::new(areas.clone());
+    let mut look = |network, at: [f64; 2]| {
+        areas.set_phone(phone(network));
+        let (view, _) = send(&mut map, json!({"name": "moved", "at": at, "zoom": 12.0}));
+        (view["notice"]["key"].clone(), view["map"]["edge"].as_array().map_or(0, Vec::len), send(&mut map, json!({"name": "notice"})).1)
+    };
+    let (here, away) = ([0.0, 0.0], [5.0, 5.0]);
+    assert_eq!(look(Network::Wifi, here), (json!("unsaved"), 0, vec![json!({"do": "open", "screen": "area"})]));
+    assert_eq!(look(Network::None, here), (json!("none_saved"), 0, vec![]));
+
+    areas.set_phone(phone(Network::Wifi));
+    let mut area = AreaScreen::new(areas.clone(), None);
+    send(&mut area, json!({"name": "begin", "at": here}));
+    send(&mut area, save());
+    assert_eq!(look(Network::Wifi, here).0, Value::Null, "it is on its way");
+    assert_eq!(look(Network::None, here).0, json!("none_saved"), "but not here yet");
+    areas.set_phone(phone(Network::Wifi));
+    net.deliver(&areas, usize::MAX);
+    assert_eq!(look(Network::None, here), (Value::Null, 1, vec![]));
+    assert_eq!(look(Network::None, away), (json!("edge"), 1, vec![json!({"do": "leave", "to": "settings"})]));
+    assert_eq!(look(Network::Wifi, away).0, json!("unsaved"));
+}

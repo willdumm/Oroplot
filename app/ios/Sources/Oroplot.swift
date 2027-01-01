@@ -15,7 +15,9 @@ import SwiftUI
   /// Why there is no map, if starting failed.
   private(set) var failure: String?
   private(set) var settings: LiveScreen?
-  private(set) var map: GroundMap?
+  private(set) var mapScreen: LiveScreen?
+  /// The map of the Map tab.
+  @ObservationIgnored private(set) var map: GroundMap?
   @ObservationIgnored let online = Online()
   @ObservationIgnored private(set) var areas: Areas?
   @ObservationIgnored private(set) var server: TileServer?
@@ -23,8 +25,8 @@ import SwiftUI
   @ObservationIgnored private let path = NWPathMonitor()
   @ObservationIgnored private let maps = NSHashTable<GroundMap>.weakObjects()
   @ObservationIgnored private var network = Signal.none
-  /// Set by the offline check, which must not reach the internet.
-  @ObservationIgnored var cutOff = false { didSet { lookAround(); if !cutOff { server?.forgetAbsent() } } }
+  /// Set by the offline check, which must not reach the internet, and by tests.
+  @ObservationIgnored var cutOff = ProcessInfo.processInfo.environment["TERRAPIC_OFFLINE"] != nil { didSet { lookAround(); if !cutOff { server?.forgetAbsent() } } }
   static let areasFolder = URL.applicationSupportDirectory.appending(path: "areas")
 
   private init() {
@@ -50,8 +52,9 @@ import SwiftUI
       path.start(queue: .main)
     }
     settings = screen("settings", areas.settingsScreen())
-    lookAround()
     if map == nil { map = newMap(at: lastPlace) } else { redrawMaps() }
+    if let map { mapScreen = screen(for: map, areas) }
+    lookAround()
     downloads?.sync()
   }
 
@@ -69,7 +72,7 @@ import SwiftUI
     let free = max(space?.volumeAvailableCapacityForImportantUsage ?? 0, Int64(space?.volumeAvailableCapacity ?? 0))
     let day = DateFormatter(); day.locale = Locale(identifier: "en_US_POSIX"); day.dateFormat = "yyyy-MM-dd"
     areas?.setPhone(network: cutOff ? .none : network, free: UInt64(max(free, 0)), today: day.string(from: .now))
-    settings?.dispatch("look"); choosing?.dispatch("look")
+    for s in [mapScreen, settings, choosing] { s?.dispatch("look") }
   }
   private func came(_ finished: Bool) {
     if finished { server?.forgetAbsent(); redrawMaps() }
@@ -106,6 +109,12 @@ import SwiftUI
     s.perform = { [weak self] in self?.perform($0) }
     return s
   }
+  private func screen(for map: GroundMap, _ areas: Areas) -> LiveScreen {
+    let canvas = MapCanvas(map), s = screen("map", areas.mapScreen(), canvases: ["MapView": canvas])
+    canvas.send = { [weak s] in s?.dispatch($0, $1) }
+    s.dispatch("begin", .obj(["kept": (try? J.parse(Data((UserDefaults.standard.string(forKey: "kept-map") ?? "").utf8))) ?? .null]))
+    return s
+  }
   private func perform(_ e: J) {
     switch e["do"].string {
     case "open": if e["screen"].string == "area" { choose(e["id"].string) }
@@ -115,6 +124,9 @@ import SwiftUI
       lookAround()
     case "fetch": downloads?.sync()
     case "map": server?.forgetAbsent(); redrawMaps()
+    case "keep": UserDefaults.standard.set(e["state"].text, forKey: "kept-\(e["screen"].string ?? "")")
+    case "ask_position": (mapScreen?.canvas("MapView") as? MapCanvas)?.askForPosition()
+    case "phone_settings": if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
     case "name": naming = Naming(id: e["id"].string ?? "", name: e["name"].string ?? "")
     default: break
     }

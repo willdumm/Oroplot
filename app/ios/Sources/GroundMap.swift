@@ -4,8 +4,17 @@ import SwiftUI
 /// The map with our style, whose tiles all come from this phone (`TileServer`).
 @MainActor final class GroundMap: NSObject, MLNMapViewDelegate {
   let view = MLNMapView(frame: .zero)
-  var slope = false { didSet { showSlope() } }
+  /// Our names for layers of the style that can be switched.
+  static let layers = ["contours": ["contours", "contours_index", "contours_label"], "slope": ["slope"], "shade": ["hillshade"]]
+  /// Which of `layers` show. What isn't named is as the style has it.
+  var shown: [String: Bool] = [:] { didSet { if shown != oldValue { showLayers() } } }
+  /// Rings where the saved map ends.
+  var edge: [[CLLocationCoordinate2D]] = [] { didSet { drawEdge() } }
   var moved: (_ byUser: Bool, _ going: Bool) -> Void = { _, _ in }
+  /// The position, as long as the map shows it.
+  var located: (CLLocation) -> Void = { _ in }
+  /// The map no longer follows the position.
+  var letGo: () -> Void = {}
   var idle: () -> Void = {}
   var failed: (String) -> Void = { _ in }
   /// A tile of this source didn't come.
@@ -35,7 +44,21 @@ import SwiftUI
     view.setCenter(middle, zoomLevel: log2(min(size.width / (e - w), size.height / (s - n)) / 512), animated: animated)
   }
   var centre: J { .point(view.centerCoordinate) }
-  private func showSlope() { view.style?.layer(withIdentifier: "slope")?.isVisible = slope }
+  private func showLayers() {
+    for (name, on) in shown { for id in Self.layers[name] ?? [] { view.style?.layer(withIdentifier: id)?.isVisible = on } }
+  }
+  private func drawEdge() {
+    guard let style = view.style else { return }
+    let old = style.source(withIdentifier: "edge") as? MLNShapeSource
+    if edge.isEmpty, old == nil { return }
+    let source = old ?? MLNShapeSource(identifier: "edge", shape: nil, options: nil)
+    source.shape = MLNMultiPolyline(polylines: edge.map { ring in let all = ring + ring.prefix(1); return MLNPolyline(coordinates: all, count: UInt(all.count)) })
+    guard old == nil else { return }
+    let line = MLNLineStyleLayer(identifier: "edge", source: source)
+    line.lineColor = NSExpression(forConstantValue: Tokens.color("accent").resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))) // the map is never dark
+    line.lineWidth = NSExpression(forConstantValue: 3); line.lineDashPattern = NSExpression(forConstantValue: [2, 1])
+    style.addSource(source); style.addLayer(line)
+  }
 
   /// Towns and islands on the screen, as `places` for the screen logic.
   func places() -> J {
@@ -47,7 +70,9 @@ import SwiftUI
   func mapView(_ mapView: MLNMapView, regionIsChangingWith reason: MLNCameraChangeReason) { moved(!reason.isDisjoint(with: Self.gestures), true) }
   func mapView(_ mapView: MLNMapView, regionDidChangeWith reason: MLNCameraChangeReason, animated: Bool) { moved(!reason.isDisjoint(with: Self.gestures), false) }
   func mapViewDidBecomeIdle(_ mapView: MLNMapView) { idle() }
-  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showSlope() }
+  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showLayers(); drawEdge() }
+  func mapView(_ mapView: MLNMapView, didUpdate userLocation: MLNUserLocation?) { if let l = userLocation?.location { located(l) } }
+  func mapView(_ mapView: MLNMapView, didChange mode: MLNUserTrackingMode, animated: Bool) { if mode == .none { letGo() } }
   func mapView(_ mapView: MLNMapView, tileDidTriggerAction operation: MLNTileOperation, x: Int, y: Int, z: Int, wrap: Int, overscaledZ: Int, sourceID: String) {
     if operation == .error { missed(sourceID) }
   }

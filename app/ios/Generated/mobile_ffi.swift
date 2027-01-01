@@ -655,6 +655,11 @@ public protocol AreasProtocol: AnyObject, Sendable {
     func due()  -> [DuePart]
     
     /**
+     * The logic of the map.
+     */
+    func mapScreen()  -> Screen
+    
+    /**
      * Call at the start and when one of these changes; `today` is `2027-01-01`.
      */
     func setPhone(network: Signal, free: UInt64, today: String) 
@@ -760,6 +765,18 @@ open func due() -> [DuePart]  {
     return try!  FfiConverterSequenceTypeDuePart.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mobile_ffi_fn_method_areas_due(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The logic of the map.
+     */
+open func mapScreen() -> Screen  {
+    return try!  FfiConverterTypeScreen_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mobile_ffi_fn_method_areas_map_screen(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -2562,6 +2579,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_method_areas_due() != 33512) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mobile_ffi_checksum_method_areas_map_screen() != 42638) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mobile_ffi_checksum_method_areas_set_phone() != 26337) {

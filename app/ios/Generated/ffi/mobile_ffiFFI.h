@@ -360,6 +360,11 @@ uint64_t uniffi_mobile_ffi_fn_method_areas_area_screen(uint64_t ptr, RustBuffer 
 RustBuffer uniffi_mobile_ffi_fn_method_areas_due(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_MAP_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_MAP_SCREEN
+uint64_t uniffi_mobile_ffi_fn_method_areas_map_screen(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SET_PHONE
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_FN_METHOD_AREAS_SET_PHONE
 void uniffi_mobile_ffi_fn_method_areas_set_phone(uint64_t ptr, RustBuffer network, uint64_t free, RustBuffer today, RustCallStatus *_Nonnull out_status
@@ -814,6 +819,12 @@ uint16_t uniffi_mobile_ffi_checksum_method_areas_area_screen(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_DUE
 #define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_DUE
 uint16_t uniffi_mobile_ffi_checksum_method_areas_due(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_MAP_SCREEN
+#define UNIFFI_FFIDEF_UNIFFI_MOBILE_FFI_CHECKSUM_METHOD_AREAS_MAP_SCREEN
+uint16_t uniffi_mobile_ffi_checksum_method_areas_map_screen(void
     
 );
 #endif

@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor final class OfflineCheck: ObservableObject {
   @Published private(set) var report: [String] = []
   @Published private(set) var busy = false
-  @Published var slope = false { didSet { ground.slope = slope } }
+  @Published var slope = false { didSet { ground.shown["slope"] = slope } }
   let ground: GroundMap
   private let app = Oroplot.shared, server: TileServer
   private var idle: CheckedContinuation<Bool, Never>?, errors: [String: Int] = [:], left: Date?, address = ""
@@ -23,7 +23,7 @@ import SwiftUI
     self.server = server; address = server.address()
     let p = (place ?? "").split(separator: ",").compactMap { Double($0) }
     ground = app.newMap(at: p.count > 2 ? (p[0], p[1], p[2]) : (-153.2, 57.6, 10.5))
-    slope = p.count > 3; ground.slope = slope
+    slope = p.count > 3; ground.shown["slope"] = slope
     ground.idle = { [weak self] in self?.finish(true) }
     ground.failed = { [weak self] in self?.report.append($0) }
     ground.missed = { [weak self] in self?.errors[$0, default: 0] += 1 }

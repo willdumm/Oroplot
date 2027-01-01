@@ -1,12 +1,38 @@
 {
  "title": "Online, looking at an area that isn’t saved",
+ "given": {
+  "state": {
+   "kept": {
+    "follow": false,
+    "layers": {}
+   },
+   "gps": "unasked",
+   "me": null,
+   "at": [
+    -121.72396,
+    46.80052
+   ],
+   "zoom": 12,
+   "layers": false
+  },
+  "saved": [],
+  "phone": {
+   "network": "wifi",
+   "free": 21000000000,
+   "today": "2027-01-01"
+  }
+ },
  "expect": {
   "map": {
    "image": "region",
    "me": null,
    "follow": false,
    "route": false,
-   "contours": true
+   "contours": true,
+   "locate": false,
+   "slope": false,
+   "shade": true,
+   "edge": null
   },
   "notice": {
    "key": "unsaved",

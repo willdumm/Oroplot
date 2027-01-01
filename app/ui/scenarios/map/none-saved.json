@@ -1,0 +1,124 @@
+{
+ "title": "No signal, and nothing saved",
+ "given": {
+  "state": {
+   "kept": {
+    "follow": true,
+    "layers": {}
+   },
+   "gps": "allowed",
+   "me": {
+    "at": [
+     -121.62,
+     46.66
+    ],
+    "error_m": 12
+   },
+   "at": [
+    -121.62,
+    46.6
+   ],
+   "zoom": 11.2,
+   "layers": false
+  },
+  "saved": [],
+  "phone": {
+   "network": "none",
+   "free": 21000000000,
+   "today": "2027-01-01"
+  }
+ },
+ "expect": {
+  "map": {
+   "image": "edge",
+   "me": {
+    "at": [
+     -121.62,
+     46.66
+    ],
+    "error_m": 12
+   },
+   "follow": true,
+   "route": false,
+   "contours": true,
+   "edge": null,
+   "locate": true,
+   "slope": false,
+   "shade": true
+  },
+  "notice": {
+   "key": "none_saved",
+   "tone": "warn",
+   "action": false
+  },
+  "place": null,
+  "track": null,
+  "layers": {
+   "terrain": [
+    {
+     "id": "contours",
+     "on": true
+    },
+    {
+     "id": "slope",
+     "on": false
+    },
+    {
+     "id": "shade",
+     "on": true
+    }
+   ],
+   "mine": [
+    {
+     "id": "tracks",
+     "on": true
+    },
+    {
+     "id": "places",
+     "on": true
+    }
+   ],
+   "pictures": [
+    {
+     "id": "cameras",
+     "name": "Where photos were taken",
+     "kind": "cameras",
+     "error_m": null,
+     "on": true
+    },
+    {
+     "id": "board",
+     "name": "Paradise trail board",
+     "error_m": 40,
+     "on": false,
+     "kind": "georeferenced"
+    }
+   ],
+   "own": [
+    {
+     "id": "county",
+     "name": "County trails",
+     "state": "online",
+     "on": false
+    }
+   ]
+  },
+  "name": "Rainier trip",
+  "item": null,
+  "formats": null,
+  "sheet": null,
+  "route": null,
+  "drawing": null
+ },
+ "go": {
+  "layers": "map/layers",
+  "locate": "map/start",
+  "record": "map/recording",
+  "place": "map/place",
+  "tab:pictures": "pictures/list",
+  "tab:map": "map/start",
+  "tab:settings": "settings/start",
+  "maps": "map/maps",
+  "more": "map/more"
+ }
+}
