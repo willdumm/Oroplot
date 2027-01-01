@@ -67,7 +67,11 @@ import UIKit
     tell("held", ["at": .point(ground.view.convert(g.location(in: ground.view), toCoordinateFrom: ground.view))])
   }
   /// Moves the map so that it shows what is between these two corners.
-  func fit(_ corners: J) { ground.show(corners.array.map(\.coordinate), in: bounds.insetBy(dx: bounds.width * 0.12, dy: bounds.height * 0.12).size, animated: true) }
+  func fit(_ corners: J) {
+    let side = bounds.width * 0.12, end = bounds.height * 0.1
+    // below the buttons, with room for a name under the lowest place
+    ground.show(corners.array.map(\.coordinate), around: UIEdgeInsets(top: max(end, 72), left: side, bottom: max(end, 36), right: side), animated: true)
+  }
   /// The recorded line: all of it, or one more point.
   func trail(_ e: J) {
     if e.has("all") { ground.trail = e["all"].array.map { $0.array.map(\.coordinate) } } else if !ground.trail.isEmpty { ground.trail[ground.trail.count - 1].append(e["add"].coordinate) }

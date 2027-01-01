@@ -46,7 +46,7 @@ import UIKit
     let all = shape["corners"].array.map(\.coordinate)
     guard all.count > 2, bounds.width > 100, bounds.height > 100 else { return }
     fitted = bounds.size
-    ground.show(all, in: bounds.inset(by: around).size, animated: animated)
+    ground.show(all, around: around, animated: animated)
   }
 
   @objc private func tapped(_ g: UITapGestureRecognizer) { marks.point(g, grip: nil) }

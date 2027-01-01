@@ -42,13 +42,17 @@ import SwiftUI
     do { try s.write(to: out, atomically: true, encoding: .utf8); view.styleURL = out } catch { failed("\(error)") }
   }
   func move(_ p: (Double, Double, Double)) { view.setCenter(.init(latitude: p.1, longitude: p.0), zoomLevel: p.2, animated: false) }
-  /// Centres these points and zooms so that they fill `size`, but not closer than a house needs. Worked out here because the map's own way needs its first layout.
-  func show(_ all: [CLLocationCoordinate2D], in size: CGSize, animated: Bool) {
+  /// Moves the map so that these points fill it up to the margins `around`, but not closer than a house needs. Worked out here because the map's own way needs its first layout.
+  func show(_ all: [CLLocationCoordinate2D], around: UIEdgeInsets, animated: Bool) {
     // Web Mercator, the whole world from 0 to 1, which is 512 points wide at zoom 0.
     let xs = all.map { $0.longitude / 360 + 0.5 }, ys = all.map { 0.5 - asinh(tan($0.latitude * .pi / 180)) / (2 * .pi) }
     guard let w = xs.min(), let e = xs.max(), let n = ys.min(), let s = ys.max() else { return }
-    let middle = CLLocationCoordinate2D(latitude: atan(sinh(.pi * (1 - n - s))) * 180 / .pi, longitude: ((w + e) / 2 - 0.5) * 360)
-    view.setCenter(middle, zoomLevel: min(15, log2(min(size.width / max(e - w, 1e-9), size.height / max(s - n, 1e-9)) / 512)), animated: animated)
+    let size = view.bounds.inset(by: around).size
+    guard size.width > 0, size.height > 0 else { return }
+    let world = min(512 * exp2(15), min(size.width / max(e - w, 1e-9), size.height / max(s - n, 1e-9))) // its width in points
+    let x = (w + e) / 2 + (around.right - around.left) / 2 / world, y = (n + s) / 2 + (around.bottom - around.top) / 2 / world
+    let middle = CLLocationCoordinate2D(latitude: atan(sinh(.pi * (1 - 2 * y))) * 180 / .pi, longitude: (x - 0.5) * 360)
+    view.setCenter(middle, zoomLevel: log2(world / 512), animated: animated)
   }
   var centre: J { .point(view.centerCoordinate) }
   private func showLayers() {

@@ -17,6 +17,7 @@ private func answer(_ r: URLResponse?) -> (status: UInt16, etag: String?) {
 /// Fetches small parts of the online maps for the core, which waits for them on its own threads.
 final class Online: Fetcher, @unchecked Sendable {
   private let session = URLSession(configuration: .ephemeral), lock = NSLock()
+  private static let log = Logger(subsystem: "dev.dummthings.oroplot", category: "online")
   private var asked = 0
   /// Requests since the start, for the offline check.
   var count: Int { lock.withLock { asked } }
@@ -25,10 +26,14 @@ final class Online: Fetcher, @unchecked Sendable {
     lock.withLock { asked += 1 }
     guard var r = request(url, offset, length) else { return Reply(status: 0, etag: nil, bytes: Data()) }
     r.timeoutInterval = 10 // without a byte; the map waits for it once (`Gate` in the core)
-    let box = Box(), done = DispatchSemaphore(value: 0)
+    let box = Box(), done = DispatchSemaphore(value: 0), start = Date.now
     session.dataTask(with: r) { data, response, error in
       let (status, etag) = answer(response)
       if error == nil { box.reply = Reply(status: status, etag: etag, bytes: data ?? Data()) }
+      let took = Date.now.timeIntervalSince(start)
+      if error != nil || status != 206 || took > 3 {
+        Self.log.error("\(url, privacy: .public) from \(offset), \(length) bytes: status \(status) after \(took) s, \(error.map { "\($0 as NSError)" } ?? "no error", privacy: .public)")
+      }
       done.signal()
     }.resume()
     done.wait()
