@@ -24,6 +24,7 @@ struct ScreenView: View {
       return AnyView(NavigationStack {
         VStack(spacing: 0) { children(c, scope) }
           .background(Color.token("surface"))
+          .modifier(openSheet(c, scope))
           .navigationTitle(text("title")).navigationBarTitleDisplayMode(.inline)
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -86,17 +87,7 @@ struct ScreenView: View {
       }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 60))
     case "ActionBar": return AnyView(HStack(spacing: 8) { children(c, scope) }.padding(.horizontal, 12).padding(.vertical, 8))
     case "Button": return AnyView(button(c, id, text("label"), pressed: get("pressed").truthy, act).disabled(!enabled))
-    case "Sheet":
-      return AnyView(Color.clear.frame(height: 0).sheet(isPresented: Binding(
-        get: { get("open").truthy }, set: { if !$0 { send("close") } })) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 8) {
-            HStack { Text(text("title")).font(.headline); Spacer(); Button { send("close") } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel(surface.word("close")) }
-            children(c, scope)
-          }.padding(16)
-        }
-        .foregroundStyle(Color.token("ink")).presentationDetents([.medium, .large]).presentationBackground(Color.token("surface"))
-      })
+    case "Sheet": return AnyView(EmptyView()) // the screen shows it
     case "ChoiceRow":
       let on = get("selected").truthy
       return AnyView(Button(action: act) {
@@ -116,7 +107,7 @@ struct ScreenView: View {
           surface.dispatch(event["name"].string ?? "", .obj(event["context"].object.merging(["value": .num(v)]) { _, b in b }))
         })).accessibilityLabel(text("label"))
       })
-    case "Text": return AnyView(Text(text("text")).font(.subheadline).foregroundStyle(Color.token("ink-soft")).fixedSize(horizontal: false, vertical: true).padding(.horizontal, margin(id)))
+    case "Text": return AnyView(Text(text("text")).font(.subheadline).foregroundStyle(Color.token("ink-soft")).fixedSize(horizontal: false, vertical: true).padding(.horizontal, margin(id)).padding(.bottom, margin(id) / 2))
     case "MapView":
       guard let map = surface.canvas("MapView") else { break }
       return AnyView(Holder(view: map, label: text("label"), show: get("show")).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,6 +147,21 @@ struct ScreenView: View {
     default: break
     }
     return AnyView(Text("[no view for \(c["component"].string ?? "?")]"))
+  }
+
+  /// The screen's sheet that is open. All of them share one, so that from one to the next only the content changes.
+  private func openSheet(_ screen: J, _ scope: J) -> SheetHost {
+    for (id, scope) in list(screen, scope) {
+      guard let c = surface.components[id], c["component"].string == "Sheet", surface.resolve(c["open"], scope: scope).truthy else { continue }
+      let close = { surface.dispatch(c["close"]["event"]["name"].string ?? "", surface.resolve(c["close"]["event"]["context"], scope: scope)) }
+      return SheetHost(open: AnyView(ScrollView {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack { Text(surface.resolve(c["title"], scope: scope).string ?? "").font(.headline); Spacer(); Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel(surface.word("close")) }
+          children(c, scope)
+        }.padding(16)
+      }.id(id)), close: close)
+    }
+    return SheetHost(open: nil, close: {})
   }
 
   /// What stands directly on the screen needs the margin that pages and sheets give to their parts.
@@ -226,6 +232,22 @@ struct ScreenView: View {
   private func children(_ c: J, _ scope: J) -> some View {
     let items = list(c, scope)
     return ForEach(items.indices, id: \.self) { node(items[$0].id, items[$0].scope) }
+  }
+}
+
+/// Shows `open` in a sheet. While that slides away it keeps its last content, whose data is gone by then.
+private struct SheetHost: ViewModifier {
+  let open: AnyView?, close: () -> Void
+  private final class Last { var view: AnyView? }
+  @State private var last = Last()
+
+  init(open: AnyView?, close: @escaping () -> Void) { self.open = open; self.close = close }
+  func body(content: Content) -> some View {
+    if let open { last.view = open }
+    let shown = last.view
+    return content.sheet(isPresented: Binding(get: { open != nil }, set: { if !$0, open != nil { close() } })) {
+      shown.foregroundStyle(Color.token("ink")).presentationDetents([.medium, .large]).presentationBackground(Color.token("surface"))
+    }
   }
 }
 

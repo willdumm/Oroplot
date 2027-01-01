@@ -91,7 +91,8 @@ import XCTest
     let row = app.buttons.matching(NSPredicate(format: "identifier == 'area' AND NOT label BEGINSWITH 'Kodiak'")).firstMatch; XCTAssert(row.waitForExistence(timeout: 15)); shot(app, "downloading")
     let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in row.label.contains("saved") }, object: nil)
     XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 180), .completed, row.label); shot(app, "saved")
-    row.tap(); app.buttons["a_delete"].tap(); shot(app, "delete"); app.buttons["sure_do"].tap()
+    row.tap(); shot(app, "area sheet"); app.buttons["a_delete"].tap()
+    let sure = app.buttons["sure_do"]; XCTAssert(sure.waitForExistence(timeout: 5)); sleep(1); shot(app, "delete"); XCTAssert(sure.exists, "the question closed by itself"); sure.tap()
     XCTAssert(row.waitForNonExistence(timeout: 10)); shot(app, "empty")
   }
   private func trials() -> XCUIApplication { let app = XCUIApplication(); app.launch(); app.tabBars.buttons["Pictures"].tap(); return app }
