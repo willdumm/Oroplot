@@ -63,7 +63,7 @@ import XCTest
     }
     run(1); XCUIDevice.shared.press(.home); sleep(25); app.activate(); XCTAssert(check.waitForExistence(timeout: 10)); run(2)
     let text = report.label, a = XCTAttachment(string: text); a.lifetime = .keepAlways; add(a); print("MAP \(text)")
-    XCTAssertEqual(text.components(separatedBy: "8 of 8 places").count, 3, text)
+    XCTAssertEqual(text.components(separatedBy: "10 of 10 places").count, 3, text)
     XCTAssertEqual(text.components(separatedBy: "internet requests 0").count, 3, text)
     XCTAssert(text.contains("address kept"), text)
   }

@@ -15,7 +15,10 @@ use terrain::{Terrain, TileId};
 /// Points beyond the data are NaN.
 fn heights(terrain: &Terrain, tile: TileId, n: usize, at: impl Fn(usize) -> f64) -> Vec<f32> {
     let world = (1u64 << tile.z) as f64;
-    let zoom = tile.z.saturating_sub(1).min(terrain.max_zoom());
+    let wanted = tile.z.saturating_sub(1).min(terrain.max_zoom());
+    // Looked up once: where nothing is saved, each point would search every zoom again, which took seconds for a tile.
+    let has_data = |z: &u8| terrain.tile(TileId::new(*z, tile.x >> (tile.z - z), tile.y >> (tile.z - z))).is_some();
+    let Some(zoom) = (0..=wanted).rev().find(has_data) else { return vec![f32::NAN; n * n] };
     let mut sampler = terrain.sampler();
     let mut out = Vec::with_capacity(n * n);
     for j in 0..n {

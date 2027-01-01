@@ -41,7 +41,7 @@ import SwiftUI
 
   // MARK: Check
 
-  /// Visits places at several zooms, some of them past the region's edge, and times each until the map is complete.
+  /// Visits places at several zooms, some past the region's edge, one far away and then back, and times each until the map is complete.
   func check() async {
     busy = true; errors = [:]; app.cutOff = true; defer { busy = false; app.cutOff = false }
     let asked = app.online.count
@@ -50,7 +50,7 @@ import SwiftUI
     var times: [Int] = [], late = 0
     // Other places on each run, so that nothing is left over from the last one.
     let shift = Double.random(in: 0...0.04)
-    for (fx, fy, zoom) in [(0.5, 0.5, 9.0), (0.3, 0.4, 11), (0.3, 0.4, 13), (0.6, 0.7, 12), (0.6, 0.7, 14.5), (0.8, 0.3, 13.2), (0.2, 0.8, 14), (1.05, 0.5, 12)] {
+    for (fx, fy, zoom) in [(0.5, 0.5, 9.0), (0.3, 0.4, 11), (0.3, 0.4, 13), (0.6, 0.7, 12), (0.6, 0.7, 14.5), (0.8, 0.3, 13.2), (0.2, 0.8, 14), (1.05, 0.5, 12), (12, 0.5, 12), (0.4, 0.6, 12.5)] {
       let start = Date.now
       ground.move((w + (fx + shift) * (e - w), s + (fy + shift) * (n - s), zoom))
       if await settled(within: 15) { times.append(ms(start)) } else { late += 1 }

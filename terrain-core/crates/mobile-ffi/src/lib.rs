@@ -3,7 +3,7 @@
 
 mod areas;
 
-pub use areas::Areas;
+pub use areas::{Areas, Fetcher, Reply, Signal};
 use engine::oriented_photo::{id_text, OrientedPhoto};
 use engine::{photo_file, Core, SourceConfig};
 use serde::{Deserialize, Serialize};

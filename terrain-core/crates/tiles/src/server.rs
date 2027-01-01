@@ -49,8 +49,9 @@ pub struct Server {
     open: Arc<AtomicU64>,
 }
 
-/// More requests at once than the map makes; the rest are turned away.
-const MOST_OPEN: u64 = 64;
+/// More requests at once than the map makes; the rest are turned away. Those that the map gave up still count until they
+/// are answered, and on a weak signal they wait long: they must not keep saved tiles from the map.
+const MOST_OPEN: u64 = 256;
 
 impl Server {
     pub fn start(terrain: Terrain, files: Box<Files>) -> io::Result<Self> {
@@ -309,6 +310,30 @@ mod tests {
         for _ in 0..2 {
             assert!(ask("contours/12/1/1.pbf").0.starts_with("HTTP/1.1 503"), "each time, as the gap isn't kept");
         }
+    }
+
+    /// Each tile without data once cost a search of all zooms for every point, and kept saved tiles waiting.
+    #[test]
+    fn a_tile_without_data_looks_for_it_once() {
+        struct Nothing;
+        impl terrain::TileSource for Nothing {
+            fn min_zoom(&self) -> u8 {
+                0
+            }
+            fn max_zoom(&self) -> u8 {
+                14
+            }
+            fn tile_size(&self) -> u32 {
+                512
+            }
+            fn fetch(&self, _: TileId) -> Result<Option<terrain::ElevationTile>, terrain::TerrainError> {
+                Ok(None)
+            }
+        }
+        // Room for four tiles, so that looking again would load again.
+        let t = Terrain::new(vec![Box::new(Nothing)], 1).unwrap();
+        assert!(crate::heights(&t, TileId::new(14, 5, 5), 9, |i| i as f64 / 8.0).iter().all(|h| h.is_nan()));
+        assert_eq!(t.tile_loads(), 14);
     }
 
     #[test]
