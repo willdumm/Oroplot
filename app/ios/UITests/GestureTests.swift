@@ -75,6 +75,7 @@ import XCTest
     let app = XCUIApplication(); app.resetAuthorizationStatus(for: .location); app.launch()
     let map = app.otherElements["main_map"], locate = app.buttons["b_locate"], notice = app.staticTexts["notice"]
     XCTAssert(locate.waitForExistence(timeout: 10)); sleep(5); shot(app, "map")
+    XCTAssertFalse(question.exists, "asked without being asked to")
     XCTAssertFalse(app.buttons["b_more"].exists || app.buttons["b_track"].exists, "buttons without anything behind them")
     follow(app); sleep(8); shot(app, "map here")
     XCTAssert(notice.waitForExistence(timeout: 5)); XCTAssert(notice.label.contains("saved"), notice.label)
@@ -98,9 +99,11 @@ import XCTest
     let notice = app.staticTexts["notice"]; XCTAssert(notice.waitForExistence(timeout: 10)); wait(notice, "label CONTAINS 'line'"); sleep(6); shot(app, "map edge")
     app.buttons["notice_do"].tap(); XCTAssert(app.buttons["save_area"].waitForExistence(timeout: 5))
   }
+  /// The phone's question whether the app may know the position.
+  private var question: XCUIElement { XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch }
   private func follow(_ app: XCUIApplication) {
     app.buttons["b_locate"].tap()
-    let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons.element(boundBy: 1) // Once, While Using, Don't
+    let allow = question.buttons.element(boundBy: 1) // Once, While Using, Don't
     if allow.waitForExistence(timeout: 5) { allow.tap() }
     wait(app.buttons["b_locate"], "isSelected == true")
   }
