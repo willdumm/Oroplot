@@ -1,0 +1,33 @@
+name: Android
+# There is no Android app yet. This keeps the shared Rust core building for it.
+on:
+  push:
+    branches: [experiments/app]
+    paths: ['terrain-core/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+concurrency: { group: 'android-${{ github.ref }}', cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            terrain-core/target/aarch64-linux-android
+          key: android-${{ hashFiles('terrain-core/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: android-${{ hashFiles('terrain-core/Cargo.lock') }}-
+      - name: Engine
+        working-directory: terrain-core
+        run: |
+          rustup target add aarch64-linux-android
+          ndk="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/aarch64-linux-android28-clang"
+          export CC_aarch64_linux_android="$ndk/aarch64-linux-android28-clang" AR_aarch64_linux_android="$ndk/llvm-ar"
+          cargo rustc --release -p mobile-ffi --lib --crate-type cdylib --target aarch64-linux-android
+          "$ndk/llvm-readelf" -lW target/aarch64-linux-android/release/libmobile_ffi.so | tee segments.txt | grep LOAD
+          # Google Play asks for 16 KB pages.
+          ! grep LOAD segments.txt | grep -qv '0x4000$'
