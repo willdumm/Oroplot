@@ -13,6 +13,8 @@ import SwiftUI
   var own = J.null { didSet { if own["file"] != oldValue["file"] || own["stamp"] != oldValue["stamp"] { drawOwn() }; if own["chosen"] != oldValue["chosen"] { mark() } } }
   /// Rings where the saved map ends.
   var edge: [[CLLocationCoordinate2D]] = [] { didSet { drawEdge() } }
+  /// The track that is being recorded, a part for each stretch without a gap.
+  var trail: [[CLLocationCoordinate2D]] = [] { didSet { drawTrail() } }
   var moved: (_ byUser: Bool, _ going: Bool) -> Void = { _, _ in }
   /// The position, as long as the map shows it.
   var located: (CLLocation) -> Void = { _ in }
@@ -68,16 +70,20 @@ import SwiftUI
     }
     return nil
   }
-  private func drawEdge() {
+  private func drawEdge() { draw("edge", edge.map { $0 + $0.prefix(1) }, width: 3, dashes: [2, 1]) }
+  private func drawTrail() { draw("trail", trail.filter { $0.count > 1 }, width: 4) }
+  /// Lines that aren't in the style, over everything else.
+  private func draw(_ id: String, _ lines: [[CLLocationCoordinate2D]], width: Double, dashes: [Double]? = nil) {
     guard let style = view.style else { return }
-    let old = style.source(withIdentifier: "edge") as? MLNShapeSource
-    if edge.isEmpty, old == nil { return }
-    let source = old ?? MLNShapeSource(identifier: "edge", shape: nil, options: nil)
-    source.shape = MLNMultiPolyline(polylines: edge.map { ring in let all = ring + ring.prefix(1); return MLNPolyline(coordinates: all, count: UInt(all.count)) })
+    let old = style.source(withIdentifier: id) as? MLNShapeSource
+    if lines.isEmpty, old == nil { return }
+    let source = old ?? MLNShapeSource(identifier: id, shape: nil, options: nil)
+    source.shape = MLNMultiPolyline(polylines: lines.map { MLNPolyline(coordinates: $0, count: UInt($0.count)) })
     guard old == nil else { return }
-    let line = MLNLineStyleLayer(identifier: "edge", source: source)
+    let line = MLNLineStyleLayer(identifier: id, source: source)
     line.lineColor = NSExpression(forConstantValue: Tokens.color("accent").resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))) // the map is never dark
-    line.lineWidth = NSExpression(forConstantValue: 3); line.lineDashPattern = NSExpression(forConstantValue: [2, 1])
+    line.lineWidth = NSExpression(forConstantValue: width); line.lineJoin = NSExpression(forConstantValue: "round")
+    if let dashes { line.lineDashPattern = NSExpression(forConstantValue: dashes) } else { line.lineCap = NSExpression(forConstantValue: "round") }
     style.addSource(source); style.addLayer(line)
   }
 
@@ -91,7 +97,7 @@ import SwiftUI
   func mapView(_ mapView: MLNMapView, regionIsChangingWith reason: MLNCameraChangeReason) { moved(!reason.isDisjoint(with: Self.gestures), true) }
   func mapView(_ mapView: MLNMapView, regionDidChangeWith reason: MLNCameraChangeReason, animated: Bool) { moved(!reason.isDisjoint(with: Self.gestures), false) }
   func mapViewDidBecomeIdle(_ mapView: MLNMapView) { idle() }
-  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showLayers(); drawOwn(); mark(); drawEdge() }
+  func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) { showLayers(); drawOwn(); mark(); drawEdge(); drawTrail() }
   func mapView(_ mapView: MLNMapView, didUpdate userLocation: MLNUserLocation?) { if let l = userLocation?.location { located(l) } }
   func mapView(_ mapView: MLNMapView, didChange mode: MLNUserTrackingMode, animated: Bool) { if mode == .none { letGo() } }
   func mapView(_ mapView: MLNMapView, tileDidTriggerAction operation: MLNTileOperation, x: Int, y: Int, z: Int, wrap: Int, overscaledZ: Int, sourceID: String) {

@@ -6,11 +6,13 @@ mod exchange;
 mod geojson;
 mod gpx;
 mod kml;
+mod record;
 mod store;
 mod time;
 mod xml;
 
 pub use exchange::{read, Format};
+pub use record::{Fix, Phase, Recorded, Recording};
 pub use store::{Brief, Maps, Shelf};
 
 use geo_util::{meridional_radius, prime_vertical_radius};
@@ -134,7 +136,7 @@ impl Item {
         !self.parts.is_empty()
     }
 
-    fn about(&self) -> About {
+    pub(crate) fn about(&self) -> About {
         let points = || self.parts.iter().flatten();
         let corner = |pick: fn(f64, f64) -> f64, from: f64| points().fold([from; 2], |c, p| [pick(c[0], p.at[0]), pick(c[1], p.at[1])]);
         let line = self.kind.is_line();
@@ -154,7 +156,7 @@ impl Item {
 }
 
 /// Exact for the short steps of a track, and within a percent for some hundred kilometres.
-fn distance(a: P, b: P) -> f64 {
+pub(crate) fn distance(a: P, b: P) -> f64 {
     let (lat, rad) = (((a[1] + b[1]) / 2.0).to_radians(), f64::to_radians);
     (rad(b[0] - a[0]) * prime_vertical_radius(lat) * lat.cos()).hypot(rad(b[1] - a[1]) * meridional_radius(lat))
 }

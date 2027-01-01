@@ -36,7 +36,7 @@
     "add-layer",
     "recording",
     "paused",
-    "track-done",
+    "track-done", "track-drop",
     "unsaved",
     "edge",
     "none-saved",

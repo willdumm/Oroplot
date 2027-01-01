@@ -25,13 +25,14 @@ export function check(name, file, scenarios, uiStates, go) {
   for (const c of list) if (!used.has(c.id)) err(c.id, 'is never shown');
   // Resolve every property in every recorded state: no missing text, no dead path, at least one way forward.
   for (const [sname, view] of Object.entries(scenarios)) for (const uiState of uiStates(view)) {
-    const model = { view, ui: uiState }, shown = [];
-    const walk = (id, scope) => {
+    const model = { view, ui: uiState }, shown = [], layer = new Map(); // a sheet covers the main button of the screen
+    const walk = (id, scope, on = 'the screen') => {
       const c = byId[id]; if (!c) return;
       const get = (v) => resolve(v, model, scope, strings);
       if (c.visible !== undefined && !get(c.visible)) return;
       if (c.component === 'Sheet' && !get(c.open)) return;
-      shown.push(c);
+      if (c.component === 'Sheet') on = c.id;
+      shown.push(c); layer.set(c, on);
       if (go && !(c.enabled !== undefined && !get(c.enabled))) for (const k of ACTIONS) if (c[k]) { const { name: e, context } = c[k].event, to = go.to[sname][`${e}:${get(context ?? {}).id}`] ?? go.to[sname][e]; if (!to) err(id, `"${e}" leads nowhere in scenario ${sname}`); }
       for (const [k, v] of Object.entries(c)) {
         calls(v, (x) => { if (x['@path'] && get(x) === undefined && !/\/(n|d)$/.test(x['@path'])) err(id, `${k}: nothing at ${x['@path']} in scenario ${sname}`); });
@@ -39,12 +40,12 @@ export function check(name, file, scenarios, uiStates, go) {
         if (typeof r === 'string' && /^\[|\{|undefined|NaN/.test(r)) err(id, `${k} reads "${r}" in scenario ${sname}`);
         if (['label', 'title', 'text'].includes(k) && !r) err(id, `${k} is empty in scenario ${sname}`);
       }
-      for (const k of ['leading', 'trailing', 'first', 'second']) if (c[k]) walk(c[k], scope);
-      if (Array.isArray(c.children)) c.children.forEach((k) => walk(k, scope)); else if (c.children) (get({ '@path': c.children.path }) ?? []).forEach((it) => walk(c.children.componentId, it));
+      for (const k of ['leading', 'trailing', 'first', 'second']) if (c[k]) walk(c[k], scope, on);
+      if (Array.isArray(c.children)) c.children.forEach((k) => walk(k, scope, on)); else if (c.children) (get({ '@path': c.children.path }) ?? []).forEach((it) => walk(c.children.componentId, it, on));
     };
     walk('root');
     const main = shown.filter((c) => c.component === 'Button' && c.variant === 'primary');
-    if (go ? main.length > 1 : main.length !== 1) err('root', `${main.length} primary buttons in scenario ${sname}`);
+    if (go ? new Set(main.map((c) => layer.get(c))).size < main.length : main.length !== 1) err('root', `${main.length} primary buttons in scenario ${sname}`);
     if (go) { const root = byId.root; if (root.tab) for (const t of go.tabs) if (!go.to[sname][`tab:${t}`]) err('root', `the tab ${t} leads nowhere in scenario ${sname}`); }
   }
   return [...new Set(bad)];
@@ -59,7 +60,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const bad = check('pair-picker', screenFile('pair-picker'), sc, pairUi);
   console.log(bad.length ? bad.join('\n') : `pair-picker: ${Object.keys(sc).length} scenarios, no problems`); 
   // Every text is used: a group is read by name or looked up by a value, never both.
-  const byName = new Set(['tab.map', 'tab.pictures', 'tab.settings', 'common.back', 'common.cancel', 'common.close', 'area.called', 'maps.first']), byValue = new Set();
+  const byName = new Set(['tab.map', 'tab.pictures', 'tab.settings', 'common.back', 'common.cancel', 'common.close', 'area.called', 'maps.first', 'map.track_called', 'map.track_between']), byValue = new Set();
   const texts = (v) => { if (v && typeof v === 'object') { if (v['@call'] === 't') { if (typeof v.args.key === 'string') byName.add(`${v.args.group}.${v.args.key}`); else byValue.add(v.args.group); } Object.values(v).forEach(texts); } };
   for (const d of ['screens', 'parts']) for (const f of readdirSync(new URL(`${d}/`, ui))) texts(json(`${d}/${f}`));
   for (const k of Object.keys(strings)) { const g = k.split('.')[0]; if (!byName.has(k) && !byValue.has(g)) bad.push(`en.json: ${k} is not used`); if (byName.has(k) && byValue.has(g)) bad.push(`en.json: ${k} is read by name in a group looked up by value`); }

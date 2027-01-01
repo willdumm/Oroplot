@@ -20,6 +20,7 @@ import SwiftUI
   @ObservationIgnored private var named: Maps?
   @ObservationIgnored private(set) var server: TileServer?
   @ObservationIgnored private(set) var downloads: Downloads?
+  @ObservationIgnored private let recorder = Recorder()
   @ObservationIgnored private let path = NWPathMonitor()
   @ObservationIgnored private let grounds = NSHashTable<GroundMap>.weakObjects()
   @ObservationIgnored private var network = Signal.none
@@ -79,6 +80,7 @@ import SwiftUI
     lookAround()
   }
   func phase(_ p: ScenePhase) {
+    recorder.unseen = p == .background
     if p == .background { remember(); server?.pause() }
     if p == .active {
       if (try? server?.resume()) == true { redrawMaps() }
@@ -112,6 +114,12 @@ import SwiftUI
   private func screen(for map: GroundMap, _ areas: Areas, _ named: Maps) -> LiveScreen {
     let canvas = MapCanvas(map), s = screen("map", areas.mapScreen(maps: named), canvases: ["MapView": canvas])
     canvas.send = { [weak s] in s?.dispatch($0, $1) }
+    recorder.send = { [weak s] in s?.dispatch("fix", $0) }
+    s.extras = { [weak s] name in
+      guard let s, name == "finish" || name == "keep" else { return [:] }
+      let day = Date.now.formatted(date: .abbreviated, time: .omitted)
+      return ["called": .str(s.text("map.track_called").replacingOccurrences(of: "{d}", with: day)), "between": .str(s.text("map.track_between"))]
+    }
     let kept = UserDefaults.standard.string(forKey: "kept-map") ?? ""
     s.dispatch("begin", .obj(["kept": (try? J.parse(Data(kept.utf8))) ?? .null, "called": .str(s.text("maps.first"))]))
     return s
@@ -127,6 +135,8 @@ import SwiftUI
     case "map": server?.forgetAbsent(); redrawMaps()
     case "keep": UserDefaults.standard.set(e["state"].text, forKey: "kept-\(e["screen"].string ?? "")")
     case "ask_position": (s.canvas("MapView") as? MapCanvas)?.askForPosition()
+    case "record": recorder.on = e["on"].truthy
+    case "trail": (s.canvas("MapView") as? MapCanvas)?.trail(e)
     case "fit": (s.canvas("MapView") as? MapCanvas)?.fit(e["corners"])
     case "phone_settings": if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
     case "name":

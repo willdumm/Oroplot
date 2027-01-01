@@ -3,6 +3,7 @@
 
 pub mod areas;
 pub mod maps;
+mod names;
 pub mod screens;
 
 pub(crate) type Res<T> = Result<T, String>;

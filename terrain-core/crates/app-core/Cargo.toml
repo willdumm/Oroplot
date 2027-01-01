@@ -11,6 +11,7 @@ geo-util.workspace = true
 pmtiles-sync.workspace = true
 roxmltree.workspace = true
 terrain.workspace = true
+tiles.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

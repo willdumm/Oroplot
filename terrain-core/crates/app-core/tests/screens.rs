@@ -300,3 +300,70 @@ fn a_file_is_imported_sorted_and_given_away() {
     let (view, _) = send(&mut map, json!({"name": "renamed", "id": "", "to": "Lost"}));
     assert_eq!((&view["notice"]["key"], &view["sheet"], &view["name"]), (&json!("not_kept"), &Value::Null, &json!("Best")));
 }
+
+#[test]
+fn a_track_is_recorded_named_and_saved() {
+    let dir = temp("record");
+    let (_, areas) = open(&dir.join("areas"));
+    areas.set_phone(phone(Network::None));
+    let maps = Arc::new(Maps::open(&dir.join("maps")).unwrap());
+    let begin = || {
+        let mut map = MapScreen::new(areas.clone(), maps.clone());
+        let (view, effects) = send(&mut map, json!({"name": "begin", "called": "My map"}));
+        (map, view, effects)
+    };
+    let fix = |i: i64| json!({"name": "fix", "at": [0.0, i as f64 * 1e-4], "error_m": 6.0, "height": 100.0, "time": (i * 10_000) as f64});
+    let (mut map, view, _) = begin();
+    assert_eq!((&view["can"]["record"], &view["track"]), (&json!(true), &json!(null)));
+    send(&mut map, json!({"name": "gps", "allowed": null}));
+    let (view, effects) = send(&mut map, json!({"name": "record"}));
+    assert_eq!((&view["track"]["state"], &view["can"]["record"]), (&json!("on"), &json!(false)));
+    assert!(effects.contains(&json!({"do": "ask_position"})) && effects.contains(&json!({"do": "record", "on": true})), "{effects:?}");
+    let (view, effects) = send(&mut map, json!({"name": "gps", "allowed": false}));
+    assert_eq!((&view["track"], &view["notice"]["key"]), (&json!(null), &json!("gps_off")));
+    assert!(effects.contains(&json!({"do": "record", "on": false})));
+    let (view, _) = send(&mut map, json!({"name": "record"}));
+    assert_eq!(view["track"], json!(null), "not without the permission");
+
+    send(&mut map, json!({"name": "gps", "allowed": true}));
+    send(&mut map, json!({"name": "record"}));
+    let (view, effects) = send(&mut map, json!({"name": "finish"}));
+    assert_eq!((&view["track"], &view["notice"]["key"]), (&json!(null), &json!("no_track")));
+    assert_eq!(effects.last(), Some(&json!({"do": "trail", "all": []})));
+
+    send(&mut map, json!({"name": "record"}));
+    let (_, effects) = send(&mut map, fix(0));
+    assert_eq!(effects, [json!({"do": "trail", "add": [0.0, 0.0]})]);
+    (1..=10).for_each(|i| drop(send(&mut map, fix(i))));
+    // After a crash it goes on by itself.
+    let (mut map, view, effects) = begin();
+    assert_eq!((&view["track"]["state"], &view["track"]["time"]), (&json!("on"), &json!("0:01")));
+    assert!(effects.contains(&json!({"do": "record", "on": true})));
+    (700..=800).for_each(|i| drop(send(&mut map, fix(i))));
+    let place = r#"{"type":"Point","coordinates":[0.0005,0.08]}"#;
+    let file = dir.join("hut.geojson");
+    std::fs::write(&file, format!(r#"{{"type":"Feature","properties":{{"name":"The hut"}},"geometry":{place}}}"#)).unwrap();
+    send(&mut map, json!({"name": "file", "path": file, "called": "hut.geojson"}));
+    send(&mut map, json!({"name": "import", "id": "add"}));
+    let finish = json!({"name": "finish", "called": "Track", "between": "{s} to {d}"});
+    let (view, effects) = send(&mut map, finish.clone());
+    assert_eq!((&view["track"]["state"], &view["track"]["name"]), (&json!("done"), &json!("The hut")));
+    assert!(effects.iter().any(|e| e["do"] == "fit"));
+    send(&mut map, json!({"name": "name", "value": "Up to the hut"}));
+    let (view, _) = send(&mut map, json!({"name": "discard"}));
+    assert_eq!(view["sure"]["name"], "Up to the hut");
+    let (view, _) = send(&mut map, json!({"name": "close"}));
+    assert_eq!((&view["sheet"], &view["track"]["state"]), (&json!(null), &json!("done")), "not deleted yet");
+    let (view, _) = send(&mut map, json!({"name": "keep", "called": "Track"}));
+    assert_eq!((&view["item"]["name"], &view["track"], &view["can"]["record"]), (&json!("Up to the hut"), &json!(null), &json!(true)));
+    assert_eq!(view["item"]["time"], "0:18", "without the gap");
+    assert_eq!(begin().1["track"], json!(null));
+
+    send(&mut map, json!({"name": "close"}));
+    send(&mut map, json!({"name": "record"}));
+    (900..=910).for_each(|i| drop(send(&mut map, fix(i))));
+    send(&mut map, finish);
+    send(&mut map, json!({"name": "discard"}));
+    let (view, _) = send(&mut map, json!({"name": "sure"}));
+    assert_eq!((&view["track"], maps.shelf().items.len()), (&json!(null), 2), "only the recording goes");
+}

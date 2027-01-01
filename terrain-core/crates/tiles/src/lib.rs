@@ -2,7 +2,7 @@
 //! shading (PNG), and the small web server that hands them to the map.
 
 pub mod contours;
-mod mvt;
+pub mod mvt;
 pub mod server;
 pub mod slope;
 

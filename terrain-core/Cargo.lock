@@ -81,6 +81,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terrain",
+ "tiles",
  "zip",
 ]
 

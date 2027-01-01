@@ -34,6 +34,8 @@ pub struct Step {
     /// | `pick` | let the user choose a file to import, and send its `path` and name (`called`) as `file` |
     /// | `give` | offer the file `path` to other apps and phones, and send `given` when it went |
     /// | `fit` | move the map so that it shows what is between the two `corners` |
+    /// | `record` | send every position as `fix`, also in the background, or stop that if `on` is false |
+    /// | `trail` | draw the recorded line: `all` its parts, or `add` a point to the last one |
     pub effects: Vec<Value>,
     pub work: Option<Work>,
 }

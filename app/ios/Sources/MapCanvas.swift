@@ -50,6 +50,10 @@ import UIKit
   @objc private func tapped(_ g: UITapGestureRecognizer) { tell("tapped", ["id": ground.item(at: g.location(in: ground.view)).map(J.str) ?? .null]) }
   /// Moves the map so that it shows what is between these two corners.
   func fit(_ corners: J) { ground.show(corners.array.map(\.coordinate), in: bounds.insetBy(dx: bounds.width * 0.12, dy: bounds.height * 0.12).size, animated: true) }
+  /// The recorded line: all of it, or one more point.
+  func trail(_ e: J) {
+    if e.has("all") { ground.trail = e["all"].array.map { $0.array.map(\.coordinate) } } else if !ground.trail.isEmpty { ground.trail[ground.trail.count - 1].append(e["add"].coordinate) }
+  }
   func askForPosition() { permission.requestWhenInUseAuthorization() }
   func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
     let now = manager.authorizationStatus

@@ -112,6 +112,13 @@ struct ScreenView: View {
           surface.dispatch(event["name"].string ?? "", .obj(event["context"].object.merging(["value": .num(v)]) { _, b in b }))
         })).accessibilityLabel(text("label"))
       })
+    case "Field":
+      let event = c["action"]["event"]
+      return AnyView(TextField(text("label"), text: Binding(get: { text("value") }, set: { v in
+        guard v != text("value") else { return } // SwiftUI also sets it when nothing changed
+        surface.dispatch(event["name"].string ?? "", .obj(event["context"].object.merging(["value": .str(v)]) { _, b in b }))
+      })).autocorrectionDisabled().submitLabel(.done).padding(.horizontal, 12).frame(minHeight: 44)
+        .background(Color.token("raised"), in: .rect(cornerRadius: 12)).accessibilityLabel(text("label")).accessibilityIdentifier(id))
     case "Text": return AnyView(Text(text("text")).font(.subheadline).foregroundStyle(Color.token("ink-soft")).fixedSize(horizontal: false, vertical: true).padding(.horizontal, margin(id)).padding(.bottom, margin(id) / 2))
     case "MapView":
       guard let map = surface.canvas("MapView") else { break }
@@ -239,7 +246,7 @@ struct ScreenView: View {
     }
   }
   private static let icons = ["undo": "arrow.uturn.backward", "redo": "arrow.uturn.forward", "layers": "square.3.layers.3d", "locate": "location", "link": "link", "trash": "trash", "eye": "eye",
-    "map": "map", "plus": "plus", "rect": "rectangle.dashed", "share": "square.and.arrow.up", "draw": "pencil", "import": "square.and.arrow.down", "file": "doc", "more": "ellipsis", "pin": "mappin", "area": "pentagon",
+    "map": "map", "plus": "plus", "rect": "rectangle.dashed", "share": "square.and.arrow.up", "draw": "pencil", "import": "square.and.arrow.down", "file": "doc", "more": "ellipsis", "pin": "mappin", "record": "record.circle", "check": "checkmark", "search": "magnifyingglass", "area": "pentagon",
     "line": "point.topleft.down.curvedto.point.bottomright.up"]
 
   private func one(_ c: J, _ key: String, _ scope: J) -> AnyView { c[key].string.map { node($0, scope) } ?? AnyView(EmptyView()) }

@@ -12,6 +12,8 @@ use std::sync::RwLock;
 const SHOWN: &str = ".shown";
 /// For files on their way to another app.
 const OUT: &str = ".out";
+/// For the track that is being recorded.
+const TRACK: &str = ".track";
 
 struct Entry {
     id: String,
@@ -107,6 +109,10 @@ impl Maps {
 
     fn file(&self, id: &str) -> PathBuf {
         self.folder.join(format!("{id}.json"))
+    }
+
+    pub fn track_file(&self) -> PathBuf {
+        self.folder.join(TRACK)
     }
 
     pub fn shelf(&self) -> Shelf {

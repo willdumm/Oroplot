@@ -2,7 +2,8 @@
 
 use super::{Screen, Step, Work};
 use crate::areas::{Area, Areas, Loading, Network, Phone};
-use crate::maps::{read, About, Format, Kind, Map, Maps, Shelf, P};
+use crate::maps::{distance, read, About, Fix, Format, Kind, Map, Maps, Phase, Recorded, Recording, Shelf, P};
+use crate::names;
 use crate::Res;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,6 +19,8 @@ const CLOSE: f64 = 11.0;
 const MINE: [&str; 2] = ["tracks", "places"];
 /// A position that may be wrong by more than this, in metres, is called rough.
 const ROUGH: f64 = 100.0;
+/// A place of the user this near, in metres, names the end of a track.
+const AT: f64 = 200.0;
 
 #[derive(Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case")]
@@ -76,6 +79,28 @@ enum Event {
     Move { id: Option<String> },
     /// Whether the thing stays in the shown map too.
     Copy,
+    /// Starts a track.
+    Record,
+    /// A position for it.
+    Fix(Fix),
+    Pause,
+    Resume,
+    /// With words for its name: `between` has `{s}` and `{d}` for the places at its ends, `called` is for when there are none.
+    Finish {
+        #[serde(default)]
+        called: String,
+        #[serde(default)]
+        between: String,
+    },
+    /// The name that was found.
+    Named { called: String },
+    /// The user typed a name.
+    Name { value: String },
+    /// Puts the track into the shown map; `called` if it has no name.
+    Keep {
+        #[serde(default)]
+        called: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -146,6 +171,11 @@ struct State {
     file: Incoming,
     /// Something couldn't be written, which the user must know.
     unsaved: bool,
+    track: Option<Recorded>,
+    /// The question before deleting is about that track.
+    drop_track: bool,
+    /// A finished track had no line.
+    nothing: bool,
 }
 
 impl State {
@@ -154,13 +184,18 @@ impl State {
         self.kept.layers.get(layer).copied().unwrap_or(first)
     }
 
+    fn recording(&self) -> bool {
+        self.track.as_ref().is_some_and(|t| t.state == Phase::On)
+    }
+
     /// The key of `map_notice` and `map_notice_do`, the tone, and whether it has a button.
     fn notice(&self, saved: &[Area], loading: &[Loading], phone: &Phone) -> Option<(&'static str, &'static str, bool)> {
         let inside = |area: &Area| self.at.is_none_or(|p| area.shape.holds(p));
         let outside = !saved.iter().any(inside);
-        let (offline, follow) = (phone.network == Network::None, self.kept.follow);
+        let (offline, follow) = (phone.network == Network::None, self.kept.follow || self.recording());
         match &self.me {
             _ if self.unsaved => Some(("not_kept", "warn", false)),
+            _ if self.nothing => Some(("no_track", "plain", false)),
             _ if follow && self.gps == Gps::Denied => Some(("gps_off", "warn", true)),
             _ if offline && outside && saved.is_empty() => self.at.map(|_| ("none_saved", "warn", false)),
             _ if offline && outside => Some(("edge", "warn", true)),
@@ -171,7 +206,7 @@ impl State {
     }
 
     fn close(&mut self) {
-        let map = self.item.is_none();
+        let map = self.item.is_none() && !self.drop_track;
         self.sheet = match self.sheet {
             Sheet::None => {
                 self.item = None;
@@ -181,6 +216,7 @@ impl State {
             Sheet::Share | Sheet::Sure if map => Sheet::More,
             _ => Sheet::None,
         };
+        self.drop_track = false;
     }
 
     /// What the open sheet needs beyond the rest.
@@ -207,9 +243,10 @@ impl State {
                 let all = [("map", "map"), ("gpx", "file"), ("kml", "file"), ("geojson", "file")];
                 view["formats"] = all[usize::from(item.is_some())..].iter().map(|(id, icon)| json!({"id": id, "icon": icon})).collect();
             }
-            Sheet::Sure => view["sure"] = match item {
-                Some(i) => json!({"kind": "item", "name": i.name, "n": 1}),
-                None => json!({"kind": "map", "name": shown.name, "n": shown.lines + shown.places}),
+            Sheet::Sure => view["sure"] = match (item.map(|i| &i.name), &self.track) {
+                (None, Some(t)) if self.drop_track => json!({"kind": "item", "name": t.name, "n": 1}),
+                (Some(name), _) => json!({"kind": "item", "name": name, "n": 1}),
+                (None, _) => json!({"kind": "map", "name": shown.name, "n": shown.lines + shown.places}),
             },
         }
     }
@@ -243,13 +280,22 @@ impl State {
             },
             "name": shelf.shown.as_ref().map(|m| &m.name),
             "item": item.map(panel),
+            // One panel at a time. The recording goes on behind the other.
+            "track": self.track.as_ref().filter(|_| item.is_none()).map(|t| json!({
+                "state": t.state, "time": clock(t.time_s), "length_m": t.length_m, "climb_m": t.climb_m, "name": t.name,
+            })),
             "formats": null,
             // What the layout has and the app doesn't yet.
-            "can": {"record": false, "search": false, "draw": false},
+            "can": {"record": self.track.is_none(), "search": false, "draw": false},
         });
         self.sheet(shelf, &mut view);
         view
     }
+}
+
+/// Hours and minutes.
+fn clock(s: i64) -> String {
+    format!("{}:{:02}", s / 3600, s / 60 % 60)
 }
 
 /// The panel of a thing; `about` is a key of `item_about`.
@@ -263,8 +309,13 @@ fn panel(i: &About) -> Value {
         (_, None, Some(_), _) => "climb",
         _ => "line",
     };
-    let time = i.time_s.map(|s| format!("{}:{:02}", s / 3600, s / 60 % 60));
-    json!({"name": i.name, "about": about, "time": time, "length_m": i.length_m, "climb_m": i.climb_m.or(i.height_m)})
+    json!({"name": i.name, "about": about, "time": i.time_s.map(clock), "length_m": i.length_m, "climb_m": i.climb_m.or(i.height_m)})
+}
+
+/// The place of the user that is nearest to `at`, if it is there.
+fn at_own(own: &[About], at: P) -> Option<String> {
+    let places = own.iter().filter(|i| i.kind == Kind::Place).map(|i| (distance(i.corners[0], at), &i.name));
+    places.filter(|p| p.0 <= AT && !p.1.is_empty()).min_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1.clone())
 }
 
 /// The corners around all of these.
@@ -277,6 +328,7 @@ pub struct MapScreen {
     areas: Arc<Areas>,
     maps: Arc<Maps>,
     state: State,
+    recording: Option<Recording>,
     /// What is in the file that is being imported, once it is read, and its path.
     incoming: Arc<Mutex<Option<(String, Res<Map>)>>>,
     reading: String,
@@ -284,15 +336,101 @@ pub struct MapScreen {
 
 impl MapScreen {
     pub fn new(areas: Arc<Areas>, maps: Arc<Maps>) -> Self {
-        Self { areas, maps, state: State::default(), incoming: Arc::default(), reading: String::new() }
+        Self { areas, maps, state: State::default(), recording: None, incoming: Arc::default(), reading: String::new() }
     }
 
     /// Moves the map to these things.
     fn fit(&mut self, pick: impl Fn(&About) -> bool, effects: &mut Vec<Value>) {
         if let Some(corners) = around(self.maps.shelf().items.iter().filter(|i| pick(i))) {
-            self.state.kept.follow = false;
-            effects.push(json!({"do": "fit", "corners": corners}));
+            self.go(corners, effects);
         }
+    }
+
+    fn go(&mut self, corners: [P; 2], effects: &mut Vec<Value>) {
+        self.state.kept.follow = false;
+        effects.push(json!({"do": "fit", "corners": corners}));
+    }
+
+    /// The events about the recorded track.
+    fn track(&mut self, event: Event, effects: &mut Vec<Value>) -> Res<Option<Work>> {
+        let record = |on: bool| json!({"do": "record", "on": on});
+        let trail = |r: &Recording| json!({"do": "trail", "all": r.line()});
+        let s = &mut self.state;
+        let Some(r) = &mut self.recording else {
+            if matches!(event, Event::Record) {
+                (s.kept.follow, s.nothing) = (true, false);
+                if s.gps == Gps::Denied {
+                    return Ok(None); // the notice says so
+                }
+                let new = Recording::start(&self.maps.track_file())?;
+                effects.extend([trail(&new), record(true)]);
+                self.recording = Some(new);
+                if s.gps == Gps::Unasked {
+                    effects.push(json!({"do": "ask_position"}));
+                }
+            }
+            return Ok(None);
+        };
+        match event {
+            Event::Fix(fix) => {
+                if r.take(fix)? {
+                    effects.push(json!({"do": "trail", "add": fix.at}));
+                }
+            }
+            Event::Pause if r.phase() == Phase::On => {
+                effects.push(record(false));
+                r.pause()?;
+                effects.push(trail(r));
+            }
+            Event::Resume if r.phase() == Phase::Paused => {
+                effects.push(record(true));
+                r.resume()?;
+                effects.push(trail(r));
+            }
+            Event::Finish { called, between } if r.phase() != Phase::Done => {
+                effects.push(record(false));
+                r.finish()?;
+                effects.push(trail(r));
+                let Some(track) = r.track() else {
+                    s.nothing = true;
+                    return self.forget_track(effects).map(|()| None);
+                };
+                let ends = [track.parts.first().and_then(|p| p.first()), track.parts.last().and_then(|p| p.last())].map(|p| p.unwrap().at);
+                self.go(track.about().corners, effects);
+                let own = self.maps.shelf().items;
+                let areas = Arc::clone(&self.areas);
+                return Ok(Some(Box::new(move || {
+                    let name = ends.map(|at| at_own(&own, at).or_else(|| names::here(&areas, at)));
+                    let called = match name {
+                        [Some(a), Some(b)] if a != b => between.replace("{s}", &a).replace("{d}", &b),
+                        [Some(a), _] | [None, Some(a)] => a,
+                        [None, None] => called,
+                    };
+                    json!({"name": "named", "called": called})
+                })));
+            }
+            // Unless the user was faster.
+            Event::Named { called } if r.phase() == Phase::Done && r.show().name.is_empty() => r.name(&called, true)?,
+            Event::Name { value } if r.phase() == Phase::Done => r.name(&value, false)?,
+            Event::Keep { called } if r.phase() == Phase::Done => {
+                let Some(mut track) = r.track() else { return Ok(None) };
+                let id = track.id.clone();
+                if track.name.trim().is_empty() {
+                    track.name = called;
+                }
+                self.maps.add(&self.maps.shelf().shown.unwrap_or_default().id, vec![track])?;
+                self.forget_track(effects)?;
+                self.state.item = Some(id);
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    /// After the track was saved or given up.
+    fn forget_track(&mut self, effects: &mut Vec<Value>) -> Res<()> {
+        effects.push(json!({"do": "trail", "all": []}));
+        self.recording.take().map_or(Ok(()), Recording::delete)
     }
 
     /// Shows another map.
@@ -379,9 +517,16 @@ impl MapScreen {
             }
             Event::Renamed { id, to } if id == shown.id => maps.rename(&id, to.trim())?,
             Event::Renamed { id, to } => maps.rename_item(&shown.id, &id, to.trim())?,
-            Event::Delete | Event::Discard => s.sheet = Sheet::Sure,
+            Event::Delete | Event::Discard => {
+                s.drop_track = matches!(event, Event::Discard) && s.item.is_none();
+                s.sheet = Sheet::Sure;
+            }
             Event::Sure => {
                 match &s.item {
+                    None if s.drop_track => {
+                        (s.sheet, s.drop_track) = (Sheet::None, false);
+                        return self.forget_track(effects).map(|()| None);
+                    }
                     Some(item) => maps.delete_item(&shown.id, item)?,
                     None => maps.delete(&shown.id)?,
                 }
@@ -418,8 +563,24 @@ impl Screen for MapScreen {
             Event::Begin { kept, called } => {
                 s.kept = kept.unwrap_or_default();
                 s.unsaved = self.maps.begin(&called).is_err();
+                self.recording = Recording::open(&self.maps.track_file());
+                if let Some(r) = &self.recording {
+                    effects.push(json!({"do": "trail", "all": r.line()}));
+                    effects.extend((r.phase() == Phase::On).then(|| json!({"do": "record", "on": true})));
+                }
             }
-            Event::Gps { allowed } => s.gps = allowed.map_or(Gps::Unasked, |yes| if yes { Gps::Allowed } else { Gps::Denied }),
+            Event::Gps { allowed } => {
+                s.gps = allowed.map_or(Gps::Unasked, |yes| if yes { Gps::Allowed } else { Gps::Denied });
+                // It began with the question. Without the permission there is nothing to record.
+                match &self.recording {
+                    Some(r) if r.phase() == Phase::On && s.gps == Gps::Denied && r.track().is_none() => {
+                        effects.push(json!({"do": "record", "on": false}));
+                        self.state.unsaved = self.forget_track(&mut effects).is_err();
+                    }
+                    Some(r) if r.phase() == Phase::On && s.gps == Gps::Allowed => effects.push(json!({"do": "record", "on": true})),
+                    _ => {}
+                }
+            }
             Event::Position(me) => s.me = Some(me),
             Event::Moved { at, zoom, by_user } => {
                 (s.at, s.zoom) = (Some(at), zoom);
@@ -427,6 +588,7 @@ impl Screen for MapScreen {
                 if by_user && s.gps != Gps::Allowed {
                     s.kept.follow = false;
                 }
+                s.nothing &= !by_user;
             }
             Event::LetGo => s.kept.follow = false,
             Event::Locate => {
@@ -449,16 +611,22 @@ impl Screen for MapScreen {
             }),
             Event::Other => {}
             other => {
-                let done = self.book(other, &mut effects);
-                if done.is_err() {
-                    (self.state.sheet, self.state.unsaved) = (Sheet::None, true); // the notice stands below the sheet
-                } else {
-                    self.state.unsaved = false;
+                let fix = matches!(other, Event::Fix(_)); // comes all the time, also while another problem shows
+                let done = match other {
+                    Event::Record | Event::Fix(_) | Event::Pause | Event::Resume | Event::Finish { .. } | Event::Named { .. } | Event::Name { .. } | Event::Keep { .. } => self.track(other, &mut effects),
+                    _ => self.book(other, &mut effects),
+                };
+                match (&done, fix) {
+                    (Err(_), false) => (self.state.sheet, self.state.unsaved) = (Sheet::None, true), // the notice stands below the sheet
+                    (Err(_), true) => self.state.unsaved = true,
+                    (Ok(_), false) => self.state.unsaved = false,
+                    (Ok(_), true) => {}
                 }
                 work = done.unwrap_or(None);
             }
         }
-        let s = &self.state;
+        let s = &mut self.state;
+        s.track = self.recording.as_ref().map(Recording::show);
         if s.kept != before {
             effects.push(json!({"do": "keep", "screen": "map", "state": s.kept}));
         }
@@ -485,7 +653,7 @@ mod tests {
             let g = Given::deserialize(given).unwrap();
             g.state.view(&g.maps, &g.saved, &[], &g.phone)
         };
-        let skip = ["image", "marks", "route", "pictures", "own", "drawing", "place", "track", "can"];
-        assert_eq!(super::super::scenarios::check("map", &skip, run), 19);
+        let skip = ["image", "marks", "route", "pictures", "own", "drawing", "place", "can"];
+        assert_eq!(super::super::scenarios::check("map", &skip, run), 23);
     }
 }

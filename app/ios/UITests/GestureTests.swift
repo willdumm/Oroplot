@@ -77,7 +77,6 @@ import XCTest
     XCTAssert(locate.waitForExistence(timeout: 10)); sleep(5); shot(app, "map")
     sleep(10); shot(app, "map later")
     XCTAssertFalse(question.exists, "asked without being asked to")
-    XCTAssertFalse(app.buttons["b_track"].exists, "a button without anything behind it")
     XCTAssert(app.buttons["current"].exists, "no map from the start")
     follow(app); sleep(8); shot(app, "map here")
     XCTAssert(notice.waitForExistence(timeout: 5)); XCTAssert(notice.label.contains("saved"), notice.label)
@@ -90,6 +89,29 @@ import XCTest
 
     app.terminate(); app.launch(); app.buttons["b_layers"].tap(); XCTAssert(slope.waitForExistence(timeout: 5))
     XCTAssertEqual(slope.value as? String, "1", "after a restart"); slope.switches.firstMatch.tap(); wait(slope, "value == '0'")
+  }
+  /// A walk is recorded, also in the background and over a restart, then named and saved.
+  func testRecordATrack() {
+    continueAfterFailure = false
+    let walk = { (i: Int) in XCUIDevice.shared.location = XCUILocation(location: CLLocation(coordinate: .init(latitude: 46.786 + Double(i) * 0.0003, longitude: -121.735), altitude: 1650 + Double(i) * 4, horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: .now)); sleep(1) }
+    walk(0)
+    let app = XCUIApplication(); app.launch(); let record = app.buttons["b_track"]; XCTAssert(record.waitForExistence(timeout: 15)); follow(app)
+    let pause = app.buttons["pause"], metres = { () -> Int in
+      let line = app.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]+:[0-9][0-9], .* up'")).firstMatch.label.split(separator: ", ")
+      return line.count > 1 ? Int(line[1].filter(\.isNumber)) ?? 0 : 0
+    }
+    record.tap(); XCTAssert(pause.waitForExistence(timeout: 5)); XCTAssertFalse(record.exists)
+    (1...6).forEach(walk); sleep(2); shot(app, "recording"); let seen = metres(); XCTAssertGreaterThan(seen, 100)
+    XCUIDevice.shared.press(.home); sleep(2); (7...12).forEach(walk); app.activate(); sleep(3); shot(app, "recorded unseen"); let unseen = metres(); XCTAssertGreaterThan(unseen, seen + 100, "nothing came in the background")
+    app.terminate(); app.launch(); XCTAssert(pause.waitForExistence(timeout: 15), "forgotten"); XCTAssertGreaterThanOrEqual(metres(), unseen - 40)
+    (13...16).forEach(walk); pause.tap(); XCTAssert(app.buttons["resume"].waitForExistence(timeout: 5)); app.buttons["finish"].tap()
+    let name = app.textFields["track_name"]; XCTAssert(name.waitForExistence(timeout: 5))
+    let named = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !((name.value as? String) ?? "").isEmpty && name.value as? String != "Name" }, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [named], timeout: 20), .completed, "no name was suggested"); sleep(3); shot(app, "track finished")
+    name.tap(); name.typeText(" walk"); sleep(1); shot(app, "track named")
+    XCTAssert((name.value as? String ?? "").hasSuffix(" walk"), name.value as? String ?? "")
+    app.buttons["keep"].tap(); XCTAssert(app.buttons["item_move"].waitForExistence(timeout: 5)); XCTAssert(record.exists); sleep(1); shot(app, "track saved")
+    app.buttons["item_delete"].tap(); app.buttons["sure_do"].tap(); XCTAssert(app.buttons["item_move"].waitForNonExistence(timeout: 5))
   }
   /// A file from another app becomes a map; its track is found in the list and on the map, moved, given away; the maps are deleted.
   func testNamedMaps() {
